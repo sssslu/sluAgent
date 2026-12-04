@@ -1,0 +1,3 @@
+# 시험용 기록 파일은 줄바꿈을 바꾸지 않는다(바이트 그대로 읽는 시험이 있다)
+scripts/dev/fixtures/* -text
+*.png binary

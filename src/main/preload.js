@@ -1,0 +1,99 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+async function call(channel, ...args) {
+  const r = await ipcRenderer.invoke(channel, ...args);
+  if (!r || !r.ok) throw new Error((r && r.error) || '알 수 없는 오류');
+  return r.data;
+}
+
+const EVENTS = new Set([
+  'backend:changed',
+  'hw:changed',
+  'engine:progress',
+  'models:changed',
+  'chat:status',
+  'pull:progress',
+  'pull:done',
+  'recs:status',
+  'recs:data',
+  'sessions:changed',
+  'chat:chunk',
+  'chat:done',
+  'agent:message',
+  'agent:approval',
+  'agent:tool',
+  'monitor:data',
+]);
+
+contextBridge.exposeInMainWorld('api', {
+  backend: {
+    status: () => call('backend:status'),
+  },
+  notices: () => call('app:notices'),
+  engine: {
+    status: () => call('engine:status'),
+    install: () => call('engine:install'),
+    cancel: () => call('engine:cancel'),
+    checkUpdate: () => call('engine:checkUpdate'),
+    update: () => call('engine:update'),
+    revert: () => call('engine:revert'),
+    config: () => call('engine:config'),
+    setConfig: (next) => call('engine:setConfig', next),
+    devices: () => call('engine:devices'),
+    log: () => call('engine:log'),
+    setVariant: (v) => call('engine:setVariant', v),
+  },
+  imports: {
+    scan: () => call('import:scan'),
+    run: (names) => call('import:run', names),
+  },
+  hw: { get: () => call('hw:get') },
+  models: {
+    list: () => call('models:list'),
+    show: (name) => call('models:show', name),
+    remove: (name) => call('models:remove', name),
+    unload: (name) => call('models:unload', name),
+    pull: (name) => call('models:pull', name),
+    cancelPull: (name) => call('models:cancelPull', name),
+    pulls: () => call('models:pulls'),
+  },
+  recs: {
+    get: () => call('recs:get'),
+    refresh: () => call('recs:refresh'),
+  },
+  sessions: {
+    list: (model) => call('sessions:list', model),
+    counts: () => call('sessions:counts'),
+    get: (id) => call('sessions:get', id),
+    create: (model, init) => call('sessions:create', model, init),
+    update: (id, patch) => call('sessions:update', id, patch),
+    remove: (id) => call('sessions:remove', id),
+  },
+  chat: {
+    send: (payload) => call('chat:send', payload),
+    stop: (sessionId) => call('chat:stop', sessionId),
+    active: () => call('chat:active'),
+  },
+  agent: {
+    respond: (callId, decision) => call('agent:respond', callId, decision),
+    autoApprove: (sessionId) => call('agent:autoApprove', sessionId),
+    resetAutoApprove: (sessionId) => call('agent:resetAutoApprove', sessionId),
+    pickFolder: (current) => call('agent:pickFolder', current),
+  },
+  web: {
+    status: () => call('web:status'),
+    setKey: (key) => call('web:setKey', key),
+    clearKey: () => call('web:clearKey'),
+  },
+  monitor: {
+    start: () => call('monitor:start'),
+    stop: () => call('monitor:stop'),
+  },
+  openExternal: (url) => call('shell:open', url),
+  on(channel, fn) {
+    if (!EVENTS.has(channel)) throw new Error('unknown channel ' + channel);
+    const listener = (_e, payload) => fn(payload);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+  },
+});

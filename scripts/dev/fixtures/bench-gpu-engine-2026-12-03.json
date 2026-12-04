@@ -1,0 +1,195 @@
+[
+ {
+  "backend": "engine",
+  "name": "deepseek-r1:14b",
+  "fileGB": 8.99,
+  "autoPick": 32768,
+  "vramBefore": 866,
+  "loadMs": 4780,
+  "ctx": 32768,
+  "toolsSupported": false,
+  "vramLoaded": 12846,
+  "reportGpuMiB": 11626,
+  "reportTotalMiB": 12116,
+  "gpuLayers": {
+   "gpu": 49,
+   "total": 49,
+   "cpu": 0
+  },
+  "partial": false,
+  "speed": {
+   "tokPerSec": 63.9,
+   "evalTokens": 300,
+   "promptTokens": 28,
+   "firstMs": 123,
+   "thinkingChars": 1404,
+   "contentChars": 0
+  },
+  "vramAfterChat": 12839,
+  "tool": {
+   "called": false,
+   "calls": [],
+   "textInstead": "The latest stable Python version is **Python 3.11.0**, released on October 24, 2022. This version offers performance improvements and new features, making it id",
+   "thinkingChars": 1845
+  },
+  "logHints": [
+   "common_params_fit_impl: projected to use 11626 MiB of device memory vs. 15031 MiB of free device memory",
+   "load_tensors: offloaded 49/49 layers to GPU",
+   "srv    load_model: initializing, n_slots = 1, n_ctx_slot = 32768, kv_unified = 'false'",
+   "slot   operator(): id  0 | task 0 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 28",
+   "slot   operator(): id  0 | task 301 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 26"
+  ],
+  "vramUnloaded": 904
+ },
+ {
+  "backend": "engine",
+  "name": "deepseek-r1:8b",
+  "fileGB": 4.92,
+  "autoPick": 32768,
+  "vramBefore": 904,
+  "loadMs": 2909,
+  "ctx": 32768,
+  "toolsSupported": false,
+  "vramLoaded": 7976,
+  "reportGpuMiB": 6782,
+  "reportTotalMiB": 7128,
+  "gpuLayers": {
+   "gpu": 33,
+   "total": 33,
+   "cpu": 0
+  },
+  "partial": false,
+  "speed": {
+   "tokPerSec": 114.6,
+   "evalTokens": 300,
+   "promptTokens": 26,
+   "firstMs": 46,
+   "thinkingChars": 1411,
+   "contentChars": 0
+  },
+  "vramAfterChat": 7978,
+  "tool": {
+   "called": false,
+   "calls": [],
+   "textInstead": "The latest stable version of Python is **Python 3.11.2**, released on October 24, 2022. This version is the most recent stable release as of now, with 3.11.2 be",
+   "thinkingChars": 1311
+  },
+  "logHints": [
+   "common_params_fit_impl: projected to use 6782 MiB of device memory vs. 15031 MiB of free device memory",
+   "load_tensors: offloaded 33/33 layers to GPU",
+   "srv    load_model: initializing, n_slots = 1, n_ctx_slot = 32768, kv_unified = 'false'",
+   "slot   operator(): id  0 | task 0 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 26",
+   "slot   operator(): id  0 | task 301 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 26"
+  ],
+  "vramUnloaded": 904
+ },
+ {
+  "backend": "engine",
+  "name": "glm-heretic:latest",
+  "fileGB": 17.33,
+  "autoPick": 8192,
+  "vramBefore": 904,
+  "loadMs": 11319,
+  "ctx": 32768,
+  "toolsSupported": true,
+  "vramLoaded": 14104,
+  "reportGpuMiB": 12904,
+  "reportTotalMiB": 17664,
+  "gpuLayers": {
+   "gpu": 48,
+   "total": 48,
+   "cpu": 15
+  },
+  "partial": true,
+  "speed": {
+   "tokPerSec": 67.3,
+   "evalTokens": 300,
+   "promptTokens": 29,
+   "firstMs": 267,
+   "thinkingChars": 1234,
+   "contentChars": 0
+  },
+  "vramAfterChat": 14132,
+  "tool": {
+   "called": true,
+   "calls": [
+    {
+     "name": "web_search",
+     "args": {
+      "query": "latest stable Python version 2024"
+     }
+    }
+   ],
+   "textInstead": "",
+   "thinkingChars": 155,
+   "answer": "",
+   "usedResult": false,
+   "secondCalls": 1
+  },
+  "logHints": [
+   "common_params_fit_impl: projected to use 17404 MiB of device memory vs. 15031 MiB of free device memory",
+   "common_params_fit_impl: cannot meet free memory target of 2048 MiB, need to reduce device memory by 4421 MiB",
+   "common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4080 SUPER): 48 layers,   2541 MiB used,  12489 MiB free",
+   "common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4080 SUPER): 48 layers (15 overflowing),  12904 MiB used,   2126 MiB free",
+   "load_tensors: offloaded 48/48 layers to GPU",
+   "srv    load_model: initializing, n_slots = 1, n_ctx_slot = 32768, kv_unified = 'false'",
+   "slot   operator(): id  0 | task 0 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 29",
+   "slot   operator(): id  0 | task 301 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 199",
+   "slot   operator(): id  0 | task 351 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 267"
+  ],
+  "vramUnloaded": 950
+ },
+ {
+  "backend": "engine",
+  "name": "hf.co/mradermacher/Gemma4-Biomedical-E4B-GGUF:Q8_0",
+  "fileGB": 8.03,
+  "autoPick": 32768,
+  "vramBefore": 950,
+  "loadMs": 5528,
+  "ctx": 32768,
+  "toolsSupported": true,
+  "vramLoaded": 6595,
+  "reportGpuMiB": 5348,
+  "reportTotalMiB": 8958,
+  "gpuLayers": {
+   "gpu": 43,
+   "total": 43,
+   "cpu": 0
+  },
+  "partial": false,
+  "speed": {
+   "tokPerSec": 90,
+   "evalTokens": 300,
+   "promptTokens": 39,
+   "firstMs": 240,
+   "thinkingChars": 628,
+   "contentChars": 704
+  },
+  "vramAfterChat": 6621,
+  "tool": {
+   "called": true,
+   "calls": [
+    {
+     "name": "web_search",
+     "args": {
+      "query": "latest stable Python version"
+     }
+    }
+   ],
+   "textInstead": "",
+   "thinkingChars": 193,
+   "answer": "The latest stable Python version, according to the search results from the official Python website, is **Python 3.15.2**, which was released on October 26, 2026",
+   "usedResult": true,
+   "secondCalls": 0
+  },
+  "logHints": [
+   "common_params_fit_impl: projected to use 5347 MiB of device memory vs. 15031 MiB of free device memory",
+   "load_tensors: offloaded 43/43 layers to GPU",
+   "srv    load_model: initializing, n_slots = 1, n_ctx_slot = 32768, kv_unified = 'false'",
+   "slot   operator(): id  0 | task 0 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 39",
+   "slot   operator(): id  0 | task 303 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 99",
+   "slot   operator(): id  0 | task 368 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 185"
+  ],
+  "vramUnloaded": 953
+ }
+]

@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "body": [
+    {
+      "id": 0,
+      "n_ctx": 4096,
+      "speculative": false,
+      "is_processing": false
+    }
+  ]
+}

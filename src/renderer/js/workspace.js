@@ -1,0 +1,1087 @@
+import { api, h, add, clear, icon, fmtBytes, fmtMem, fmtCtx, timeAgo, fmtDuration, renderMarkdown, copyText, toast, confirmDialog, promptDialog, modal } from './util.js';
+import { store, navigate } from './app.js';
+import { createMonitor } from './monitor.js';
+
+const CTX_OPTIONS = [
+  [0, '자동 (앱 설정의 기본값 · 메모리에 맞춤)'],
+  [4096, '4K'],
+  [8192, '8K'],
+  [16384, '16K'],
+  [32768, '32K'],
+  [65536, '64K'],
+  [131072, '128K'],
+];
+
+const TOOL_LABEL = {
+  list_dir: '폴더 보기',
+  read_file: '파일 읽기',
+  find_files: '파일 찾기',
+  search_text: '내용 검색',
+  write_file: '파일 쓰기',
+  edit_file: '파일 수정',
+  run_command: '명령 실행',
+  web_search: '웹 검색',
+  web_fetch: '페이지 읽기',
+};
+const TOOL_ICON = { list_dir: 'folder', read_file: 'file', find_files: 'search', search_text: 'search', write_file: 'edit', edit_file: 'edit', run_command: 'terminal', web_search: 'globe', web_fetch: 'globe' };
+const STATUS_TEXT = { pending: '대기', awaiting: '승인 필요', running: '실행 중', done: '완료', error: '실패', denied: '거부됨', stopped: '중단됨' };
+const ALWAYS_LABEL = { command: '이 대화에서 명령 계속 허용', write: '이 대화에서 파일 쓰기 계속 허용', web: '이 대화에서 웹 페이지 계속 허용' };
+
+function toolTarget(name, a = {}) {
+  if (name === 'run_command') return String(a.command || '');
+  if (name === 'web_search') return String(a.query || '');
+  if (name === 'web_fetch') return String(a.url || '');
+  if (name === 'search_text') return `"${a.query || ''}"` + (a.path ? ` · ${a.path}` : '');
+  if (name === 'find_files') return String(a.pattern || '');
+  if (name === 'read_file') return String(a.path || '') + (a.start_line ? ` (${a.start_line}줄부터)` : '');
+  return String(a.path || '.');
+}
+
+function loadAgentDefaults() {
+  try {
+    const d = JSON.parse(localStorage.getItem('agentDefaults') || '{}');
+    return { enabled: !!d.enabled, cwd: typeof d.cwd === 'string' ? d.cwd : '', web: !!d.web };
+  } catch {
+    return { enabled: false, cwd: '', web: false };
+  }
+}
+
+export function mountWorkspace(root, model) {
+  let disposed = false;
+  let metas = []; // 이 모델의 세션 목록(최근순)
+  const tabs = new Map(); // id -> tab
+  let order = []; // 열린 탭 순서
+  let activeId = null;
+  let modelInfo = null;
+  const tabsKey = 'tabs:' + model;
+  const canTools = () => !!modelInfo && (modelInfo.capabilities || []).includes('tools');
+  let webInfo = { hasKey: false, source: null }; // 웹 검색 키가 있는지(키 값은 화면으로 오지 않는다)
+
+  // ---------- 골격 ----------
+  const metaBox = h('div', { class: 'ws-meta' });
+  const sessionList = h('div', { class: 'session-list' });
+  const tabbar = h('div', { class: 'tabbar' });
+  const content = h('div', { class: 'ws-content' });
+  const landing = h('div', { class: 'landing' });
+  content.appendChild(landing);
+  const monitor = createMonitor({ model });
+  let monitorOpen = localStorage.getItem('monitorOpen') !== '0';
+
+  const monToggle = h(
+    'button',
+    {
+      class: 'btn ghost',
+      title: '리소스 사이드바 열기/닫기',
+      onClick: () => {
+        monitorOpen = !monitorOpen;
+        localStorage.setItem('monitorOpen', monitorOpen ? '1' : '0');
+        applyMonitor();
+      },
+    },
+    icon('panel', 15),
+    '리소스'
+  );
+
+  const view = h(
+    'div',
+    { class: 'workspace' },
+    h(
+      'header',
+      { class: 'topbar' },
+      h('button', { class: 'btn ghost', onClick: () => navigate('home') }, icon('back', 15), '모델 목록'),
+      h('div', { class: 'ws-title' }, h('div', { class: 'ws-model', title: model }, model), metaBox),
+      h('div', { class: 'spacer' }),
+      monToggle
+    ),
+    h(
+      'div',
+      { class: 'ws-body' },
+      h(
+        'aside',
+        { class: 'sessions' },
+        h('button', { class: 'btn primary block', onClick: () => newSession() }, icon('plus', 15), '새 대화'),
+        h('div', { class: 'side-label' }, '최근 대화'),
+        sessionList
+      ),
+      h('div', { class: 'ws-main' }, tabbar, content),
+      monitor.el
+    )
+  );
+  root.appendChild(view);
+
+  function applyMonitor() {
+    monitor.el.hidden = !monitorOpen;
+    monToggle.classList.toggle('on', monitorOpen);
+    if (monitorOpen) monitor.start();
+    else monitor.stop();
+  }
+
+  function renderMeta() {
+    clear(metaBox);
+    const m = store.findInstalled(model);
+    const parts = [];
+    if (m) parts.push(...[m.parameterSize, m.quantization, m.remote ? '클라우드' : fmtBytes(m.size)].filter(Boolean));
+    if (modelInfo?.contextLength) parts.push('최대 컨텍스트 ' + fmtCtx(modelInfo.contextLength));
+    metaBox.appendChild(h('span', null, parts.join(' · ')));
+    const caps = { tools: '도구 호출', vision: '이미지', thinking: '추론' };
+    for (const c of modelInfo?.capabilities || []) if (caps[c]) metaBox.appendChild(h('span', { class: 'cap' }, caps[c]));
+    if (store.backend.checked && !store.backend.canChat) {
+      metaBox.appendChild(h('button', { class: 'btn small warn', onClick: () => navigate('home') }, '엔진 설치 필요 — 모델 목록에서 내려받기'));
+    } else if (store.installedLoaded && !m) {
+      metaBox.appendChild(h('span', { class: 'tag bad' }, '이 모델은 현재 설치되어 있지 않습니다'));
+    }
+  }
+
+  // ---------- 세션 목록 ----------
+  function persistTabs() {
+    try {
+      localStorage.setItem(tabsKey, JSON.stringify({ open: order, active: activeId }));
+    } catch {}
+  }
+
+  function sessionRow(meta, { big = false } = {}) {
+    const tab = tabs.get(meta.id);
+    const row = h(
+      'div',
+      {
+        class: 'session' + (meta.id === activeId ? ' active' : '') + (tab ? ' open' : '') + (big ? ' big' : ''),
+        title: meta.title,
+        onClick: () => openSession(meta.id),
+      },
+      h(
+        'div',
+        { class: 'session-text' },
+        h(
+          'div',
+          { class: 'session-title' },
+          tab?.streaming ? h('span', { class: 'spinner tiny' }) : tab ? h('span', { class: 'open-dot', title: '열려 있음' }) : null,
+          h('span', { class: 'ellipsis' }, meta.title || '새 대화'),
+          meta.agent ? h('span', { class: 'tag accent mini', title: '에이전트 모드 대화' }, '에이전트') : null,
+          meta.web ? h('span', { class: 'tag accent mini', title: '웹 검색을 쓰는 대화' }, '웹') : null
+        ),
+        big && meta.preview ? h('div', { class: 'session-preview' }, meta.preview) : null,
+        h('div', { class: 'session-sub' }, `${timeAgo(meta.updatedAt)} · 메시지 ${meta.messageCount}개`)
+      ),
+      h(
+        'div',
+        { class: 'session-actions' },
+        h(
+          'button',
+          {
+            class: 'icon-btn',
+            title: '이름 바꾸기',
+            onClick: (e) => {
+              e.stopPropagation();
+              renameSession(meta.id);
+            },
+          },
+          icon('edit', 14)
+        ),
+        h(
+          'button',
+          {
+            class: 'icon-btn danger-text',
+            title: '대화 삭제',
+            onClick: (e) => {
+              e.stopPropagation();
+              deleteSession(meta.id);
+            },
+          },
+          icon('trash', 14)
+        )
+      )
+    );
+    return row;
+  }
+
+  function renderSessions() {
+    clear(sessionList);
+    if (!metas.length) {
+      sessionList.appendChild(h('div', { class: 'side-empty' }, '아직 대화가 없습니다.'));
+    } else {
+      for (const m of metas) sessionList.appendChild(sessionRow(m));
+    }
+    renderLanding();
+  }
+
+  function renderLanding() {
+    landing.hidden = !!activeId;
+    if (activeId) return;
+    clear(landing);
+    landing.appendChild(
+      h(
+        'div',
+        { class: 'landing-inner' },
+        h('div', { class: 'landing-head' }, h('h2', null, model), h('button', { class: 'btn primary', onClick: () => newSession() }, icon('plus', 15), '새 대화 시작')),
+        h('div', { class: 'side-label' }, metas.length ? `최근 대화 ${metas.length}개` : '최근 대화'),
+        metas.length
+          ? h('div', { class: 'landing-list' }, metas.slice(0, 30).map((m) => sessionRow(m, { big: true })))
+          : h('div', { class: 'empty' }, '이 모델과 나눈 대화가 아직 없습니다. [새 대화 시작]을 눌러 보세요.')
+      )
+    );
+  }
+
+  async function loadSessions() {
+    try {
+      metas = await api.sessions.list(model);
+    } catch {
+      metas = [];
+    }
+    if (disposed) return;
+    renderSessions();
+  }
+
+  // ---------- 탭 ----------
+  function renderTabs() {
+    clear(tabbar);
+    for (const id of order) {
+      const tab = tabs.get(id);
+      if (!tab) continue;
+      tabbar.appendChild(
+        h(
+          'div',
+          {
+            class: 'tab' + (id === activeId ? ' active' : ''),
+            title: tab.session.title,
+            onClick: () => activate(id),
+            onAuxclick: (e) => {
+              if (e.button === 1) closeTab(id);
+            },
+          },
+          tab.attention ? h('span', { class: 'attn', title: '승인이 필요합니다' }, '!') : tab.streaming ? h('span', { class: 'spinner tiny' }) : icon('chat', 13),
+          h('span', { class: 'tab-title' }, tab.session.title || '새 대화'),
+          h(
+            'button',
+            {
+              class: 'tab-close',
+              title: '탭 닫기 (Ctrl+W)',
+              onClick: (e) => {
+                e.stopPropagation();
+                closeTab(id);
+              },
+            },
+            icon('close', 12)
+          )
+        )
+      );
+    }
+    tabbar.appendChild(h('button', { class: 'tab-new', title: '새 대화 (Ctrl+T)', onClick: () => newSession() }, icon('plus', 14)));
+    tabbar.hidden = order.length === 0;
+  }
+
+  function activate(id) {
+    activeId = id;
+    for (const [tid, tab] of tabs) tab.root.hidden = tid !== id;
+    renderTabs();
+    renderSessions();
+    persistTabs();
+    const tab = tabs.get(id);
+    if (tab) {
+      monitor.setLastStats(tab.lastStats || null);
+      requestAnimationFrame(() => {
+        if (tab.pinned) scrollBottom(tab);
+        tab.input.focus();
+      });
+    }
+  }
+
+  async function openSession(id, { focus = true } = {}) {
+    if (tabs.has(id)) {
+      if (focus) activate(id);
+      return;
+    }
+    let session;
+    try {
+      session = await api.sessions.get(id);
+    } catch {
+      toast('대화를 열지 못했습니다', 'error');
+      return;
+    }
+    if (disposed || tabs.has(id)) return;
+    const tab = createTab(session);
+    tabs.set(id, tab);
+    order.push(id);
+    content.appendChild(tab.root);
+    tab.root.hidden = true;
+    if (focus) activate(id);
+    else renderTabs();
+  }
+
+  async function newSession() {
+    try {
+      const d = loadAgentDefaults();
+      const s = await api.sessions.create(model, { agent: { enabled: d.enabled && canTools() && !!d.cwd, cwd: d.cwd, web: d.web && canTools() } });
+      if (disposed) return;
+      metas.unshift({ id: s.id, model, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messageCount: 0, preview: '', agent: !!s.agent?.enabled, web: !!s.agent?.web });
+      const tab = createTab(s);
+      tabs.set(s.id, tab);
+      order.push(s.id);
+      content.appendChild(tab.root);
+      activate(s.id);
+    } catch (e) {
+      toast('새 대화를 만들지 못했습니다: ' + e.message, 'error');
+    }
+  }
+
+  function closeTab(id) {
+    const tab = tabs.get(id);
+    if (!tab) return;
+    if (tab.streaming) api.chat.stop(id).catch(() => {});
+    if (tab.live?.timer) clearTimeout(tab.live.timer);
+    tab.root.remove();
+    tabs.delete(id);
+    const idx = order.indexOf(id);
+    order = order.filter((x) => x !== id);
+    // 한 번도 쓰지 않은 빈 대화는 닫을 때 정리
+    if (!tab.session.messages.length) {
+      api.sessions.remove(id).catch(() => {});
+      metas = metas.filter((m) => m.id !== id);
+    }
+    if (activeId === id) {
+      const next = order[Math.min(idx, order.length - 1)] || null;
+      activeId = null;
+      if (next) activate(next);
+      else {
+        renderTabs();
+        renderSessions();
+        persistTabs();
+        monitor.setLastStats(null);
+      }
+    } else {
+      renderTabs();
+      renderSessions();
+      persistTabs();
+    }
+  }
+
+  async function deleteSession(id) {
+    const meta = metas.find((m) => m.id === id);
+    const ok = await confirmDialog({
+      title: '대화 삭제',
+      message: `"${meta?.title || '새 대화'}" 대화를 삭제합니다. 되돌릴 수 없습니다.`,
+      confirmLabel: '삭제',
+      danger: true,
+    });
+    if (!ok) return;
+    const tab = tabs.get(id);
+    if (tab) {
+      if (tab.streaming) await api.chat.stop(id).catch(() => {});
+      tab.root.remove();
+      tabs.delete(id);
+      const idx = order.indexOf(id);
+      order = order.filter((x) => x !== id);
+      if (activeId === id) {
+        activeId = null;
+        const next = order[Math.min(idx, order.length - 1)] || null;
+        if (next) activate(next);
+      }
+    }
+    try {
+      await api.sessions.remove(id);
+    } catch {}
+    metas = metas.filter((m) => m.id !== id);
+    renderTabs();
+    renderSessions();
+    persistTabs();
+  }
+
+  async function renameSession(id) {
+    const meta = metas.find((m) => m.id === id);
+    const title = await promptDialog({ title: '대화 이름 바꾸기', value: meta?.title || '', placeholder: '대화 이름' });
+    if (!title) return;
+    try {
+      await api.sessions.update(id, { title });
+    } catch (e) {
+      toast('이름을 바꾸지 못했습니다: ' + e.message, 'error');
+    }
+  }
+
+  // ---------- 채팅 ----------
+  function scrollBottom(tab) {
+    tab.msgs.scrollTop = tab.msgs.scrollHeight;
+  }
+
+  function thinkBlock(text, { open = false, label = '생각 과정' } = {}) {
+    const body = h('div', { class: 'think-body' }, text);
+    const summary = h('summary', null, label);
+    const el = h('details', { class: 'think', open }, summary, body);
+    return { el, body, summary };
+  }
+
+  function statsLine(m) {
+    const parts = [];
+    const s = m.stats;
+    if (s?.evalTokens) parts.push(`${s.evalTokens} 토큰`);
+    if (s?.tokensPerSec) parts.push(`${s.tokensPerSec.toFixed(1)} tok/s`);
+    if (m.elapsedMs) parts.push(fmtDuration(m.elapsedMs));
+    if (s?.loadMs > 1500) parts.push(`모델 로드 ${fmtDuration(s.loadMs)}`);
+    if (m.stopped) parts.push('중단됨');
+    if (s?.doneReason === 'length') parts.push('길이 제한으로 끊김');
+    return parts.join(' · ');
+  }
+
+  function messageEl(tab, m) {
+    if (m.role === 'user') {
+      return h('div', { class: 'msg user' }, h('div', { class: 'bubble' }, m.content));
+    }
+    const el = h('div', { class: 'msg assistant' });
+    if (m.thinking) el.appendChild(thinkBlock(m.thinking).el);
+    el.appendChild(m.content ? renderMarkdown(m.content) : h('div', { class: 'md muted' }, '(내용 없음)'));
+    const copyBtn = h('button', { class: 'icon-btn', title: '답변 복사' }, icon('copy', 14));
+    copyBtn.addEventListener('click', () => copyText(m.content, copyBtn));
+    const regen = h('button', { class: 'icon-btn regen', title: '다시 생성', onClick: () => regenerate(tab) }, icon('refresh', 14));
+    const noSearch = m.noSearch
+      ? h('span', { class: 'tag warn mini', title: '웹 검색이 켜져 있지만 모델이 검색 도구를 쓰지 않고 기억으로 답했습니다. 최신 정보나 출처 주소는 틀릴 수 있습니다.' }, '검색 없이 답함')
+      : null;
+    el.appendChild(h('div', { class: 'msg-foot' }, noSearch, h('span', { class: 'msg-stats' }, statsLine(m)), copyBtn, regen));
+    return el;
+  }
+
+  // 도구 호출 카드. 결과·승인 요청이 오면 같은 카드가 갱신된다.
+  function toolCard(tab, call) {
+    const statusEl = h('span', { class: 'tool-status' });
+    const argsText = call.name === 'write_file' ? String(call.args?.content ?? '') : call.name === 'edit_file' ? `- ${call.args?.old_text ?? ''}\n+ ${call.args?.new_text ?? ''}` : '';
+    const argsEl = argsText ? h('pre', { class: 'tool-pre' }, argsText.length > 4000 ? argsText.slice(0, 4000) + '\n… (이하 생략)' : argsText) : null;
+    const approvalBox = h('div', { class: 'approval', hidden: true });
+    const resultEl = h('pre', { class: 'tool-pre result', hidden: true });
+    const body = h('div', { class: 'tool-body', hidden: true }, approvalBox, argsEl, resultEl);
+    const head = h(
+      'button',
+      { class: 'tool-head', type: 'button', title: '눌러서 자세히 보기', onClick: () => (body.hidden = !body.hidden) },
+      icon(TOOL_ICON[call.name] || 'settings', 14),
+      h('span', { class: 'tool-label' }, TOOL_LABEL[call.name] || call.name),
+      h('span', { class: 'tool-target' }, toolTarget(call.name, call.args)),
+      statusEl
+    );
+    const el = h('div', { class: 'tool-card' }, head, body);
+    const card = {
+      el,
+      status: 'pending',
+      setStatus(st) {
+        card.status = st;
+        el.className = 'tool-card ' + st;
+        clear(statusEl);
+        if (st === 'running') statusEl.appendChild(h('span', { class: 'spinner tiny' }));
+        statusEl.appendChild(document.createTextNode(STATUS_TEXT[st] || st));
+      },
+      setResult(m) {
+        approvalBox.hidden = true;
+        clear(approvalBox);
+        if (argsEl) argsEl.hidden = false;
+        resultEl.hidden = false;
+        resultEl.textContent = m.content || '';
+        card.setStatus(m.denied ? 'denied' : m.ok ? 'done' : 'error');
+        if (card.status !== 'done') body.hidden = card.status === 'denied';
+        else if (card.wasAsked) body.hidden = true;
+      },
+      askApproval(p) {
+        card.wasAsked = true;
+        card.setStatus('awaiting');
+        const pv = p.preview || {};
+        const decide = (decision) => {
+          for (const b of approvalBox.querySelectorAll('button')) b.disabled = true;
+          if (decision === 'always') {
+            tab.auto.add(p.kind);
+            tab.refreshAgent();
+          }
+          tab.attention = false;
+          renderTabs();
+          api.agent.respond(p.callId, decision).catch(() => {});
+          approvalBox.hidden = true;
+          if (argsEl) argsEl.hidden = false;
+          if (decision !== 'deny') card.setStatus('running');
+        };
+        add(
+          clear(approvalBox),
+          h('div', { class: 'approval-title' }, pv.title || TOOL_LABEL[p.name] || p.name, pv.note ? h('span', { class: 'muted' }, ' · ' + pv.note) : null),
+          pv.error ? h('div', { class: 'note bad' }, pv.error) : null,
+          pv.before != null ? h('div', { class: 'diff' }, h('div', { class: 'diff-label' }, '변경 전'), h('pre', { class: 'tool-pre del' }, pv.before), h('div', { class: 'diff-label' }, '변경 후'), h('pre', { class: 'tool-pre add' }, pv.after)) : null,
+          pv.detail != null ? h('pre', { class: 'tool-pre' }, pv.detail) : null,
+          h(
+            'div',
+            { class: 'approval-actions' },
+            h('button', { class: 'btn primary small', onClick: () => decide('allow') }, '허용'),
+            p.noAlways ? null : h('button', { class: 'btn small', title: '이 대화가 끝날 때까지(또는 앱을 끌 때까지) 같은 종류의 작업을 묻지 않습니다', onClick: () => decide('always') }, ALWAYS_LABEL[p.kind] || ALWAYS_LABEL.write),
+            h('button', { class: 'btn small ghost danger-text', onClick: () => decide('deny') }, '거부')
+          )
+        );
+        approvalBox.hidden = false;
+        if (argsEl) argsEl.hidden = true;
+        body.hidden = false;
+      },
+    };
+    card.setStatus('pending');
+    tab.cards.set(call.id, card);
+    return el;
+  }
+
+  // 도구를 호출한 중간 단계 메시지
+  function stepEl(tab, m) {
+    const el = h('div', { class: 'msg assistant step' });
+    if (m.thinking) el.appendChild(thinkBlock(m.thinking).el);
+    if (m.content && m.content.trim()) el.appendChild(renderMarkdown(m.content));
+    el.appendChild(h('div', { class: 'tool-list' }, (m.toolCalls || []).map((c) => toolCard(tab, c))));
+    return el;
+  }
+
+  function errorEl(text) {
+    return h('div', { class: 'msg error' }, h('strong', null, '오류: '), text);
+  }
+
+  function renderMessages(tab) {
+    clear(tab.msgs);
+    const list = tab.session.messages.filter((m) => m.role !== 'system');
+    if (!list.length) {
+      tab.msgs.appendChild(
+        h('div', { class: 'chat-empty' }, h('div', { class: 'chat-empty-title' }, model), h('div', null, '무엇이든 물어보세요. Enter로 보내고, Shift+Enter로 줄을 바꿉니다.'))
+      );
+      return;
+    }
+    tab.cards.clear();
+    for (const m of list) {
+      if (m.role === 'tool') {
+        tab.cards.get(m.callId)?.setResult(m);
+      } else if (m.role === 'assistant' && m.toolCalls?.length) {
+        tab.msgs.appendChild(stepEl(tab, m));
+      } else {
+        tab.msgs.appendChild(messageEl(tab, m));
+      }
+    }
+    if (!tab.streaming) stopOpenCards(tab);
+  }
+
+  // 결과 없이 남은 도구 카드(중간에 멈춘 경우)를 '중단됨'으로 표시
+  function stopOpenCards(tab) {
+    for (const card of tab.cards.values()) {
+      if (['pending', 'awaiting', 'running'].includes(card.status)) card.setStatus('stopped');
+    }
+  }
+
+  function updateComposer(tab) {
+    tab.sendBtn.hidden = tab.streaming;
+    tab.stopBtn.hidden = !tab.streaming;
+    tab.root.classList.toggle('streaming', tab.streaming);
+    tab.refreshAgent();
+  }
+
+  // ---------- 에이전트 설정(대화별) ----------
+  async function saveAgent(tab, next) {
+    try {
+      await api.sessions.update(tab.id, { agent: next });
+      tab.session.agent = next;
+      localStorage.setItem('agentDefaults', JSON.stringify(next));
+    } catch (e) {
+      toast('에이전트 설정을 저장하지 못했습니다: ' + e.message, 'error');
+    }
+    tab.refreshAgent();
+  }
+
+  async function pickFolder(tab) {
+    try {
+      return await api.agent.pickFolder(tab.session.agent?.cwd || loadAgentDefaults().cwd || '');
+    } catch (e) {
+      toast('폴더를 선택하지 못했습니다: ' + e.message, 'error');
+      return null;
+    }
+  }
+
+  async function toggleAgent(tab) {
+    if (tab.streaming) return;
+    const cur = tab.session.agent || { enabled: false, cwd: '' };
+    if (cur.enabled) return saveAgent(tab, { enabled: false, cwd: cur.cwd, web: !!cur.web });
+    if (!canTools()) {
+      toast('이 모델은 도구 호출을 지원하지 않습니다. 추천 목록에서 "도구 호출" 표시가 있는 모델을 쓰세요.', 'error', 5000);
+      return;
+    }
+    let cwd = cur.cwd || loadAgentDefaults().cwd;
+    if (!cwd) {
+      cwd = await pickFolder(tab);
+      if (!cwd) return;
+    }
+    await saveAgent(tab, { enabled: true, cwd, web: !!cur.web });
+  }
+
+  async function changeFolder(tab) {
+    if (tab.streaming) return;
+    const cwd = await pickFolder(tab);
+    if (cwd) await saveAgent(tab, { enabled: true, cwd, web: !!tab.session.agent?.web });
+  }
+
+  // 웹 검색 범위 설정: 키 없음 = 위키백과만, Ollama API 키 = 웹 전체
+  async function openWebSettings() {
+    const input = h('input', { class: 'input', type: 'password', placeholder: 'Ollama API 키 붙여넣기', autocomplete: 'off', spellcheck: 'false' });
+    const body = h(
+      'div',
+      null,
+      h(
+        'div',
+        { class: 'info-body' },
+        h('p', null, h('strong', null, webInfo.hasKey ? '지금: 웹 전체를 검색합니다' : '지금: 위키백과만 검색합니다'), webInfo.source === 'env' ? ' (환경 변수 OLLAMA_API_KEY 사용 중)' : ''),
+        h(
+          'ul',
+          null,
+          h('li', null, h('strong', null, '키 없음'), ' — 위키백과(한국어·영어) 문서만 검색합니다. 뉴스·가격·최신 소식은 찾지 못합니다.'),
+          h('li', null, h('strong', null, 'Ollama API 키'), ' — 웹 전체를 검색합니다. 무료 Ollama 계정으로 키를 만들 수 있습니다. 검색어와 일부 페이지 주소가 ollama.com 으로 전송됩니다.')
+        ),
+        h('p', null, h('button', { class: 'link', type: 'button', onClick: () => api.openExternal('https://ollama.com/settings/keys') }, '키 만드는 페이지 열기 (ollama.com/settings/keys)'))
+      ),
+      h('div', { class: 'form' }, h('label', null, 'Ollama API 키', input, h('span', { class: 'hint' }, '키는 이 PC에만, Windows 계정으로 암호화해 저장합니다. 저장할 때 검색을 한 번 해 보고 확인합니다.')))
+    );
+    const actions = [{ label: '취소', value: false }];
+    if (webInfo.source === 'app') actions.push({ label: '저장된 키 삭제', value: 'clear' });
+    actions.push({ label: '저장', value: 'save', kind: 'primary' });
+    setTimeout(() => input.focus(), 0);
+    const v = await modal({ title: '웹 검색 설정', width: 540, body, actions });
+    try {
+      if (v === 'save') {
+        const key = input.value.trim();
+        if (!key) return;
+        toast('키를 확인하는 중…');
+        webInfo = await api.web.setKey(key);
+        toast('키를 저장했습니다. 이제 웹 전체를 검색합니다.', 'ok');
+      } else if (v === 'clear') {
+        webInfo = await api.web.clearKey();
+        toast('저장된 키를 지웠습니다. 위키백과만 검색합니다.');
+      }
+    } catch (e) {
+      toast('키를 저장하지 못했습니다: ' + e.message, 'error', 7000);
+    }
+    for (const t of tabs.values()) t.refreshAgent();
+  }
+
+  async function toggleWeb(tab) {
+    if (tab.streaming) return;
+    const cur = tab.session.agent || { enabled: false, cwd: '' };
+    if (!cur.web && !canTools()) {
+      toast('이 모델은 도구 호출을 지원하지 않아 웹 검색을 쓸 수 없습니다. 추천 목록에서 "도구 호출" 표시가 있는 모델을 쓰세요.', 'error', 5000);
+      return;
+    }
+    await saveAgent(tab, { enabled: !!cur.enabled, cwd: cur.cwd || '', web: !cur.web });
+  }
+
+  function startLive(tab, statusText) {
+    const think = thinkBlock('', { open: true, label: '생각하는 중…' });
+    think.el.hidden = true;
+    const host = h('div', { class: 'md' });
+    const status = h('div', { class: 'live-status' }, h('span', { class: 'spinner tiny' }), h('span', null, statusText || '응답을 기다리는 중… (처음엔 모델을 불러오느라 시간이 걸릴 수 있습니다)'));
+    const el = h('div', { class: 'msg assistant live' }, think.el, host, status);
+    tab.msgs.querySelector('.chat-empty')?.remove();
+    tab.msgs.appendChild(el);
+    tab.live = { el, think, host, status, text: '', thinking: '', timer: null, collapsed: false, startedAt: Date.now() };
+    tab.pinned = true;
+    scrollBottom(tab);
+  }
+
+  function renderLive(tab) {
+    const live = tab.live;
+    if (!live) return;
+    live.timer = null;
+    if (live.thinking) {
+      live.think.el.hidden = false;
+      live.think.body.textContent = live.thinking;
+      if (tab.pinned && !live.text) live.think.body.scrollTop = live.think.body.scrollHeight;
+    }
+    if (live.text) {
+      if (!live.collapsed && live.thinking) {
+        live.collapsed = true;
+        live.think.el.open = false;
+        live.think.summary.textContent = `생각 과정 (${fmtDuration(Date.now() - live.startedAt)})`;
+      }
+      const md = renderMarkdown(live.text);
+      live.host.replaceChildren(...md.childNodes);
+    }
+    if (live.text || live.thinking) live.status.hidden = true;
+    if (tab.pinned) scrollBottom(tab);
+  }
+
+  function endLive(tab) {
+    if (tab.live) {
+      if (tab.live.timer) clearTimeout(tab.live.timer);
+      tab.live.el.remove();
+      tab.live = null;
+    }
+  }
+
+  async function send(tab) {
+    const text = tab.input.value.trim();
+    if (!text || tab.streaming) return;
+    if (!store.backend.canChat) {
+      toast('엔진이 아직 설치되지 않았습니다. 모델 목록 화면에서 엔진을 내려받으세요.', 'error', 5000);
+      return;
+    }
+    if (tab.session.agent?.enabled && !tab.session.agent.cwd) {
+      toast('에이전트 모드에는 작업 폴더가 필요합니다. 입력창 위에서 폴더를 선택하세요.', 'error');
+      return;
+    }
+    tab.input.value = '';
+    autoGrow(tab.input);
+    tab.streaming = true;
+    updateComposer(tab);
+    const userMsg = { role: 'user', content: text, at: Date.now() };
+    tab.session.messages.push(userMsg);
+    tab.msgs.querySelector('.chat-empty')?.remove();
+    tab.msgs.appendChild(messageEl(tab, userMsg));
+    startLive(tab);
+    renderTabs();
+    try {
+      const r = await api.chat.send({ sessionId: tab.id, content: text });
+      if (r.title) tab.session.title = r.title;
+      renderTabs();
+    } catch (e) {
+      tab.streaming = false;
+      endLive(tab);
+      tab.session.messages.pop();
+      tab.msgs.lastChild?.remove();
+      tab.msgs.appendChild(errorEl(e.message));
+      tab.input.value = text;
+      updateComposer(tab);
+      renderTabs();
+    }
+  }
+
+  async function regenerate(tab) {
+    if (tab.streaming) return;
+    const msgs = tab.session.messages;
+    while (msgs.length && msgs[msgs.length - 1].role !== 'user') msgs.pop();
+    if (!msgs.length) return;
+    renderMessages(tab);
+    tab.streaming = true;
+    updateComposer(tab);
+    startLive(tab);
+    renderTabs();
+    try {
+      await api.chat.send({ sessionId: tab.id, regenerate: true });
+    } catch (e) {
+      tab.streaming = false;
+      endLive(tab);
+      tab.msgs.appendChild(errorEl(e.message));
+      updateComposer(tab);
+      renderTabs();
+    }
+  }
+
+  function autoGrow(ta) {
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(220, ta.scrollHeight) + 'px';
+  }
+
+  async function openSettings(tab) {
+    const s = tab.session;
+    const sys = h('textarea', { class: 'input', rows: 5, placeholder: '예: 너는 간결하게 답하는 한국어 코딩 도우미야.' });
+    sys.value = s.system || '';
+    const ctx = h(
+      'select',
+      { class: 'select wide' },
+      CTX_OPTIONS.map(([v, l]) => h('option', { value: String(v), selected: (s.numCtx || 0) === v }, l))
+    );
+    // 생각을 내보내더라도 끌 수 없는 모델(항상 생각)에는 선택지를 보이지 않는다
+    const canThink = (modelInfo?.capabilities || []).includes('thinking') && modelInfo?.thinkingToggle !== false;
+    const thinkSel = h(
+      'select',
+      { class: 'select wide' },
+      h('option', { value: '', selected: s.think == null }, '모델 기본값'),
+      h('option', { value: '1', selected: s.think === true }, '켜기'),
+      h('option', { value: '0', selected: s.think === false }, '끄기')
+    );
+    const ok = await modal({
+      title: '대화 설정',
+      width: 500,
+      body: h(
+        'div',
+        { class: 'form' },
+        h('label', null, '시스템 프롬프트', sys),
+        h(
+          'label',
+          null,
+          '컨텍스트 길이',
+          ctx,
+          h('span', { class: 'hint' }, '길수록 긴 대화·문서를 기억하지만 메모리를 더 씁니다. VRAM이 모자라면 일부가 CPU로 넘어가 느려집니다.')
+        ),
+        canThink ? h('label', null, '추론(생각) 모드', thinkSel) : null
+      ),
+      actions: [
+        { label: '취소', value: false },
+        { label: '저장', value: true, kind: 'primary' },
+      ],
+    });
+    if (ok !== true) return;
+    const patch = { system: sys.value, numCtx: Number(ctx.value) || 0, think: thinkSel.value === '' ? null : thinkSel.value === '1' };
+    try {
+      await api.sessions.update(tab.id, patch);
+      Object.assign(s, patch);
+      tab.settingsBtn.classList.toggle('on', !!(s.system || s.numCtx || s.think != null));
+      toast('설정을 저장했습니다. 다음 메시지부터 적용됩니다.', 'ok');
+    } catch (e) {
+      toast('저장 실패: ' + e.message, 'error');
+    }
+  }
+
+  function createTab(session) {
+    const msgs = h('div', { class: 'messages' });
+    const input = h('textarea', { class: 'composer-input', rows: 1, placeholder: `${model} 에게 메시지 보내기` });
+    const sendBtn = h('button', { class: 'btn primary send', title: '보내기 (Enter)' }, icon('send', 15));
+    const stopBtn = h('button', { class: 'btn danger send', title: '생성 중지', hidden: true }, icon('stop', 15), '중지');
+    const settingsBtn = h('button', { class: 'icon-btn settings' + (session.system || session.numCtx || session.think != null ? ' on' : ''), title: '대화 설정 (시스템 프롬프트 · 컨텍스트 길이)' }, icon('settings', 17));
+    const jump = h('button', { class: 'jump', hidden: true, title: '맨 아래로' }, '↓ 최신 메시지');
+    const agentBtn = h('button', { class: 'chip toggle agent-toggle', type: 'button' }, icon('bot', 14), '에이전트');
+    const folderText = h('span', { class: 'ellipsis' });
+    const folderBtn = h('button', { class: 'chip toggle folder-chip', type: 'button' }, icon('folder', 14), folderText);
+    const webBtn = h('button', { class: 'chip toggle web-toggle', type: 'button' }, icon('globe', 14), '웹 검색');
+    const webModeBtn = h('button', { class: 'chip toggle web-mode', type: 'button', hidden: true });
+    const autoBtn = h('button', { class: 'chip toggle auto-chip', type: 'button', hidden: true, title: '눌러서 자동 승인 해제' });
+    const agentHint = h('span', { class: 'agent-hint' });
+    const rootEl = h(
+      'div',
+      { class: 'chat' },
+      msgs,
+      jump,
+      h(
+        'div',
+        { class: 'composer' },
+        h('div', { class: 'composer-box' }, h('div', { class: 'composer-tools' }, agentBtn, folderBtn, webBtn, webModeBtn, autoBtn, agentHint), h('div', { class: 'composer-row' }, settingsBtn, input, sendBtn, stopBtn))
+      )
+    );
+    const tab = { id: session.id, session, root: rootEl, msgs, input, sendBtn, stopBtn, settingsBtn, streaming: false, live: null, pinned: true, lastStats: null, cards: new Map(), auto: new Set(), pendingCalls: null, attention: false };
+    tab.refreshAgent = () => {
+      const a = tab.session.agent || { enabled: false, cwd: '' };
+      const supported = !modelInfo || canTools();
+      const on = a.enabled && supported;
+      agentBtn.classList.toggle('on', on);
+      agentBtn.disabled = tab.streaming;
+      agentBtn.title = !supported
+        ? '이 모델은 도구 호출을 지원하지 않습니다'
+        : on
+        ? '에이전트 모드 켜짐 — 모델이 작업 폴더의 파일을 읽고, 승인을 받아 파일을 쓰거나 명령을 실행합니다'
+        : '에이전트 모드 켜기 — 모델이 작업 폴더에서 파일·명령 도구를 쓸 수 있게 합니다';
+      agentBtn.classList.toggle('unsupported', !supported);
+      folderBtn.hidden = !on;
+      folderBtn.disabled = tab.streaming;
+      folderBtn.classList.toggle('warn', on && !a.cwd);
+      folderText.textContent = a.cwd ? a.cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || a.cwd : '작업 폴더 선택';
+      folderBtn.title = a.cwd ? `작업 폴더: ${a.cwd}\n눌러서 변경` : '에이전트가 작업할 폴더를 선택하세요';
+      const webOn = !!a.web && supported;
+      webBtn.classList.toggle('on', webOn);
+      webBtn.disabled = tab.streaming;
+      webBtn.classList.toggle('unsupported', !supported);
+      webBtn.title = !supported
+        ? '이 모델은 도구 호출을 지원하지 않습니다'
+        : webOn
+        ? '웹 검색 켜짐 — 모델이 필요할 때 검색하고 페이지를 읽습니다. 검색어와 여는 주소는 인터넷으로 나갑니다'
+        : '웹 검색 켜기 — 모델이 검색하고 웹 페이지를 읽을 수 있게 합니다';
+      webModeBtn.hidden = !webOn;
+      webModeBtn.disabled = tab.streaming;
+      webModeBtn.textContent = webInfo.hasKey ? '웹 전체' : '위키백과만 · 키 설정';
+      webModeBtn.classList.toggle('warn', !webInfo.hasKey);
+      webModeBtn.title = webInfo.hasKey ? 'Ollama API 키로 웹 전체를 검색합니다. 눌러서 설정 변경' : '키가 없어 위키백과만 검색합니다. 눌러서 Ollama API 키를 넣으면 웹 전체를 검색합니다';
+      autoBtn.hidden = !(on || webOn) || tab.auto.size === 0;
+      autoBtn.textContent = '자동 승인: ' + [tab.auto.has('write') ? '파일 쓰기' : null, tab.auto.has('command') ? '명령' : null, tab.auto.has('web') ? '웹 페이지' : null].filter(Boolean).join(', ') + ' ✕';
+      agentHint.textContent = supported ? '' : '이 모델은 도구 호출 미지원';
+      input.placeholder = on ? '에이전트에게 작업 시키기 (예: 이 폴더의 README를 요약해줘)' : webOn ? `${model} 에게 메시지 보내기 (필요하면 웹을 검색합니다)` : `${model} 에게 메시지 보내기`;
+    };
+    agentBtn.addEventListener('click', () => toggleAgent(tab));
+    webBtn.addEventListener('click', () => toggleWeb(tab));
+    webModeBtn.addEventListener('click', () => openWebSettings());
+    folderBtn.addEventListener('click', () => changeFolder(tab));
+    autoBtn.addEventListener('click', async () => {
+      await api.agent.resetAutoApprove(tab.id).catch(() => {});
+      tab.auto.clear();
+      tab.refreshAgent();
+      toast('자동 승인을 해제했습니다');
+    });
+    api.agent
+      .autoApprove(tab.id)
+      .then((kinds) => {
+        tab.auto = new Set(kinds);
+        tab.refreshAgent();
+      })
+      .catch(() => {});
+    const last = [...session.messages].reverse().find((m) => m.role === 'assistant' && m.stats);
+    if (last) tab.lastStats = last.stats;
+
+    input.addEventListener('input', () => autoGrow(input));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        send(tab);
+      }
+    });
+    sendBtn.addEventListener('click', () => send(tab));
+    stopBtn.addEventListener('click', () => api.chat.stop(tab.id).catch(() => {}));
+    settingsBtn.addEventListener('click', () => openSettings(tab));
+    msgs.addEventListener('scroll', () => {
+      const near = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
+      tab.pinned = near;
+      jump.hidden = near;
+    });
+    jump.addEventListener('click', () => {
+      tab.pinned = true;
+      scrollBottom(tab);
+    });
+    tab.refreshAgent();
+    renderMessages(tab);
+    return tab;
+  }
+
+  api.web
+    .status()
+    .then((st) => {
+      webInfo = st;
+      for (const t of tabs.values()) t.refreshAgent();
+    })
+    .catch(() => {});
+
+  // ---------- 이벤트 ----------
+  const offs = [
+    api.on('chat:chunk', (p) => {
+      const tab = tabs.get(p.sessionId);
+      if (!tab || !tab.live) return;
+      tab.live.text += p.content || '';
+      tab.live.thinking += p.thinking || '';
+      if (!tab.live.timer) tab.live.timer = setTimeout(() => renderLive(tab), 70);
+    }),
+    // 모델을 올리는 중, 다른 대화를 기다리는 중 같은 진행 상태 문구
+    api.on('chat:status', (p) => {
+      const tab = tabs.get(p.sessionId);
+      if (!tab || !tab.live || !p.text) return;
+      tab.live.status.lastChild.textContent = p.text;
+      if (!tab.live.text && !tab.live.thinking) tab.live.status.hidden = false;
+    }),
+    api.on('agent:message', (p) => {
+      const tab = tabs.get(p.sessionId);
+      if (!tab) return;
+      const m = p.message;
+      tab.session.messages.push(m);
+      if (m.role === 'assistant') {
+        endLive(tab);
+        tab.msgs.querySelector('.chat-empty')?.remove();
+        tab.msgs.appendChild(stepEl(tab, m));
+        tab.pendingCalls = new Set((m.toolCalls || []).map((c) => c.id));
+      } else if (m.role === 'tool') {
+        tab.cards.get(m.callId)?.setResult(m);
+        if (tab.pendingCalls) {
+          tab.pendingCalls.delete(m.callId);
+          if (!tab.pendingCalls.size && tab.streaming && !tab.live) {
+            const pinned = tab.pinned;
+            startLive(tab, '결과를 보고 다음 단계를 생각하는 중…');
+            tab.pinned = pinned;
+          }
+        }
+      }
+      if (tab.pinned) scrollBottom(tab);
+    }),
+    api.on('agent:approval', (p) => {
+      const tab = tabs.get(p.sessionId);
+      if (!tab) return;
+      const card = tab.cards.get(p.callId);
+      if (!card) {
+        api.agent.respond(p.callId, 'deny').catch(() => {});
+        return;
+      }
+      card.askApproval(p);
+      tab.attention = true;
+      renderTabs();
+      card.el.scrollIntoView({ block: 'nearest' });
+      if (activeId !== tab.id) toast(`"${tab.session.title}" 대화에서 승인을 기다리고 있습니다`);
+    }),
+    api.on('agent:tool', (p) => {
+      const tab = tabs.get(p.sessionId);
+      tab?.cards.get(p.callId)?.setStatus(p.status);
+    }),
+    api.on('chat:done', (p) => {
+      const tab = tabs.get(p.sessionId);
+      if (!tab) return;
+      endLive(tab);
+      tab.streaming = false;
+      tab.attention = false;
+      tab.pendingCalls = null;
+      stopOpenCards(tab);
+      if (p.message) {
+        tab.session.messages.push(p.message);
+        tab.msgs.appendChild(messageEl(tab, p.message));
+      }
+      if (p.error) tab.msgs.appendChild(errorEl(p.error));
+      if (p.stats) {
+        tab.lastStats = p.stats;
+        if (activeId === tab.id) monitor.setLastStats(p.stats);
+      }
+      updateComposer(tab);
+      renderTabs();
+      renderSessions();
+      if (tab.pinned) scrollBottom(tab);
+    }),
+    api.on('sessions:changed', (p) => {
+      if (p.meta && p.meta.model === model) {
+        const i = metas.findIndex((m) => m.id === p.meta.id);
+        if (i >= 0) metas.splice(i, 1);
+        metas.unshift(p.meta);
+        metas.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        const tab = tabs.get(p.meta.id);
+        if (tab) tab.session.title = p.meta.title;
+        renderTabs();
+        renderSessions();
+      }
+    }),
+    store.subscribe((what) => {
+      if (what === 'backend' || what === 'installed') renderMeta();
+    }),
+  ];
+
+  const onKey = (e) => {
+    if (document.querySelector('.overlay')) return;
+    if (e.ctrlKey && !e.shiftKey && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 't') {
+        e.preventDefault();
+        newSession();
+      } else if (k === 'w') {
+        e.preventDefault();
+        if (activeId) closeTab(activeId);
+      } else if (k === 'tab' && order.length > 1) {
+        e.preventDefault();
+        activate(order[(order.indexOf(activeId) + 1) % order.length]);
+      }
+    }
+  };
+  document.addEventListener('keydown', onKey);
+
+  // ---------- 시작 ----------
+  renderMeta();
+  renderTabs();
+  applyMonitor();
+  api.models
+    .show(model)
+    .then((info) => {
+      modelInfo = info;
+      if (disposed) return;
+      renderMeta();
+      for (const tab of tabs.values()) tab.refreshAgent();
+    })
+    .catch(() => {});
+  (async () => {
+    await loadSessions();
+    if (disposed) return;
+    // 지난번에 열어 둔 탭 복원
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(tabsKey) || 'null');
+    } catch {}
+    const ids = (saved?.open || []).filter((id) => metas.some((m) => m.id === id));
+    for (const id of ids) await openSession(id, { focus: false });
+    if (disposed) return;
+    const target = ids.includes(saved?.active) ? saved.active : ids[ids.length - 1];
+    if (target) activate(target);
+    else renderLanding();
+  })();
+
+  return () => {
+    disposed = true;
+    persistTabs();
+    document.removeEventListener('keydown', onKey);
+    for (const off of offs) off();
+    for (const tab of tabs.values()) {
+      if (tab.streaming) api.chat.stop(tab.id).catch(() => {});
+      if (tab.live?.timer) clearTimeout(tab.live.timer);
+    }
+    monitor.dispose();
+  };
+}

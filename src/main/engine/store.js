@@ -1,0 +1,316 @@
+// 내장 엔진의 모델 저장소.
+//   models\store\<id>\model.gguf      모델 파일(하드링크·복사본·직접 받은 파일)
+//   models\store\<id>\manifest.json   이름, 출처, 크기, GGUF 에서 읽은 정보
+// 모델마다 폴더를 따로 두므로 제거는 폴더 삭제 한 번이고, 하드링크의 실제 삭제는 OS 가 알아서 한다.
+// 모델 파일은 절대 쓰기용으로 열지 않는다(하드링크로 Ollama 저장소와 같은 파일일 수 있다).
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+const crypto = require('crypto');
+const paths = require('./paths');
+const gguf = require('./gguf');
+const caps = require('./caps');
+
+const MODEL_FILE = 'model.gguf';
+let cache = null; // Map<name, manifest>
+
+function idOf(name) {
+  const slug = String(name)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '_')
+    .replace(/^[._]+|[._]+$/g, '')
+    .slice(0, 60);
+  return `${slug || 'model'}-${crypto.createHash('sha1').update(String(name)).digest('hex').slice(0, 8)}`;
+}
+
+const dirOf = (name) => path.join(paths.storeDir(), idOf(name));
+
+// 모델 파일의 실제 위치(참조로 가져온 모델은 원래 위치)
+function fileOf(m) {
+  return m.link === 'reference' ? m.path : path.join(dirOf(m.name), MODEL_FILE);
+}
+
+async function load() {
+  if (cache) return cache;
+  cache = new Map();
+  let dirs = [];
+  try {
+    dirs = await fsp.readdir(paths.storeDir(), { withFileTypes: true });
+  } catch {}
+  for (const d of dirs) {
+    if (!d.isDirectory()) continue;
+    try {
+      const m = JSON.parse(await fsp.readFile(path.join(paths.storeDir(), d.name, 'manifest.json'), 'utf8'));
+      if (m && m.name && idOf(m.name) === d.name) cache.set(m.name, m);
+    } catch {}
+  }
+  return cache;
+}
+
+function invalidate() {
+  cache = null;
+}
+
+// 화면이 쓰는 목록 모양(Ollama 의 /api/tags 와 같은 필드)
+async function list() {
+  const out = [];
+  for (const m of (await load()).values()) {
+    const missing = !fs.existsSync(fileOf(m));
+    out.push({
+      name: m.name,
+      size: m.size,
+      digest: m.sha256 || '',
+      modifiedAt: new Date(m.addedAt || 0).toISOString(),
+      family: m.meta?.arch || '',
+      parameterSize: m.meta?.parameterSize || '',
+      quantization: m.meta?.quantization || '',
+      format: 'gguf',
+      remote: false,
+      missing,
+    });
+  }
+  return out;
+}
+
+async function get(name) {
+  const m = (await load()).get(name);
+  if (!m) throw new Error('설치되지 않은 모델입니다: ' + name);
+  return { ...m, file: fileOf(m), dir: dirOf(m.name) };
+}
+
+async function has(name) {
+  return (await load()).has(name);
+}
+
+async function show(name) {
+  const m = await get(name);
+  return {
+    capabilities: m.meta?.capabilities || ['completion'],
+    thinkingToggle: !!m.meta?.thinkingToggle,
+    contextLength: m.meta?.contextLength || 0,
+    family: m.meta?.arch || '',
+    parameterSize: m.meta?.parameterSize || '',
+    quantization: m.meta?.quantization || '',
+  };
+}
+
+// 엔진이 모델을 올린 뒤 알려 준 도구 지원 여부로 기록을 바로잡는다.
+// (가져올 때는 템플릿 글자만 보고 판별하므로 틀릴 수 있다. 엔진의 판정이 실제 동작이다.)
+async function setToolsSupport(name, supported) {
+  const m = (await load()).get(name);
+  if (!m || !m.meta) return false;
+  const now = m.meta.capabilities || ['completion'];
+  if (now.includes('tools') === !!supported && m.meta.toolsVerified) return false;
+  const changed = now.includes('tools') !== !!supported;
+  m.meta.capabilities = supported ? [...new Set([...now, 'tools'])] : now.filter((c) => c !== 'tools');
+  m.meta.toolsVerified = true;
+  await fsp.writeFile(path.join(dirOf(name), 'manifest.json'), JSON.stringify(m, null, 2), 'utf8');
+  return changed;
+}
+
+async function describeFile(file) {
+  const d = await gguf.describe(file);
+  const c = caps.fromTemplate(d.chatTemplate);
+  return {
+    arch: d.arch,
+    title: d.title,
+    paramCount: d.paramCount,
+    parameterSize: d.parameterSize,
+    quantization: d.quantization,
+    contextLength: d.contextLength,
+    blockCount: d.blockCount,
+    kvElemsPerToken: d.kvElemsPerToken,
+    capabilities: c.capabilities,
+    thinkingToggle: c.thinkingToggle,
+    hasTemplate: !!d.chatTemplate,
+  };
+}
+
+// 파일 하나를 저장소에 넣는다.
+//   mode: 'hardlink' (같은 드라이브, 복사 없음) | 'copy' | 'move' (받아 둔 파일을 옮김) | 'reference' (원래 위치를 가리키기만)
+//   fallback: 하드링크가 안 될 때 쓸 방식 ('reference' | 'copy')
+async function add({ name, srcPath, mode = 'hardlink', fallback = 'reference', source = {}, sha256 = '', defaults = null, onProgress }) {
+  if (!name) throw new Error('모델 이름이 없습니다.');
+  const meta = await describeFile(srcPath); // GGUF 가 아니거나 손상됐으면 여기서 멈춘다
+  const st = await fsp.stat(srcPath);
+  const dir = dirOf(name);
+  await fsp.rm(dir, { recursive: true, force: true });
+  await fsp.mkdir(dir, { recursive: true });
+  const dest = path.join(dir, MODEL_FILE);
+  let link = mode;
+  try {
+    if (mode === 'hardlink') {
+      try {
+        await fsp.link(srcPath, dest);
+      } catch (e) {
+        // 다른 드라이브(EXDEV), 권한(EPERM), 지원 안 함 → 정해 둔 다른 방식으로
+        if (fallback === 'copy') {
+          await copyWithProgress(srcPath, dest, st.size, onProgress);
+          link = 'copy';
+        } else {
+          link = 'reference';
+        }
+      }
+    } else if (mode === 'copy') {
+      await copyWithProgress(srcPath, dest, st.size, onProgress);
+    } else if (mode === 'move') {
+      await fsp.rename(srcPath, dest);
+    }
+    const manifest = { name, size: st.size, sha256, link, source, addedAt: Date.now(), meta };
+    if (link === 'reference') manifest.path = srcPath;
+    if (defaults) manifest.defaults = defaults;
+    await fsp.writeFile(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+    invalidate();
+    return manifest;
+  } catch (e) {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    throw e;
+  }
+}
+
+function copyWithProgress(src, dest, total, onProgress) {
+  return new Promise((resolve, reject) => {
+    let done = 0;
+    const rs = fs.createReadStream(src, { highWaterMark: 4 << 20 });
+    const ws = fs.createWriteStream(dest, { flags: 'wx' });
+    rs.on('data', (b) => {
+      done += b.length;
+      if (onProgress) onProgress({ completed: done, total });
+    });
+    rs.on('error', reject);
+    ws.on('error', reject);
+    ws.on('finish', resolve);
+    rs.pipe(ws);
+  });
+}
+
+async function remove(name) {
+  const m = (await load()).get(name);
+  if (!m) throw new Error('설치되지 않은 모델입니다: ' + name);
+  // 우리 폴더만 지운다. 하드링크면 Ollama 쪽 파일은 그대로 남고, 참조면 원본은 건드리지 않는다.
+  await fsp.rm(dirOf(name), { recursive: true, force: true });
+  invalidate();
+  return true;
+}
+
+// ---------- Ollama 모델 가져오기 ----------
+const MEDIA = {
+  model: 'application/vnd.ollama.image.model',
+  system: 'application/vnd.ollama.image.system',
+  params: 'application/vnd.ollama.image.params',
+  projector: 'application/vnd.ollama.image.projector',
+  adapter: 'application/vnd.ollama.image.adapter',
+};
+const SAMPLING_KEYS = ['temperature', 'top_p', 'top_k', 'min_p', 'repeat_penalty', 'presence_penalty', 'frequency_penalty'];
+
+// manifests\<host>\<namespace>\<model>\<tag> → 화면에 쓰는 이름 (Ollama 가 보여 주던 이름과 같게)
+function ollamaName(parts) {
+  const [host, ns, model, tag] = parts;
+  if (host === 'registry.ollama.ai') return ns === 'library' ? `${model}:${tag}` : `${ns}/${model}:${tag}`;
+  return `${host}/${ns}/${model}:${tag}`;
+}
+
+async function walkFiles(dir, depth = 0) {
+  if (depth > 6) return [];
+  let entries = [];
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) out.push(...(await walkFiles(full, depth + 1)));
+    else if (e.isFile()) out.push(full);
+  }
+  return out;
+}
+
+// Ollama 저장소에서 가져올 수 있는 모델을 찾는다. 아무것도 바꾸지 않는다.
+async function scanOllama() {
+  const root = paths.ollamaModels();
+  const manifestsDir = path.join(root, 'manifests');
+  const blobOf = (digest) => path.join(root, 'blobs', String(digest).replace(':', '-'));
+  const known = await load();
+  const out = [];
+  for (const file of await walkFiles(manifestsDir)) {
+    const parts = path.relative(manifestsDir, file).split(path.sep);
+    if (parts.length !== 4) continue;
+    const item = { name: ollamaName(parts), size: 0, ok: false, reason: '', already: false };
+    try {
+      const man = JSON.parse(await fsp.readFile(file, 'utf8'));
+      const layers = man.layers || [];
+      const model = layers.filter((l) => l.mediaType === MEDIA.model);
+      if (model.length !== 1) throw new Error(model.length ? '모델 파일이 여러 개로 나뉘어 있습니다' : '모델 파일이 없습니다(클라우드 모델일 수 있습니다)');
+      if (layers.some((l) => l.mediaType === MEDIA.projector)) throw new Error('이미지 입력용 추가 파일이 있는 모델은 아직 지원하지 않습니다');
+      if (layers.some((l) => l.mediaType === MEDIA.adapter)) throw new Error('어댑터(LoRA)가 붙은 모델은 지원하지 않습니다');
+      const blob = blobOf(model[0].digest);
+      const st = await fsp.stat(blob).catch(() => null);
+      if (!st) throw new Error('모델 파일을 찾을 수 없습니다');
+      item.size = st.size;
+      item.blob = blob;
+      item.sha256 = String(model[0].digest).replace(/^sha256:/, '');
+      const meta = await describeFile(blob); // GGUF 인지, 읽을 수 있는지
+      item.parameterSize = meta.parameterSize;
+      item.quantization = meta.quantization;
+      // Modelfile 로 넣어 둔 시스템 프롬프트와 샘플링 값은 가져간다(템플릿과 stop 은 GGUF 것을 쓰므로 버린다)
+      const defaults = {};
+      const sysLayer = layers.find((l) => l.mediaType === MEDIA.system);
+      if (sysLayer) defaults.system = (await fsp.readFile(blobOf(sysLayer.digest), 'utf8')).trim();
+      const paramLayer = layers.find((l) => l.mediaType === MEDIA.params);
+      if (paramLayer) {
+        const p = JSON.parse(await fsp.readFile(blobOf(paramLayer.digest), 'utf8'));
+        const sampling = {};
+        for (const k of SAMPLING_KEYS) if (typeof p[k] === 'number') sampling[k] = p[k];
+        if (Object.keys(sampling).length) defaults.sampling = sampling;
+      }
+      if (Object.keys(defaults).length) item.defaults = defaults;
+      item.ok = true;
+    } catch (e) {
+      item.reason = String(e.message || e);
+    }
+    item.already = known.has(item.name);
+    out.push(item);
+  }
+  out.sort((a, b) => a.name.localeCompare(b.name));
+  return out;
+}
+
+// 고른 모델을 하드링크로 가져온다. 결과: [{ name, ok, link, error }]
+async function importOllama(names, { fallback = 'reference', onProgress } = {}) {
+  const want = new Set(names || []);
+  const found = (await scanOllama()).filter((x) => want.has(x.name));
+  const results = [];
+  for (const it of found) {
+    if (!it.ok) {
+      results.push({ name: it.name, ok: false, error: it.reason });
+      continue;
+    }
+    try {
+      const m = await add({
+        name: it.name,
+        srcPath: it.blob,
+        mode: 'hardlink',
+        fallback,
+        sha256: it.sha256,
+        source: { kind: 'ollama' },
+        defaults: it.defaults || null,
+        onProgress: onProgress ? (p) => onProgress({ name: it.name, ...p }) : undefined,
+      });
+      results.push({ name: it.name, ok: true, link: m.link });
+    } catch (e) {
+      results.push({ name: it.name, ok: false, error: String(e.message || e) });
+    }
+  }
+  return results;
+}
+
+// 같은 내용의 파일이 이미 저장소에 있는지(내려받기 전에 확인)
+async function findBySha(sha256) {
+  if (!sha256) return null;
+  for (const m of (await load()).values()) if (m.sha256 === sha256 && fs.existsSync(fileOf(m))) return { ...m, file: fileOf(m) };
+  return null;
+}
+
+module.exports = { list, get, has, show, add, remove, scanOllama, importOllama, findBySha, describeFile, setToolsSupport, idOf, dirOf, invalidate, MODEL_FILE };

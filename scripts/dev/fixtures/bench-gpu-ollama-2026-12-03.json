@@ -1,0 +1,93 @@
+[
+ {
+  "backend": "ollama",
+  "name": "hf.co/mradermacher/Gemma4-Biomedical-E4B-GGUF:Q8_0",
+  "version": "0.40.11",
+  "vramBefore": 957,
+  "loadMs": 3265,
+  "speed": {
+   "tokPerSec": 91.2,
+   "evalTokens": 300,
+   "promptTokens": 39,
+   "thinkingChars": 654,
+   "contentChars": 580
+  },
+  "vramLoaded": 6702,
+  "ctx": 32768,
+  "reportGpuMiB": 5166,
+  "reportTotalMiB": 5166,
+  "tool": {
+   "called": true,
+   "calls": [
+    {
+     "name": "web_search",
+     "args": {
+      "query": "latest stable Python version"
+     }
+    }
+   ],
+   "textInstead": "",
+   "thinkingChars": 193,
+   "answer": "Based on the web search, the search result points to **Python 3.15.2** as a recent release on the official Python downloads page. For the absolute latest and mo",
+   "usedResult": true
+  },
+  "vramUnloaded": 912
+ },
+ {
+  "backend": "ollama",
+  "name": "glm-heretic:latest",
+  "version": "0.40.11",
+  "vramBefore": 912,
+  "error": "HTTP 500: {\"error\":\"llama-server reported out-of-memory during startup: CUDA error\\nCUDA error: out of memory\"}"
+ },
+ {
+  "backend": "ollama",
+  "name": "deepseek-r1:14b",
+  "version": "0.40.11",
+  "vramBefore": 742,
+  "loadMs": 5602,
+  "speed": {
+   "tokPerSec": 61.2,
+   "evalTokens": 300,
+   "promptTokens": 28,
+   "thinkingChars": 1435,
+   "contentChars": 0
+  },
+  "vramLoaded": 12668,
+  "ctx": 32768,
+  "reportGpuMiB": 11622,
+  "reportTotalMiB": 11622,
+  "tool": {
+   "called": false,
+   "calls": [],
+   "textInstead": "The latest stable Python version is **Python 3.11.0**, released on November 1, 2022. This version offers performance improvements and new features, making it id",
+   "thinkingChars": 1845
+  },
+  "vramUnloaded": 764
+ },
+ {
+  "backend": "ollama",
+  "name": "deepseek-r1:8b",
+  "version": "0.40.11",
+  "vramBefore": 749,
+  "loadMs": 3401,
+  "speed": {
+   "tokPerSec": 109.9,
+   "evalTokens": 300,
+   "promptTokens": 26,
+   "thinkingChars": 1377,
+   "contentChars": 0
+  },
+  "vramLoaded": 7913,
+  "ctx": 32768,
+  "reportGpuMiB": 6876,
+  "reportTotalMiB": 6876,
+  "tool": {
+   "called": false,
+   "calls": [],
+   "textInstead": "The latest stable version of Python as of October 2023 is Python 3.11, which was released in October 2022. This version is recommended for new projects and is s",
+   "thinkingChars": 2312
+  },
+  "vramUnloaded": 758
+ }
+]

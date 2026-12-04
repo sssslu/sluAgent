@@ -1,0 +1,61 @@
+{
+  "name": "sluagent",
+  "productName": "sluAgent",
+  "version": "0.5.0",
+  "description": "로컬 AI 모델 설치·대화·에이전트 작업·리소스 확인을 한 곳에서 하는 데스크톱 앱 (llama.cpp 엔진을 직접 관리)",
+  "main": "src/main/main.js",
+  "author": "sluAgent",
+  "homepage": "https://github.com/sssslu/sluAgent",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sssslu/sluAgent.git"
+  },
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "recs": "node scripts/refresh-seed.js",
+    "icon": "node scripts/make-icon.js",
+    "pack": "electron-builder --win dir",
+    "dist": "electron-builder --win nsis",
+    "dist:portable": "electron-builder --win portable"
+  },
+  "dependencies": {
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.0"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "local.sluagent.app",
+    "productName": "sluAgent",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "publish": null,
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.png"
+    },
+    "nsis": {
+      "artifactName": "sluAgent-Setup-${version}.exe",
+      "include": "build/installer.nsh",
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "sluAgent-${version}.exe"
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "tag": "b12774",
+  "about": "llama.cpp v1.1.0 (2026-11-26). 파일 크기와 sha256 은 GitHub 릴리스가 공개한 값이다.",
+  "base": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/",
+  "variants": {
+    "cuda12": {
+      "label": "NVIDIA (CUDA 12.4)",
+      "files": [
+        { "name": "llama-b12774-bin-win-cuda-12.4-x64.zip", "size": 357985904, "sha256": "7c2f8e99f7ffe244e5cba92e6c2b65f1d04fbabe8d4eb304d3fa200778ccf8f3" },
+        { "name": "cudart-llama-bin-win-cuda-12.4-x64.zip", "size": 391443627, "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6", "shared": "12.4" }
+      ]
+    },
+    "vulkan": {
+      "label": "Vulkan (AMD · Intel · NVIDIA)",
+      "files": [{ "name": "llama-b12774-bin-win-vulkan-x64.zip", "size": 39160850, "sha256": "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22" }]
+    },
+    "cpu": {
+      "label": "CPU 전용",
+      "files": [{ "name": "llama-b12774-bin-win-cpu-x64.zip", "size": 25288075, "sha256": "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836" }]
+    }
+  }
+}

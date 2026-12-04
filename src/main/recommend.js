@@ -1,0 +1,504 @@
+// 모델 순위 만들기
+//  - Hugging Face GGUF: 인기·트렌딩 상위와 잘 알려진 양자화 제공자의 모델. hf.co/<repo>:<quant> 로 바로 설치한다
+//  - LMArena 리더보드 데이터셋: 실제 평가 점수(종합/코딩/한국어)
+//  - 검열 해제 개조판(abliterated 등)은 본 순위에서 빼고 "미검열" 목록으로 따로 만든다
+// 순위는 모델 자체의 점수로만 매긴다 — 어느 PC 에서 보든 같은 순위다.
+// "이 PC 에서 돌아가는가"와 "어느 양자화 파일을 받을까"는 화면이 그 PC 의 메모리로 따로 계산한다(shared/fit.js).
+// 그래서 모델마다 받을 수 있는 양자화 파일을 전부 담아 둔다(variants).
+// electron에 의존하지 않으므로 node 스크립트에서도 그대로 쓸 수 있다.
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
+const templateCaps = require('./engine/caps');
+
+const CACHE_VERSION = 9; // 9: 순위가 PC 사양과 무관(양자화 파일 목록을 함께 담는다)
+const TTL_MS = 6 * 60 * 60 * 1000; // 6시간마다 자동 갱신
+const MAX_ITEMS = 100; // 찾은 것은 거의 다 싣는다(작은 모델은 점수가 낮아 아래쪽에 있지만, 작은 PC 에서는 그것이 돌릴 수 있는 전부다)
+const MAX_UNCENSORED = 25;
+const MIN_PARAMS_B = 0.5; // 이보다 작은 모델은 대화용으로 쓰기 어렵다
+
+// ---------- 공통 유틸 ----------
+async function http(url, { timeout = 25000, json = false, headers = {}, retries = 0 } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeout);
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': UA, ...headers }, signal: ctrl.signal, redirect: 'follow' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return json ? await res.json() : await res.text();
+    } catch (e) {
+      lastErr = ctrl.signal.aborted ? new Error('응답 시간 초과') : e;
+      if (attempt < retries) await new Promise((r) => setTimeout(r, 1200));
+    } finally {
+      clearTimeout(t);
+    }
+  }
+  throw lastErr;
+}
+
+async function pool(items, limit, fn) {
+  const out = new Array(items.length).fill(null);
+  let i = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) {
+      const idx = i++;
+      try {
+        out[idx] = await fn(items[idx], idx);
+      } catch {
+        out[idx] = null;
+      }
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
+
+// 이름에서 파라미터 크기 토큰을 뽑는다. "Qwen3.8-27B" → 27, "Qwen3.5-35B-A3B" → 35 (A3B는 활성 파라미터라 무시)
+function splitNameSize(raw) {
+  const base = String(raw || '').replace(/\([^)]*\)/g, ' ');
+  let size = 0;
+  const stripped = base
+    .replace(/(^|[^a-z0-9.])a\d+(?:\.\d+)?b(?![a-z0-9])/gi, '$1 ')
+    .replace(/(^|[^a-z0-9.])(\d+(?:\.\d+)?)\s?b(?![a-z0-9])/gi, (m, pre, n) => {
+      if (!size) size = parseFloat(n);
+      return pre + ' ';
+    });
+  return { key: norm(stripped), size };
+}
+
+const sizeScore = (paramsB) => clamp(Math.log2(Math.max(1, paramsB)) / Math.log2(40)) * 100;
+const ageDays = (ts) => (ts ? Math.max(0, Date.now() - ts) / 86400000 : 500);
+const recency01 = (ts) => Math.exp(-ageDays(ts) / 200);
+// 오래된 모델일수록 같은 크기라도 약하다고 본다 (2년 지나면 절반 수준)
+const ageDecay = (ts) => 0.45 + 0.55 * Math.exp(-ageDays(ts) / 300);
+// 검열 해제·롤플레이 등 개조판은 "평가받은 원본"이 아니므로 추천에서 제외
+const MODDED = /(abliterat|uncensor|heretic|unbound|nsfw|roleplay|erotic|lewd|jailbreak|decensor|obliterat|unfiltered|amoral|horror|thedrummer|(^|[-_.])rp([-_.]|$))/i;
+const TRUSTED_QUANTIZERS = new Set(['unsloth', 'bartowski', 'lmstudio-community', 'mradermacher', 'ggml-org', 'second-state']);
+// 올린 모델 목록을 따로 훑어볼 제공자(mradermacher 는 양이 너무 많아 트렌딩만 본다)
+const QUANTIZER_FEEDS = ['unsloth', 'bartowski', 'lmstudio-community', 'ggml-org'];
+// "미검열 모델" 목록에 넣는 것: 거부 응답을 제거한 개조판. 창작·성인물용 파인튜닝은 성격이 달라 넣지 않는다.
+const UNCENSORED = /(abliterat|uncensor|heretic|decensor|obliterat|unfiltered|lorablated|amoral)/i;
+const CREATIVE = /(nsfw|roleplay|erotic|lewd|horror|(^|[-_.])rp([-_.]|$))/i;
+const NOT_CHAT = /(image|flux|sdxl|diffus|video|(^|[-_.\/])(wan|ltx|tts|asr|whisper|embed|rerank|clip|t5)[-_.\d])/i;
+
+// 개조판 이름에서 원본 모델 이름을 추정한다. "Huihui-Qwen3-14B-abliterated-v2" → "Qwen3-14B"
+function stripModded(name) {
+  return String(name || '')
+    .replace(/huihui[-_]?(ai)?[-_.]?/gi, '')
+    .replace(/josiefied[-_.]?/gi, '')
+    .replace(/[-_.]?(abliterat|uncensor|heretic|decensor|obliterat|unfiltered|lorablated|amoral)[a-z]*/gi, '')
+    .replace(/[-_.](v\d+(\.\d+)*|i1|imatrix|gguf|neo|max|ultra|plus|fixed|final)(?=$|[-_.])/gi, '')
+    .replace(/[-_.]{2,}/g, '-')
+    .replace(/^[-_.]+|[-_.]+$/g, '');
+}
+
+// ---------- LMArena ----------
+async function fetchArena(log) {
+  const cats = ['overall', 'coding', 'korean'];
+  const byName = new Map();
+  let publishDate = '';
+  // 부문별로 동시에 받아온다. datasets-server가 가끔 느려서 요청마다 한 번씩 재시도.
+  await Promise.all(
+    cats.map(async (cat) => {
+      let offset = 0;
+      for (let page = 0; page < 6; page++) {
+        const where = `"category"='${cat}' AND "license"<>'Proprietary'`;
+        const url =
+          'https://datasets-server.huggingface.co/filter?dataset=lmarena-ai%2Fleaderboard-dataset&config=text&split=latest' +
+          `&where=${encodeURIComponent(where)}&orderby=${encodeURIComponent('"rating" DESC')}&offset=${offset}&length=100`;
+        const j = await http(url, { json: true, timeout: 30000, retries: 1 });
+        const rows = j.rows || [];
+        for (const { row } of rows) {
+          if (!row || !row.model_name || !isFinite(row.rating)) continue;
+          let e = byName.get(row.model_name);
+          if (!e) {
+            const { key, size } = splitNameSize(row.model_name);
+            e = { name: row.model_name, key, size, ratings: {} };
+            byName.set(row.model_name, e);
+          }
+          e.ratings[cat] = Math.round(row.rating * 10) / 10;
+          if (row.leaderboard_publish_date > publishDate) publishDate = row.leaderboard_publish_date;
+        }
+        offset += rows.length;
+        if (rows.length < 100 || offset >= (j.num_rows_total || 0)) break;
+      }
+      log && log(`LMArena ${cat} 점수 수집`);
+    })
+  );
+  const entries = [...byName.values()].filter((e) => e.ratings.overall);
+  if (!entries.length) throw new Error('리더보드 응답이 비어 있습니다');
+  const top = {};
+  for (const cat of cats) top[cat] = Math.max(0, ...entries.map((e) => e.ratings[cat] || 0));
+  return { entries, top, publishDate };
+}
+
+const NAME_SUFFIX = /^(it|instruct|chat|thinking|preview|exp|latest)*$/;
+const ORG_PREFIX = /^(nvidia|google|meta|microsoft|alibaba|qwen|openai|mistralai|mistral|ibm|deepseekai|deepseek|zai|zaiorg|xiaomi|tencent|thinky|moonshotai|moonshot|minimaxai|minimax|stepfun|cohere|unsloth|bartowski|lmstudiocommunity)$/;
+
+// 후보(k0 = 크기를 뺀 이름 키, sizeB = 파라미터 수) ↔ 리더보드 항목 매칭
+function matchArena(arena, cand) {
+  if (!arena || !cand.k0) return null;
+  const sameFamily = (e) =>
+    e.key === cand.k0 ||
+    (e.key.startsWith(cand.k0) && NAME_SUFFIX.test(e.key.slice(cand.k0.length))) ||
+    (e.key.endsWith(cand.k0) && ORG_PREFIX.test(e.key.slice(0, -cand.k0.length))) ||
+    (cand.k0.startsWith(e.key) && NAME_SUFFIX.test(cand.k0.slice(e.key.length)));
+  let best = null;
+  let sibling = null;
+  for (const e of arena.entries) {
+    if (e.size) {
+      if (!cand.sizeB || !sameFamily(e)) continue;
+      if (Math.abs(e.size - cand.sizeB) <= 0.26) {
+        if (!best || (e.ratings.overall || 0) > (best.ratings.overall || 0)) best = e;
+      } else {
+        // 같은 계열의 다른 크기: 가장 가까운 크기를 추정 기준으로 삼는다
+        const d = Math.abs(Math.log2(e.size / cand.sizeB));
+        if (!sibling || d < sibling.d - 0.01 || (Math.abs(d - sibling.d) <= 0.01 && e.ratings.overall < sibling.e.ratings.overall)) sibling = { e, d };
+      }
+    } else {
+      // 리더보드 이름에 크기가 없으면 "계열 최상위 사양" 점수로 보고, 후보가 그 계열의 최대 사양일 때만 인정
+      if (!cand.isLargest) continue;
+      const ok = e.key === cand.k0 || e.key === cand.kFull || (e.key.endsWith(cand.k0) && ORG_PREFIX.test(e.key.slice(0, -cand.k0.length)));
+      if (ok && (!best || (e.ratings.overall || 0) > (best.ratings.overall || 0))) best = e;
+    }
+  }
+  if (best) {
+    return {
+      name: best.name,
+      estimated: false,
+      overall: Math.round(best.ratings.overall),
+      coding: best.ratings.coding ? Math.round(best.ratings.coding) : null,
+      korean: best.ratings.korean ? Math.round(best.ratings.korean) : null,
+    };
+  }
+  if (sibling && sibling.d <= 2.2) {
+    // 파라미터가 절반이 될 때마다 약 30점 하락(반대로 커질 때는 보수적으로 +20점, 최대 +30), 불확실성 -15
+    const ratio = Math.log2(cand.sizeB / sibling.e.size);
+    const delta = (ratio < 0 ? 30 * ratio : Math.min(30, 20 * ratio)) - 15;
+    const adj = (v) => (v ? Math.round(v + delta) : null);
+    return {
+      name: sibling.e.name,
+      estimated: true,
+      overall: adj(sibling.e.ratings.overall),
+      coding: adj(sibling.e.ratings.coding),
+      korean: adj(sibling.e.ratings.korean),
+    };
+  }
+  return null;
+}
+
+// ---------- Hugging Face ----------
+const HF_EXPAND = ['gguf', 'downloads', 'likes', 'lastModified', 'trendingScore', 'tags', 'createdAt', 'pipeline_tag']
+  .map((e) => 'expand[]=' + e)
+  .join('&');
+
+// 파일 이름 → 양자화 표기. 설치할 때 파일을 고르는 쪽(engine/hf.js)과 같은 규칙을 쓴다.
+const hfQuantOf = require('./engine/hf').quantOf;
+
+// uncensored = true 면 검열 해제 개조판만 모은다(이름 검색으로 따로 받아온다).
+async function fetchHF(log, { uncensored = false } = {}) {
+  const q = (params) => `https://huggingface.co/api/models?filter=gguf&${params}&direction=-1&${HF_EXPAND}`;
+  const urls = uncensored
+    ? [
+        q('search=abliterated&sort=trendingScore&limit=50'),
+        q('search=abliterated&sort=downloads&limit=50'),
+        q('search=uncensored&sort=trendingScore&limit=40'),
+        q('search=uncensored&sort=downloads&limit=40'),
+        q('search=heretic&sort=trendingScore&limit=40'),
+        q('search=heretic&sort=downloads&limit=30'),
+      ]
+    : [
+        q('pipeline_tag=text-generation&sort=trendingScore&limit=100'),
+        q('pipeline_tag=text-generation&sort=downloads&limit=100'),
+        q('pipeline_tag=image-text-to-text&sort=trendingScore&limit=50'),
+        q('pipeline_tag=image-text-to-text&sort=downloads&limit=50'),
+        // 잘 알려진 양자화 제공자가 올린 것: 유행이 지났어도 평가 점수가 좋은 모델(전체 상위 목록에는 안 잡힌다)을 찾는다
+        ...QUANTIZER_FEEDS.flatMap((a) => [q(`author=${a}&sort=downloads&limit=60`), q(`author=${a}&sort=trendingScore&limit=40`)]),
+        q('author=mradermacher&sort=trendingScore&limit=40'),
+      ];
+  // 목록 하나가 실패해도(일시적인 오류) 나머지로 계속한다
+  const lists = await pool(urls, 4, (u) => http(u, { json: true, timeout: 40000, retries: 1 }));
+  const all = new Map();
+  for (const l of lists) for (const m of l || []) if (m && m.id && !all.has(m.id)) all.set(m.id, m);
+  if (!all.size) throw new Error('Hugging Face 응답이 비어 있습니다');
+  log && log(uncensored ? `Hugging Face 미검열 GGUF ${all.size}개 확인` : `Hugging Face GGUF ${all.size}개 확인`);
+
+  const cands = [];
+  for (const m of all.values()) {
+    const params = (m.gguf?.total || 0) / 1e9;
+    // 크기로는 거르지 않는다(어느 PC 에서 돌아가는지는 화면이 따로 표시한다). 너무 작은 것만 뺀다.
+    if (params < MIN_PARAMS_B) continue;
+    const tags = m.tags || [];
+    const baseTag = tags.find((t) => t.startsWith('base_model:quantized:')) || '';
+    const base = baseTag ? baseTag.slice('base_model:quantized:'.length) : '';
+    const derived = tags.some((t) => /^base_model:(finetune|merge|adapter):/.test(t));
+    if (/(^|[-_.])mtp([-_.]|$)/i.test(m.id)) continue; // 대화용이 아닌 변형(다중 토큰 예측 머리)
+    // 대화용이 아닌 것(이미지·영상·음성 생성 모델과 그 텍스트 인코더 등) 제외.
+    // 이름 검색이나 제공자별 목록에는 이런 것이 섞여 나온다. 대화 템플릿이 없는 파일은 엔진이 대화 형식을 알 수 없다.
+    if (!m.gguf?.chat_template) continue;
+    if (NOT_CHAT.test(m.id) || (m.pipeline_tag && !/^(text-generation|image-text-to-text|any-to-any)$/.test(m.pipeline_tag))) continue;
+    if (uncensored) {
+      if (!UNCENSORED.test(m.id) && !UNCENSORED.test(base)) continue;
+      if (CREATIVE.test(m.id) || CREATIVE.test(base)) continue;
+    } else {
+      if (MODDED.test(m.id) || MODDED.test(base) || tags.some((t) => MODDED.test(t))) continue;
+      if (derived) continue; // 파인튜닝·병합 파생판은 원본 평가를 물려받을 수 없으므로 제외
+    }
+    const owner = m.id.split('/')[0];
+    const trusted = TRUSTED_QUANTIZERS.has(owner.toLowerCase()) || (base && base.split('/')[0].toLowerCase() === owner.toLowerCase());
+    // 같은 모델인지는 저장소 이름으로 본다(올린 사람과 "-GGUF" 꼬리는 뺀다). 원본 표시가 없는 공식 GGUF 저장소도 같은 것으로 묶인다.
+    const modelKey = norm(
+      String(base || m.id)
+        .split('/')
+        .pop()
+        .replace(/([-_.]?(gguf|imatrix|i1))+$/i, '')
+    );
+    cands.push({ m, params, base, trusted, dedupe: modelKey });
+  }
+  // 같은 원본을 여러 곳에서 양자화한 경우: 잘 알려진 양자화 제공자 우선, 그다음 다운로드 수
+  const best = new Map();
+  const better = (a, b) => (a.trusted !== b.trusted ? a.trusted : (a.m.downloads || 0) > (b.m.downloads || 0));
+  for (const c of cands) {
+    const cur = best.get(c.dedupe);
+    if (!cur || better(c, cur)) best.set(c.dedupe, c);
+  }
+  const uniq = [...best.values()];
+  const byDl = [...uniq].sort((a, b) => (b.m.downloads || 0) - (a.m.downloads || 0));
+  const byTrend = [...uniq].sort((a, b) => (b.m.trendingScore || 0) - (a.m.trendingScore || 0));
+  const n = Math.max(1, uniq.length - 1);
+  for (const c of uniq) c.pop01 = 1 - (0.5 * byDl.indexOf(c) + 0.5 * byTrend.indexOf(c)) / n;
+  uniq.sort((a, b) => b.pop01 - a.pop01);
+  let picked;
+  if (uncensored) picked = uniq.slice(0, 30);
+  else {
+    // 인기 순으로만 뽑으면 큰 모델에 밀려 작은 모델이 거의 남지 않는다.
+    // 그래픽카드가 없거나 작은 PC 에서도 고를 것이 있도록 작은 모델(9B 이하) 몫을 따로 둔다.
+    const main = uniq.slice(0, 70);
+    const taken = new Set(main);
+    picked = [...main, ...uniq.filter((c) => c.params <= 9 && !taken.has(c)).slice(0, 26)];
+  }
+
+  const results = await pool(picked, 5, async (c) => {
+    const id = c.m.id;
+    const tree = await http(`https://huggingface.co/api/models/${id}/tree/main`, { json: true, timeout: 20000 });
+    const files = (tree || []).filter((f) => f.type === 'file' && /\.gguf$/i.test(f.path));
+    const hasProjector = files.some((f) => /mmproj/i.test(f.path));
+    // 받을 수 있는 양자화 파일 전부(파일 하나짜리만 — 여러 조각으로 나뉜 것은 이 앱이 설치하지 못한다).
+    // 설치할 때는 engine/hf.js 가 양자화 표기로 같은 파일을 다시 찾는다(같은 표기가 여럿이면 이름이 가장 짧은 것).
+    const byQuant = new Map();
+    for (const f of files) {
+      if (/mmproj/i.test(f.path) || /-\d{5}-of-\d{5}/.test(f.path)) continue;
+      const quant = hfQuantOf(f.path);
+      if (!quant || /^(BF16|F16|F32)$/.test(quant)) continue;
+      if (/mtp/i.test(f.path)) continue;
+      if (!(f.size > 0)) continue;
+      // 모델 본체가 아닌 파일(큰 모델 저장소에 딸린 작은 부속 파일 등)은 뺀다: 가중치당 비트 수가 말이 안 되는 것
+      const bpw = (f.size * 8) / (c.params * 1e9);
+      if (bpw < 1.5 || bpw > 24) continue;
+      const cur = byQuant.get(quant);
+      if (!cur || f.path.length < cur.file.length) byQuant.set(quant, { file: f.path, quant, sizeBytes: f.size });
+    }
+    const vars = [...byQuant.values()].sort((a, b) => a.sizeBytes - b.sizeBytes).map((v) => ({ quant: v.quant, sizeBytes: v.sizeBytes }));
+    if (!vars.length) return null;
+    const repoName = id.split('/')[1].replace(/[-_.]?(gguf|imatrix|i1)\b/gi, '');
+    // 개조판은 원본 모델 이름으로 평가 점수를 찾는다
+    const baseName = uncensored ? stripModded(c.base ? c.base.split('/')[1] : repoName) : c.base ? c.base.split('/')[1] : repoName;
+    const sp = splitNameSize(baseName);
+    const tags = c.m.tags || [];
+    const caps = [];
+    if (hasProjector || c.m.pipeline_tag === 'image-text-to-text' || tags.includes('vision')) caps.push('vision');
+    const tpl = c.m.gguf?.chat_template || '';
+    // 템플릿으로 기능 판별(내장 엔진과 같은 규칙)
+    const fromTpl = templateCaps.fromTemplate(tpl);
+    if (fromTpl.tools) caps.push('tools');
+    if (fromTpl.thinking) caps.push('thinking');
+    return {
+      id: `hf:${id}`,
+      source: 'hf',
+      name: id.split('/')[1],
+      repo: id, // 설치 이름은 hf.co/<repo>:<양자화>
+      family: id,
+      paramsB: Math.round(c.params * (c.params < 10 ? 100 : 10)) / (c.params < 10 ? 100 : 10),
+      variants: vars, // 작은 것부터
+      ctx: c.m.gguf?.context_length || 0,
+      capabilities: caps,
+      description: c.base ? `${c.base} 의 GGUF 양자화 (${id.split('/')[0]})` : `${id.split('/')[0]} 제공 GGUF`,
+      downloads: c.m.downloads || 0,
+      likes: c.m.likes || 0,
+      updatedAt: Date.parse(c.m.lastModified || c.m.createdAt || '') || 0,
+      url: `https://huggingface.co/${id}`,
+      arch: c.m.gguf?.architecture || '',
+      pop01: c.pop01,
+      match: { k0: sp.key, kFull: norm(baseName), sizeB: sp.size || Math.round(c.params), isLargest: true },
+      baseKey: norm(baseName),
+      ...(uncensored ? { uncensored: true, original: baseName } : {}),
+    };
+  });
+  return results.filter(Boolean);
+}
+
+// ---------- 합치기 · 점수 ----------
+// inherited = true: 개조판 목록. 평가 점수는 원본 모델의 것을 빌려 온 것이므로 추정으로 표시하고 조금 깎는다.
+function scoreAll(items, arena, { inherited = false } = {}) {
+  const topOverall = arena?.top?.overall || 1500;
+  const lo = 1100;
+  for (const it of items) {
+    it.arena = it.match ? matchArena(arena, it.match) : null;
+    if (it.arena && inherited) {
+      it.arena.estimated = true;
+      it.arena.inherited = true;
+    }
+    const rec = recency01(it.updatedAt);
+    const decay = ageDecay(it.updatedAt);
+    const p = it.paramsB || 1;
+    let quality;
+    if (it.arena) {
+      quality = clamp((it.arena.overall - lo) / (topOverall - lo)) * 100 * (inherited ? 0.93 : it.arena.estimated ? 0.97 : 1);
+    } else {
+      // 평가 점수가 없으면 크기·최신성으로 보수적으로 추정
+      quality = clamp((30 + 16 * Math.log2(Math.max(1, p) / 8)) / 100, 0.05, 0.7) * 100 * decay * 0.9;
+    }
+    // 보조 지표 셋: 모델 크기(오래될수록 깎음), 인기, 최근 갱신. PC 사양이나 양자화는 들어가지 않는다.
+    const size = sizeScore(p) * decay;
+    const heur = 0.5 * size + 0.3 * it.pop01 * 100 + 0.2 * rec * 100;
+    it.score = Math.round((0.65 * quality + 0.35 * heur) * 10) / 10;
+    // 화면에 그대로 보여 주는 점수 내역(각 0~100)
+    it.scoreParts = {
+      quality: Math.round(quality),
+      basis: it.arena ? (it.arena.inherited ? 'inherited' : it.arena.estimated ? 'estimated' : 'arena') : 'none',
+      size: Math.round(size),
+      popularity: Math.round(it.pop01 * 100),
+      recency: Math.round(rec * 100),
+    };
+    delete it.match;
+    delete it.pop01;
+  }
+  // 평가 점수도 없고 1년 반 넘게 갱신이 없는 모델은 추천에서 뺀다
+  items = items.filter((it) => it.arena || ageDays(it.updatedAt) <= 540);
+  items.sort((a, b) => b.score - a.score);
+  return items;
+}
+
+async function build({ log, prevArena } = {}) {
+  const sources = {};
+  // 동시에 받아온다. 리더보드를 못 받으면 지난번에 받아 둔 점수를 그대로 쓴다.
+  const [a, h, u] = await Promise.allSettled([fetchArena(log), fetchHF(log), fetchHF(log, { uncensored: true })]);
+  let arena = null;
+  if (a.status === 'fulfilled') {
+    arena = a.value;
+    sources.arena = { ok: true, count: arena.entries.length, date: arena.publishDate };
+  } else {
+    arena = prevArena || null;
+    sources.arena = { ok: false, error: String(a.reason?.message || a.reason), usedPrevious: !!arena };
+  }
+  const hfItems = h.status === 'fulfilled' ? h.value : [];
+  sources.hf = h.status === 'fulfilled' ? { ok: true, count: hfItems.length } : { ok: false, error: String(h.reason?.message || h.reason) };
+  if (!hfItems.length) {
+    throw new Error('추천 목록을 가져오지 못했습니다 (네트워크 확인 필요)');
+  }
+  const items = scoreAll(hfItems, arena).slice(0, MAX_ITEMS);
+  items.forEach((it, i) => {
+    it.rank = i + 1;
+    delete it.baseKey;
+  });
+
+  // 미검열(검열 해제 개조판) 목록: 같은 원본에서 나온 개조판은 점수 높은 둘까지만
+  sources.uncensored = u.status === 'fulfilled' ? { ok: true, count: u.value.length } : { ok: false, error: String(u.reason?.message || u.reason) };
+  // 한 사람이 올린 비슷한 변형으로 목록이 채워지지 않게 제작자당 셋까지만
+  const seenCount = new Map();
+  const under = (key, max) => {
+    seenCount.set(key, (seenCount.get(key) || 0) + 1);
+    return seenCount.get(key) <= max;
+  };
+  const uncensored = scoreAll(u.status === 'fulfilled' ? u.value : [], arena, { inherited: true })
+    .filter((it) => under('o:' + it.baseKey, 2) && under('w:' + String(it.family).split('/')[0].toLowerCase(), 3))
+    .slice(0, MAX_UNCENSORED);
+  uncensored.forEach((it, i) => {
+    it.rank = i + 1;
+    delete it.baseKey;
+  });
+
+  return {
+    version: CACHE_VERSION,
+    updatedAt: Date.now(),
+    arenaDate: arena?.publishDate || '',
+    sources,
+    items,
+    uncensored,
+    arena,
+  };
+}
+
+// ---------- 캐시 ----------
+let cacheFile = null;
+let seedFile = path.join(__dirname, '..', '..', 'assets', 'seed-recs.json');
+let memo = null;
+let inflight = null;
+
+function init(dir) {
+  cacheFile = path.join(dir, 'recommendations.json');
+}
+
+async function readJson(file) {
+  try {
+    const j = JSON.parse(await fsp.readFile(file, 'utf8'));
+    if (j && j.version === CACHE_VERSION && Array.isArray(j.items)) return j;
+  } catch {}
+  return null;
+}
+
+async function cached() {
+  if (memo) return memo;
+  memo = (cacheFile && (await readJson(cacheFile))) || null;
+  if (!memo) {
+    const seed = await readJson(seedFile);
+    if (seed) memo = { ...seed, seed: true };
+  }
+  return memo;
+}
+
+function isStale(data) {
+  if (!data || data.seed) return true;
+  return Date.now() - (data.updatedAt || 0) > TTL_MS;
+}
+
+// 리더보드를 못 받았을 때 쓸 지난 점수. 캐시 형식이 바뀐 뒤에도 쓸 수 있게 버전은 따지지 않는다.
+async function lastArena() {
+  if (memo && memo.arena) return memo.arena;
+  for (const file of [cacheFile, seedFile]) {
+    if (!file) continue;
+    try {
+      const j = JSON.parse(await fsp.readFile(file, 'utf8'));
+      if (j && j.arena && Array.isArray(j.arena.entries) && j.arena.entries.length) return j.arena;
+    } catch {}
+  }
+  return null;
+}
+
+async function refresh({ log } = {}) {
+  if (inflight) return inflight;
+  inflight = (async () => {
+    try {
+      await cached();
+      const data = await build({ log, prevArena: await lastArena() });
+      memo = data;
+      if (cacheFile) {
+        try {
+          await fsp.writeFile(cacheFile, JSON.stringify(data), 'utf8');
+        } catch {}
+      }
+      return data;
+    } finally {
+      inflight = null;
+    }
+  })();
+  return inflight;
+}
+
+module.exports = { init, cached, isStale, refresh, build, lastArena, TTL_MS, matchArena, splitNameSize, stripModded };

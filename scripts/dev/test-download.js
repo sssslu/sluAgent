@@ -1,0 +1,183 @@
+// 확인: engine/hf.js + engine/download.js. 가짜 Hugging Face 서버(이 스크립트가 띄움)와 임시 저장소만 쓴다.
+//   node scripts/dev/test-download.js
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const assert = require('assert');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sluagent-dl-test-'));
+process.env.SLUAGENT_HOME = tmp;
+process.env.OLLAMA_MODELS = path.join(tmp, 'no-ollama'); // 실제 Ollama 저장소를 보지 않게
+
+// 아주 작은 GGUF 를 만든다(머리말만 유효하고 뒤는 채움 데이터)
+function makeGguf(title, padBytes) {
+  const str = (s) => {
+    const b = Buffer.from(s, 'utf8');
+    const len = Buffer.alloc(8);
+    len.writeBigUInt64LE(BigInt(b.length));
+    return Buffer.concat([len, b]);
+  };
+  const u32 = (n) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(n);
+    return b;
+  };
+  const u64 = (n) => {
+    const b = Buffer.alloc(8);
+    b.writeBigUInt64LE(BigInt(n));
+    return b;
+  };
+  const kvStr = (k, v) => Buffer.concat([str(k), u32(8), str(v)]);
+  const kvU32 = (k, v) => Buffer.concat([str(k), u32(4), u32(v)]);
+  const kvs = [
+    kvStr('general.architecture', 'llama'),
+    kvStr('general.name', title),
+    kvU32('general.file_type', 15),
+    kvU32('llama.context_length', 8192),
+    kvU32('llama.block_count', 4),
+    kvU32('llama.embedding_length', 256),
+    kvU32('llama.attention.head_count', 4),
+    kvStr('tokenizer.chat_template', '{% if tools %}<tool_call>{% endif %}{{ messages }}'),
+  ];
+  return Buffer.concat([Buffer.from('GGUF'), u32(3), u64(0), u64(kvs.length), ...kvs, crypto.randomBytes(padBytes)]);
+}
+
+const FILES = {
+  'good/repo': { 'Model.Q4_K_M.gguf': makeGguf('Good Model', 3 * 1024 * 1024), 'Model.Q8_0.gguf': makeGguf('Good Model Q8', 1024), 'mmproj-Model.Q4_K_M.gguf': Buffer.from('x') },
+  'split/repo': { 'Big.Q4_K_M-00001-of-00002.gguf': Buffer.from('a'), 'Big.Q4_K_M-00002-of-00002.gguf': Buffer.from('b') },
+  'notgguf/repo': { 'Fake.Q4_K_M.gguf': Buffer.from('this is not a model file at all, just text '.repeat(200)) },
+  'badsha/repo': { 'Model.Q4_K_M.gguf': makeGguf('Bad Sha', 4096) },
+};
+const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+const hits = [];
+let slow = false;
+
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  hits.push(req.method + ' ' + u.pathname + (req.headers.range ? ' [' + req.headers.range + ']' : ''));
+  const json = (code, obj) => {
+    res.writeHead(code, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(obj));
+  };
+  let m;
+  if ((m = /^\/api\/models\/([^/]+\/[^/]+)$/.exec(u.pathname))) {
+    if (m[1] === 'gated/repo') return json(401, { error: 'gated' });
+    if (!FILES[m[1]]) return json(404, { error: 'not found' });
+    return json(200, { id: m[1], sha: 'rev123' });
+  }
+  if ((m = /^\/api\/models\/([^/]+\/[^/]+)\/tree\/rev123$/.exec(u.pathname))) {
+    const files = FILES[m[1]];
+    return json(200, Object.entries(files).map(([p, b]) => ({ type: 'file', path: p, size: b.length, lfs: { oid: m[1] === 'badsha/repo' ? 'f'.repeat(64) : sha(b), size: b.length } })));
+  }
+  if ((m = /^\/([^/]+\/[^/]+)\/resolve\/rev123\/(.+)$/.exec(u.pathname))) {
+    const data = FILES[m[1]] && FILES[m[1]][decodeURIComponent(m[2])];
+    if (!data) return json(404, {});
+    const r = /bytes=(\d+)-/.exec(req.headers.range || '');
+    const start = r ? Number(r[1]) : 0;
+    const body = data.subarray(start);
+    res.writeHead(r ? 206 : 200, { 'Content-Length': body.length, ...(r ? { 'Content-Range': `bytes ${start}-${data.length - 1}/${data.length}` } : {}) });
+    if (!slow) return res.end(body);
+    let off = 0;
+    const t = setInterval(() => {
+      if (res.destroyed) return clearInterval(t);
+      res.write(body.subarray(off, off + 65536));
+      off += 65536;
+      if (off >= body.length) (clearInterval(t), res.end());
+    }, 15);
+    return;
+  }
+  json(404, {});
+});
+
+(async () => {
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  process.env.SLUAGENT_HF_BASE = `http://127.0.0.1:${server.address().port}`;
+  const store = require('../../src/main/engine/store');
+  const download = require('../../src/main/engine/download');
+  const hf = require('../../src/main/engine/hf');
+  const paths = require('../../src/main/engine/paths');
+  const parts = () => (fs.existsSync(paths.downloadsDir()) ? fs.readdirSync(paths.downloadsDir()) : []);
+
+  // 이름 해석
+  assert.deepStrictEqual(hf.parseName('hf.co/Owner/Repo-GGUF:q4_k_m'), { repo: 'Owner/Repo-GGUF', quant: 'Q4_K_M' });
+  assert.strictEqual(hf.parseName('gemma4:12b'), null);
+  assert.strictEqual(hf.quantOf('Gemma4-Biomedical-E4B.Q8_0.gguf'), 'Q8_0');
+  assert.strictEqual(hf.quantOf('model-IQ3_XXS.gguf'), 'IQ3_XXS');
+
+  // 1) 정상 설치: 단계가 순서대로 오고, 목록에 뜬다. mmproj 파일은 고르지 않는다.
+  const phases = [];
+  await download.pull('hf.co/good/repo:Q4_K_M', (p) => phases[phases.length - 1] !== p.phase && phases.push(p.phase));
+  assert.deepStrictEqual(phases, ['prepare', 'download', 'verify', 'finalize']);
+  let list = await store.list();
+  assert.strictEqual(list.length, 1);
+  assert.strictEqual(list[0].name, 'hf.co/good/repo:Q4_K_M');
+  assert.strictEqual(list[0].quantization, 'Q4_K_M');
+  const m = await store.get('hf.co/good/repo:Q4_K_M');
+  assert.deepStrictEqual(m.source, { kind: 'hf', repo: 'good/repo', file: 'Model.Q4_K_M.gguf', revision: 'rev123' });
+  assert.strictEqual(sha(fs.readFileSync(m.file)), m.sha256);
+  assert.deepStrictEqual((await store.show(m.name)).capabilities, ['completion', 'tools']);
+  assert.strictEqual(parts().length, 0, '받는 폴더가 비어야 한다');
+
+  // 2) 이미 설치한 이름은 다시 받지 않는다
+  hits.length = 0;
+  await download.pull('hf.co/good/repo:Q4_K_M', () => {});
+  assert.strictEqual(hits.length, 0);
+
+  // 3) 받는 중 취소 → 조각이 남고 목록은 그대로. 다시 누르면 이어받는다.
+  slow = true;
+  await store.remove('hf.co/good/repo:Q4_K_M');
+  const ctrl = new AbortController();
+  await assert.rejects(
+    () => download.pull('hf.co/good/repo:Q4_K_M', (p) => p.phase === 'download' && p.completed > 700000 && ctrl.abort(), ctrl.signal),
+    (e) => e.name === 'AbortError'
+  );
+  assert.strictEqual((await store.list()).length, 0);
+  assert.ok(parts().some((f) => f.endsWith('.part')), '조각이 남아 있어야 한다');
+  hits.length = 0;
+  await download.pull('hf.co/good/repo:Q4_K_M', () => {});
+  slow = false;
+  assert.ok(hits.some((h) => /resolve.*\[bytes=\d+-\]/.test(h) && !/bytes=0-/.test(h)), '이어받지 않았습니다: ' + hits.join(' | '));
+  assert.strictEqual((await store.list()).length, 1);
+
+  // 4) 오류들: 없는 저장소, 접근 제한, 없는 양자화, 나뉜 파일, 공식 라이브러리 이름
+  await assert.rejects(() => download.pull('hf.co/nope/repo:Q4_K_M'), /찾을 수 없습니다/);
+  await assert.rejects(() => download.pull('hf.co/gated/repo:Q4_K_M'), /접근이 제한/);
+  await assert.rejects(() => download.pull('hf.co/good/repo:Q5_K_M'), /Q5_K_M 파일이 없습니다.*Q4_K_M/);
+  await assert.rejects(() => download.pull('hf.co/split/repo:Q4_K_M'), /나뉜 모델/);
+  await assert.rejects(() => download.pull('gemma4:12b'), /Hugging Face 모델/);
+
+  // 5) 체크섬이 다르면 설치하지 않는다 / 모델이 아닌 파일도 설치하지 않는다
+  await assert.rejects(() => download.pull('hf.co/badsha/repo:Q4_K_M'), /체크섬/);
+  await assert.rejects(() => download.pull('hf.co/notgguf/repo:Q4_K_M'), /모델로 읽지 못했습니다/);
+  assert.strictEqual((await store.list()).length, 1);
+  assert.strictEqual(parts().length, 0, '실패한 뒤 찌꺼기가 없어야 한다: ' + parts().join(','));
+
+  // 6) 같은 내용의 파일이 Ollama 저장소에 있으면 받지 않고 연결한다
+  const q8 = FILES['good/repo']['Model.Q8_0.gguf'];
+  const blobs = path.join(process.env.OLLAMA_MODELS, 'blobs');
+  fs.mkdirSync(blobs, { recursive: true });
+  fs.writeFileSync(path.join(blobs, 'sha256-' + sha(q8)), q8);
+  hits.length = 0;
+  await download.pull('hf.co/good/repo:Q8_0', () => {});
+  assert.ok(!hits.some((h) => /resolve/.test(h)), '파일을 다시 받았습니다');
+  const linked = await store.get('hf.co/good/repo:Q8_0');
+  assert.strictEqual(fs.statSync(linked.file).nlink, 2);
+
+  // 7) 제거하면 폴더가 사라진다
+  await store.remove('hf.co/good/repo:Q8_0');
+  await store.remove('hf.co/good/repo:Q4_K_M');
+  assert.strictEqual((await store.list()).length, 0);
+  assert.strictEqual(fs.readdirSync(paths.storeDir()).length, 0);
+
+  server.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+  console.log('OK: 모델 설치 7가지 확인 (정상, 재설치 생략, 취소 후 이어받기, 오류 5종, 체크섬·형식 검사, 같은 파일 연결, 제거)');
+})().catch((e) => {
+  console.error('FAIL:', e);
+  try {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  } catch {}
+  process.exit(1);
+});

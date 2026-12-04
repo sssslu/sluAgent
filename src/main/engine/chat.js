@@ -1,0 +1,184 @@
+// llama-server 의 OpenAI 호환 스트리밍(/v1/chat/completions) → 앱이 쓰는 모양으로 변환.
+//   onChunk({ content, thinking })   본문·생각 조각
+//   결과 { stats: { doneReason, totalMs, loadMs, promptTokens, evalTokens, tokensPerSec }, toolCalls: [{ name, args, badArgs? }] }
+// 응답 형식은 실제 엔진(b12774)에서 받아 둔 scripts/dev/fixtures/*.sse 를 기준으로 했다.
+const http = require('http');
+const crypto = require('crypto');
+
+// 일부 템플릿은 도구 호출 id 가 짧은 영숫자여야 한다. 대화 파일의 id(UUID)를 한결같이 줄여서 쓴다.
+const shortId = (id) => 'c' + crypto.createHash('sha1').update(String(id || '')).digest('hex').slice(0, 8);
+
+// 백엔드 중립 메시지 → OpenAI 형식
+function toOpenAI(messages) {
+  const out = [];
+  for (const m of messages) {
+    if (m.role === 'assistant') {
+      const calls = m.toolCalls || [];
+      if (!m.content && !calls.length) continue;
+      const o = { role: 'assistant', content: m.content || (calls.length ? null : '') };
+      if (calls.length) o.tool_calls = calls.map((c) => ({ id: shortId(c.id), type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args || {}) } }));
+      out.push(o);
+    } else if (m.role === 'tool') {
+      out.push({ role: 'tool', tool_call_id: shortId(m.callId), content: String(m.content ?? '') });
+    } else {
+      out.push({ role: m.role, content: m.content });
+    }
+  }
+  return out;
+}
+
+// 엔진이 돌려준 오류를 사용자가 읽을 말로 바꾼다
+function explain(status, body) {
+  let err = null;
+  try {
+    err = JSON.parse(body).error;
+  } catch {}
+  const msg = (err && (err.message || err)) || String(body || '').slice(0, 300);
+  if (err && err.type === 'exceed_context_size_error') {
+    const e = new Error(
+      `대화가 컨텍스트 길이를 넘었습니다 (보낼 내용 ${err.n_prompt_tokens} 토큰 / 한계 ${err.n_ctx} 토큰). 대화 설정에서 컨텍스트 길이를 늘리거나 새 대화를 시작하세요.`
+    );
+    e.code = 'context';
+    e.promptTokens = err.n_prompt_tokens;
+    e.ctx = err.n_ctx;
+    return e;
+  }
+  if (status === 401) return new Error('엔진이 요청을 거부했습니다(인증 오류). 앱을 다시 시작해 보세요.');
+  if (status === 503) return new Error('엔진이 아직 모델을 올리는 중입니다. 잠시 뒤 다시 보내세요.');
+  return new Error(`엔진 오류 (HTTP ${status}): ${String(msg).slice(0, 400)}`);
+}
+
+// SSE 줄을 받아 누적하는 해석기(네트워크와 분리해 두어 저장해 둔 응답으로 시험할 수 있다)
+function createParser(onChunk) {
+  const calls = []; // index 별 { id, name, args(문자열) }
+  let buf = '';
+  let finish = '';
+  let timings = null;
+  let usage = null;
+  let done = false;
+  let error = null;
+
+  function handle(json) {
+    if (json.error) {
+      error = explain(json.error.code || 500, JSON.stringify({ error: json.error }));
+      return;
+    }
+    if (json.timings) timings = json.timings;
+    if (json.usage) usage = json.usage;
+    const choice = (json.choices || [])[0];
+    if (!choice) return;
+    if (choice.finish_reason) finish = choice.finish_reason;
+    const d = choice.delta || {};
+    const content = typeof d.content === 'string' ? d.content : '';
+    const thinking = typeof d.reasoning_content === 'string' ? d.reasoning_content : '';
+    if (content || thinking) onChunk({ content, thinking });
+    for (const tc of d.tool_calls || []) {
+      const i = Number.isInteger(tc.index) ? tc.index : calls.length ? calls.length - 1 : 0;
+      const cur = (calls[i] = calls[i] || { id: '', name: '', args: '' });
+      if (tc.id) cur.id = tc.id;
+      if (tc.function && tc.function.name) cur.name += tc.function.name;
+      if (tc.function && typeof tc.function.arguments === 'string') cur.args += tc.function.arguments;
+    }
+  }
+
+  return {
+    push(text) {
+      buf += text;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).replace(/\r$/, '');
+        buf = buf.slice(i + 1);
+        if (!line.startsWith('data:')) continue; // 빈 줄, ": ping" 주석
+        const data = line.slice(5).trim();
+        if (data === '[DONE]') {
+          done = true;
+          continue;
+        }
+        try {
+          handle(JSON.parse(data));
+        } catch {}
+      }
+    },
+    result() {
+      const toolCalls = calls.filter((c) => c && c.name).map((c) => {
+        const raw = c.args.trim();
+        if (!raw) return { name: c.name, args: {} };
+        try {
+          const args = JSON.parse(raw);
+          if (args && typeof args === 'object' && !Array.isArray(args)) return { name: c.name, args };
+        } catch {}
+        // 깨진 인자는 빈 값으로 실행하지 않고, 호출한 쪽이 모델에게 오류로 돌려주게 한다
+        return { name: c.name, args: {}, badArgs: raw.slice(0, 300) };
+      });
+      const t = timings || {};
+      const stats = timings || usage
+        ? {
+            doneReason: finish === 'tool_calls' ? 'stop' : finish || '',
+            totalMs: (t.prompt_ms || 0) + (t.predicted_ms || 0),
+            loadMs: 0,
+            promptTokens: timings ? (t.prompt_n || 0) + (t.cache_n || 0) : usage.prompt_tokens || 0,
+            evalTokens: timings ? t.predicted_n || 0 : usage.completion_tokens || 0,
+            tokensPerSec: t.predicted_per_second || 0,
+          }
+        : null;
+      return { stats, toolCalls, finish, done, error };
+    },
+  };
+}
+
+// 요청 한 번. server = { port, key }
+function chat(server, { messages, tools, think, thinkingToggle, sampling }, onChunk, signal) {
+  const body = { messages: toOpenAI(messages), stream: true, cache_prompt: true };
+  if (tools && tools.length) body.tools = tools;
+  // 생각을 끌 수 있는 템플릿에만 보낸다(항상 생각하는 모델에는 의미가 없다)
+  if (typeof think === 'boolean' && thinkingToggle) body.chat_template_kwargs = { enable_thinking: think };
+  if (sampling) for (const [k, v] of Object.entries(sampling)) if (typeof v === 'number') body[k] = v;
+  const data = Buffer.from(JSON.stringify(body));
+
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) return reject(abort());
+    const parser = createParser(onChunk || (() => {}));
+    let settled = false;
+    const finish = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      fn(v);
+    };
+    const req = http.request(
+      { host: '127.0.0.1', port: server.port, method: 'POST', path: '/v1/chat/completions', headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Authorization: 'Bearer ' + server.key } },
+      (res) => {
+        res.setEncoding('utf8');
+        if (res.statusCode !== 200) {
+          let text = '';
+          res.on('data', (d) => (text += d));
+          res.on('end', () => finish(reject, explain(res.statusCode, text)));
+          return;
+        }
+        res.on('data', (d) => parser.push(d));
+        res.on('end', () => {
+          const r = parser.result();
+          if (r.error) return finish(reject, r.error);
+          if (!r.done && !r.finish) return finish(reject, new Error('엔진과의 연결이 중간에 끊겼습니다.'));
+          finish(resolve, { stats: r.stats, toolCalls: r.toolCalls });
+        });
+        res.on('error', (e) => finish(reject, signal && signal.aborted ? abort() : new Error('엔진과의 연결이 끊겼습니다: ' + e.message)));
+      }
+    );
+    const onAbort = () => {
+      req.destroy(); // 연결을 끊으면 엔진이 생성을 멈춘다
+      finish(reject, abort());
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    req.on('error', (e) => finish(reject, signal && signal.aborted ? abort() : new Error('엔진에 연결하지 못했습니다: ' + e.message)));
+    req.end(data);
+  });
+}
+
+function abort() {
+  const e = new Error('중지됨');
+  e.name = 'AbortError';
+  return e;
+}
+
+module.exports = { chat, toOpenAI, createParser, explain, shortId };
