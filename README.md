@@ -36,7 +36,7 @@
 
 ## 확인된 범위
 
-NVIDIA RTX 4080 SUPER(16GB) PC 한 대에서만 실제로 돌려 봤습니다. AMD·Intel 그래픽카드와 그래픽카드가 없는 PC는 아직 실제 PC에서 확인하지 못했습니다. 다른 크기의 그래픽카드에서 "들어간다 / 빠듯하다 / 못 돌린다"를 가르는 기준도 16GB 카드의 측정값에서 추정한 것입니다. 안 맞는 점이 있으면 [Issues](https://github.com/sssslu/sluAgent/issues)에 알려 주세요.
+NVIDIA RTX 4080 SUPER(16GB) PC 한 대에서만 개발하고 시험했습니다. AMD·Intel 그래픽카드와 그래픽카드가 없는 PC는 아직 실제 PC에서 확인하지 못했습니다. 다른 크기의 그래픽카드에서 "들어간다 / 빠듯하다 / 못 돌린다"를 가르는 기준도 16GB 카드의 측정값에서 추정한 것입니다. 안 맞는 점이 있으면 [Issues](https://github.com/sssslu/sluAgent/issues)에 알려 주세요.
 
 ## 데이터 위치
 
