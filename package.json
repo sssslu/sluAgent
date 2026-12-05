@@ -1,7 +1,7 @@
 {
   "name": "sluagent",
   "productName": "sluAgent",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "로컬 AI 모델 설치·대화·에이전트 작업·리소스 확인을 한 곳에서 하는 데스크톱 앱 (llama.cpp 엔진을 직접 관리)",
   "main": "src/main/main.js",
   "author": "sluAgent",

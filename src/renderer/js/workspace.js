@@ -416,8 +416,17 @@ export function mountWorkspace(root, model) {
     if (m.elapsedMs) parts.push(fmtDuration(m.elapsedMs));
     if (s?.loadMs > 1500) parts.push(`모델 로드 ${fmtDuration(s.loadMs)}`);
     if (m.stopped) parts.push('중단됨');
-    if (s?.doneReason === 'length') parts.push('길이 제한으로 끊김');
+    if (s?.answerNow) parts.push('생각이 길어 중간에 답으로 넘어감');
+    // 생각은 다음 요청에 다시 보내지 않으므로, 생각이 있었던 답은 "계속"으로 이어 쓸 자리가 생긴다
+    if (s?.doneReason === 'length') parts.push('길이 제한으로 끊김' + (m.content && m.thinking ? ' · "계속"이라고 보내면 이어서 씁니다' : ''));
     return parts.join(' · ');
+  }
+
+  // 답이 비었을 때 보여 줄 말
+  function emptyNote(m) {
+    if (m.stopped) return '(답을 쓰기 전에 중단됨)';
+    if (m.stats?.doneReason === 'length') return '(컨텍스트가 가득 차 답을 쓰지 못했습니다. 대화 설정에서 컨텍스트 길이를 늘리거나, 새 대화에서 다시 물어보세요.)';
+    return '(내용 없음)';
   }
 
   function messageEl(tab, m) {
@@ -426,7 +435,7 @@ export function mountWorkspace(root, model) {
     }
     const el = h('div', { class: 'msg assistant' });
     if (m.thinking) el.appendChild(thinkBlock(m.thinking).el);
-    el.appendChild(m.content ? renderMarkdown(m.content) : h('div', { class: 'md muted' }, '(내용 없음)'));
+    el.appendChild(m.content ? renderMarkdown(m.content) : h('div', { class: 'md muted' }, emptyNote(m)));
     const copyBtn = h('button', { class: 'icon-btn', title: '답변 복사' }, icon('copy', 14));
     copyBtn.addEventListener('click', () => copyText(m.content, copyBtn));
     const regen = h('button', { class: 'icon-btn regen', title: '다시 생성', onClick: () => regenerate(tab) }, icon('refresh', 14));
@@ -690,7 +699,8 @@ export function mountWorkspace(root, model) {
       const md = renderMarkdown(live.text);
       live.host.replaceChildren(...md.childNodes);
     }
-    if (live.text || live.thinking) live.status.hidden = true;
+    // 생각이 나온 뒤에 온 진행 문구("…답을 쓰는 중")는 답이 나올 때까지 둔다
+    if (live.text || (live.thinking && !live.stickyStatus)) live.status.hidden = true;
     if (tab.pinned) scrollBottom(tab);
   }
 
@@ -935,6 +945,15 @@ export function mountWorkspace(root, model) {
     api.on('chat:chunk', (p) => {
       const tab = tabs.get(p.sessionId);
       if (!tab || !tab.live) return;
+      if (p.retract) {
+        // 지금까지 본문으로 보여 준 것이 사실은 생각이었다: 지우고 생각 칸을 다시 편다(글은 p.thinking 에 실려 온다)
+        const live = tab.live;
+        live.text = '';
+        live.host.replaceChildren();
+        live.collapsed = false;
+        live.think.el.open = true;
+        live.think.summary.textContent = '생각하는 중…';
+      }
       tab.live.text += p.content || '';
       tab.live.thinking += p.thinking || '';
       if (!tab.live.timer) tab.live.timer = setTimeout(() => renderLive(tab), 70);
@@ -944,7 +963,11 @@ export function mountWorkspace(root, model) {
       const tab = tabs.get(p.sessionId);
       if (!tab || !tab.live || !p.text) return;
       tab.live.status.lastChild.textContent = p.text;
-      if (!tab.live.text && !tab.live.thinking) tab.live.status.hidden = false;
+      if (!tab.live.text) {
+        tab.live.stickyStatus = !!tab.live.thinking;
+        tab.live.status.hidden = false;
+        if (tab.pinned) scrollBottom(tab);
+      }
     }),
     api.on('agent:message', (p) => {
       const tab = tabs.get(p.sessionId);

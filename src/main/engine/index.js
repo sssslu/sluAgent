@@ -19,6 +19,7 @@ const runtime = require('./runtime');
 const store = require('./store');
 const server = require('./server');
 const chatApi = require('./chat');
+const Think = require('./think');
 const download = require('./download');
 
 const KV_TYPES = ['f16', 'q8_0', 'q4_0'];
@@ -137,7 +138,23 @@ async function chat({ model, messages, tools, think, numCtx }, { onChunk, onStat
     // Ollama 에서 가져온 모델에 기본 시스템 프롬프트가 있었다면, 대화에 시스템 메시지가 없을 때만 쓴다
     let msgs = messages;
     if (m.defaults && m.defaults.system && !messages.some((x) => x.role === 'system')) msgs = [{ role: 'system', content: m.defaults.system }, ...messages];
-    const r = await chatApi.chat(lease, { messages: msgs, tools, think, thinkingToggle: !!(m.meta && m.meta.thinkingToggle), sampling: m.defaults && m.defaults.sampling }, onChunk, signal);
+    // 생각하는 모델은 생각이 컨텍스트를 다 써 버리지 않게 예산을 주고, 그래도 답이 없으면 한 번 더 보낸다(think.js)
+    const toggle = !!(m.meta && m.meta.thinkingToggle);
+    const r = await Think.run({
+      ctx: lease.ctx,
+      messages: msgs,
+      tools,
+      thinks: !!(m.meta && (m.meta.capabilities || []).includes('thinking')),
+      toggle,
+      think,
+      request: (o, cb, sig) => chatApi.chat(lease, { messages: o.messages, tools, think: o.think, thinkingToggle: toggle, sampling: m.defaults && m.defaults.sampling, reasoningBudget: o.budget, budgetMessage: o.budgetMessage }, cb, sig),
+      countTokens: (text) => chatApi.countTokens(lease, text),
+      // 시험용: SLUAGENT_THINK_BUDGET=100000 처럼 주면 예산이 없던 때처럼 생각만 하다 끊기는 상황을 만들 수 있다
+      budgetOverride: /^\d+$/.test(process.env.SLUAGENT_THINK_BUDGET || '') ? Number(process.env.SLUAGENT_THINK_BUDGET) : undefined,
+      onChunk,
+      onStatus,
+      signal,
+    });
     if (r.stats) r.stats.loadMs = lease.loadMs || 0;
     return r;
   } finally {

@@ -298,9 +298,11 @@ async function runChat({ sessionId, content, regenerate }) {
         const startedAt = Date.now();
         const handlers = {
           onChunk: (c) => {
+            // retract: 지금까지 본문으로 보낸 것이 사실은 생각이었다(모델이 본문에서 혼잣말을 하다 </think> 로 닫았다) — engine/think.js
+            if (c.retract) acc = '';
             acc += c.content;
             thinking += c.thinking;
-            send('chat:chunk', { sessionId, content: c.content, thinking: c.thinking });
+            send('chat:chunk', { sessionId, content: c.content, thinking: c.thinking, retract: !!c.retract });
           },
           // 모델을 올리는 중, 다른 대화가 끝나기를 기다리는 중 같은 진행 상태
           onStatus: (text) => send('chat:status', { sessionId, text: String(text || '') }),

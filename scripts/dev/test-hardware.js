@@ -187,6 +187,19 @@ ok('그래픽카드: VRAM 에 맞춘다', () => {
   assert.strictEqual(server.pickCtx(META14, 5.0 * GB, 0).ctx, 16384);
   assert.strictEqual(server.pickCtx(META14, 6.0 * GB, 0).ctx, 8192);
 });
+ok('그래픽카드에 다 올라가지 않는 모델: VRAM + RAM 에 들어가면 16K(예전에는 무조건 8K)', () => {
+  // 사용자 보고(2026-12-05): 12GB 카드에서 17GB 모델이 8K 로 올라가, 생각만으로 컨텍스트를 다 썼다
+  server.configure({ kvType: 'q8_0', defaultCtx: 0, vramBytes: 12 * GiB, ramBytes: 32 * GiB });
+  const p = server.pickCtx(META14, 17.3 * GB, 0);
+  assert.deepStrictEqual([p.ctx, p.auto, p.spill], [16384, true, true]);
+  server.configure({ ramBytes: 16 * GiB });
+  assert.strictEqual(server.pickCtx(META14, 17.3 * GB, 0).ctx, 16384);
+  server.configure({ ramBytes: 8 * GiB }); // RAM 까지 합쳐도 모자라면 가장 짧은 단계
+  assert.strictEqual(server.pickCtx(META14, 17.3 * GB, 0).ctx, 8192);
+  // 다 올라가는 모델은 예전 그대로(빠른 쪽): 8K 만 들어가면 8K
+  server.configure({ vramBytes: 8 * GiB, ramBytes: 32 * GiB });
+  assert.strictEqual(server.pickCtx(META14, 6.0 * GB, 0).ctx, 8192);
+});
 ok('그래픽카드 없음: RAM 에 맞춘다', () => {
   server.configure({ kvType: 'q8_0', defaultCtx: 0, vramBytes: 0, ramBytes: 32 * GiB });
   assert.strictEqual(server.pickCtx(META14, 9.0 * GB, 0).ctx, 32768);

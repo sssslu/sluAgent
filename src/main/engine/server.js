@@ -115,14 +115,20 @@ function get(port, key, pathname, { timeout = 3000, firstEvent = false } = {}) {
 // 컨텍스트 길이 정하기: 대화에서 지정한 값 → 설정의 기본값 → 자동(파일 + KV 캐시가 메모리에 들어가는 가장 큰 단계)
 //   explicit: 대화에서 직접 고른 값(메모리가 모자라도 멋대로 낮추지 않는다)
 //   메모리: 그래픽카드가 있으면 VRAM, 없으면(CPU 로 돌리면) 모델이 쓸 수 있는 RAM
+//   VRAM 에 다 올라가지 않는 모델(일부는 어차피 CPU 로 간다)은 VRAM + RAM 에 들어가면 16K 로 한다. 예전에는 이런 모델이
+//   무조건 가장 짧은 8K 가 됐는데, 큰 모델일수록 대화 몇 번에 다 차 버렸다. KV 캐시가 GPU 자리를 조금 더 차지해
+//   약간 느려지지만(32K 는 그 폭이 커서 고르지 않는다) 더 길게 쓰고 싶으면 대화 설정에서 직접 고르면 된다.
+const SPILL_CTX = 16384;
 function pickCtx(meta, fileSize, numCtx) {
   const max = (meta && meta.contextLength) || 131072;
   if (numCtx > 0) return { ctx: Math.min(numCtx, max), auto: false, explicit: true };
   if (cfg.defaultCtx > 0) return { ctx: Math.min(cfg.defaultCtx, max), auto: false };
   const perToken = ((meta && meta.kvElemsPerToken) || 0) * (KV_BYTES[cfg.kvType] || 2);
-  const room = cfg.vramBytes > 0 ? cfg.vramBytes * 0.9 : Fit.usableRam(cfg.ramBytes || os.totalmem());
+  const ram = Fit.usableRam(cfg.ramBytes || os.totalmem());
+  const room = cfg.vramBytes > 0 ? cfg.vramBytes * 0.9 : ram;
   const budget = room - fileSize - 700 * 1024 * 1024;
   for (const c of CTX_TIERS) if (c <= max && perToken * c <= budget) return { ctx: c, auto: true };
+  if (cfg.vramBytes > 0 && SPILL_CTX <= max && perToken * SPILL_CTX <= budget + ram) return { ctx: SPILL_CTX, auto: true, spill: true };
   return { ctx: Math.min(CTX_TIERS[CTX_TIERS.length - 1], max), auto: true };
 }
 

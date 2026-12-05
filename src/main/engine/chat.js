@@ -126,12 +126,44 @@ function createParser(onChunk) {
   };
 }
 
+// 글의 토큰 수(엔진의 /tokenize). server = { port, key }
+function countTokens(server, text) {
+  const data = Buffer.from(JSON.stringify({ content: String(text || '') }));
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: '127.0.0.1', port: server.port, method: 'POST', path: '/tokenize', headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Authorization: 'Bearer ' + server.key } },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (d) => (body += d));
+        res.on('end', () => {
+          try {
+            const tokens = JSON.parse(body).tokens;
+            if (res.statusCode === 200 && Array.isArray(tokens)) return resolve(tokens.length);
+          } catch {}
+          reject(new Error('tokenize HTTP ' + res.statusCode));
+        });
+        res.on('error', reject);
+      }
+    );
+    req.setTimeout(15000, () => req.destroy(new Error('tokenize timeout')));
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
 // 요청 한 번. server = { port, key }
-function chat(server, { messages, tools, think, thinkingToggle, sampling }, onChunk, signal) {
+//   reasoningBudget: 생각에 쓸 수 있는 토큰 수(다 쓰면 엔진이 생각을 닫는다. 0 = 생각 없이 바로 답). 없으면 제한 없음
+//   budgetMessage:   예산을 다 썼을 때 생각 끝에 엔진이 붙이는 말
+function chat(server, { messages, tools, think, thinkingToggle, sampling, reasoningBudget, budgetMessage }, onChunk, signal) {
   const body = { messages: toOpenAI(messages), stream: true, cache_prompt: true };
   if (tools && tools.length) body.tools = tools;
   // 생각을 끌 수 있는 템플릿에만 보낸다(항상 생각하는 모델에는 의미가 없다)
   if (typeof think === 'boolean' && thinkingToggle) body.chat_template_kwargs = { enable_thinking: think };
+  if (Number.isInteger(reasoningBudget) && reasoningBudget >= 0) {
+    body.reasoning_budget_tokens = reasoningBudget;
+    if (budgetMessage && reasoningBudget > 0) body.reasoning_budget_message = budgetMessage;
+  }
   if (sampling) for (const [k, v] of Object.entries(sampling)) if (typeof v === 'number') body[k] = v;
   const data = Buffer.from(JSON.stringify(body));
 
@@ -181,4 +213,4 @@ function abort() {
   return e;
 }
 
-module.exports = { chat, toOpenAI, createParser, explain, shortId };
+module.exports = { chat, countTokens, toOpenAI, createParser, explain, shortId };
