@@ -41,8 +41,9 @@ function toolPrompt(mode, cwd) {
 }
 
 // 오래된 도구 결과는 컨텍스트를 아끼려고 줄여서 보낸다.
-//   keepRecent: 줄이지 않고 그대로 두는 최근 도구 결과 수, trimTo: 줄일 때 남기는 글자 수
-function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500 } = {}) {
+//   keepRecent: 줄이지 않고 그대로 두는 최근 도구 결과 수, trimTo: 줄일 때 남기는 글자 수,
+//   recentTo: 최근 것도 이 길이로 자른다(0 = 자르지 않음)
+function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500, recentTo = 0 } = {}) {
   const out = [];
   const sys = [mode.files || mode.web ? toolPrompt(mode, s.agent.cwd) : '', (s.system || '').trim()].filter(Boolean).join('\n\n');
   if (sys) out.push({ role: 'system', content: sys });
@@ -50,13 +51,20 @@ function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500 } = {}) {
   s.messages.forEach((m, i) => m.role === 'tool' && toolIdx.push(i));
   const recent = new Set(keepRecent > 0 ? toolIdx.slice(-keepRecent) : []);
   s.messages.forEach((m, i) => {
-    if (m.role === 'user') out.push({ role: 'user', content: m.content });
-    else if (m.role === 'assistant') {
+    if (m.role === 'user') {
+      // 사용자 메시지가 잇달아 오면 하나로 합친다. 답 없이 끝난 차례(모델을 올리다 실패, 생각 중에 중지 등) 뒤에 다시 보내면
+      // 저장된 대화에 사용자 메시지가 두 개 이어지는데, 역할이 번갈아 나와야 하는 템플릿(Gemma 등)은 이런 요청을 거절한다.
+      // 그대로 두면 그 대화는 무엇을 보내도 계속 실패한다.
+      const last = out[out.length - 1];
+      if (last && last.role === 'user') last.content = `${last.content}\n\n${m.content}`;
+      else out.push({ role: 'user', content: m.content });
+    } else if (m.role === 'assistant') {
       const calls = (m.toolCalls || []).map((c) => ({ id: c.id, name: c.name, args: c.args || {} }));
       if (m.content || calls.length) out.push({ role: 'assistant', content: m.content || '', toolCalls: calls });
     } else if (m.role === 'tool') {
       let content = String(m.content || '');
       if (!recent.has(i) && content.length > trimTo) content = content.slice(0, trimTo) + '\n… (이전 결과 일부 생략)';
+      else if (recentTo > 0 && content.length > recentTo) content = content.slice(0, recentTo) + '\n… (대화가 컨텍스트를 넘쳐 결과의 앞부분만 보냄)';
       out.push({ role: 'tool', name: m.name, callId: m.callId, content });
     }
   });

@@ -3,23 +3,38 @@
 const fs = require('fs');
 const path = require('path');
 const { safeStorage } = require('electron');
+const { writeFileAtomicSync } = require('./atomic');
 
 let file = null;
 let data = {};
 
 function init(dir) {
   file = path.join(dir, 'settings.json');
+  data = {};
+  let text;
   try {
-    data = JSON.parse(fs.readFileSync(file, 'utf8')) || {};
+    text = fs.readFileSync(file, 'utf8');
   } catch {
-    data = {};
+    return; // 처음 실행: 파일이 아직 없다
+  }
+  try {
+    const j = JSON.parse(text.replace(/^\uFEFF/, ''));
+    if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('설정이 아닌 내용');
+    data = j;
+  } catch {
+    // 읽지 못하는 설정 파일(손으로 고치다 틀렸거나 디스크 오류): 기본값으로 시작한다.
+    // 다음에 설정을 저장하면 이 파일을 덮어쓰므로, 그 전에 원래 내용을 옆에 남겨 둔다(예전에는 말없이 사라졌다).
+    try {
+      fs.copyFileSync(file, file + '.bad');
+    } catch {}
   }
 }
 
+// 반쯤 쓰인 파일이 남지 않게 쓴다(남으면 다음 실행 때 읽지 못해 엔진 설정과 웹 검색 키가 통째로 사라진다)
 function save() {
   if (!file) return;
   try {
-    fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
+    writeFileAtomicSync(file, JSON.stringify(data, null, 2));
   } catch {}
 }
 

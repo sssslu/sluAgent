@@ -1,0 +1,1840 @@
+{
+ "version": 1,
+ "engineTag": "v0.9.8-mr3-acemusic",
+ "builtAt": 1797428027117,
+ "items": [
+  {
+   "id": "qwen3-tts-custom-0.6b",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Qwen3-TTS 0.6B (정해진 목소리)",
+   "maker": "Alibaba · Qwen",
+   "about": "글을 읽어 주는 작은 모델입니다. 정해진 목소리 9개 가운데 고르고(한국어 목소리 Sohee 포함), 말투를 글로 주문할 수 있습니다. 한국어를 포함한 10개 언어.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "tts"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "BF16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "qwen3_tts_0_6b_customvoice_q8_0",
+     "repo": "estebanstifli/audio.cpp-gguf",
+     "path": "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-q8_0.gguf",
+     "size": 1710439392,
+     "sha256": "7ab6102b0192cc140473334ff69eaabb862b78e3472ee824419092f21859416d",
+     "more": [],
+     "bytes": 1710439392
+    },
+    {
+     "quant": "BF16",
+     "pkg": "qwen3_tts_0_6b_customvoice_bf16",
+     "repo": "estebanstifli/audio.cpp-gguf",
+     "path": "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-bf16.gguf",
+     "size": 2157329440,
+     "sha256": "c041b152d35ea5f6c107fae4319d04e04bada3b3d1b23ea8c3fc7cf90089196e",
+     "more": [],
+     "bytes": 2157329440
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "qwen3_tts",
+    "modes": [
+     {
+      "mode": "tts",
+      "route": "tts"
+     }
+    ],
+    "voices": [
+     {
+      "id": "sohee",
+      "label": "Sohee · 한국어 여성"
+     },
+     {
+      "id": "aiden",
+      "label": "Aiden · 영어 남성"
+     },
+     {
+      "id": "dylan",
+      "label": "Dylan · 중국어(베이징) 남성"
+     },
+     {
+      "id": "eric",
+      "label": "Eric · 중국어(쓰촨) 남성"
+     },
+     {
+      "id": "ono_anna",
+      "label": "Ono Anna · 일본어 여성"
+     },
+     {
+      "id": "ryan",
+      "label": "Ryan · 영어 남성"
+     },
+     {
+      "id": "serena",
+      "label": "Serena · 중국어 여성"
+     },
+     {
+      "id": "uncle_fu",
+      "label": "Uncle Fu · 중국어 남성"
+     },
+     {
+      "id": "vivian",
+      "label": "Vivian · 중국어 여성"
+     }
+    ],
+    "voiceField": "voice_id",
+    "defaultVoice": "sohee",
+    "langs": [
+     {
+      "id": "ko",
+      "label": "한국어 (ko)"
+     },
+     {
+      "id": "zh",
+      "label": "중국어 (zh)"
+     },
+     {
+      "id": "en",
+      "label": "영어 (en)"
+     },
+     {
+      "id": "ja",
+      "label": "일본어 (ja)"
+     },
+     {
+      "id": "de",
+      "label": "독일어 (de)"
+     },
+     {
+      "id": "fr",
+      "label": "프랑스어 (fr)"
+     },
+     {
+      "id": "ru",
+      "label": "러시아어 (ru)"
+     },
+     {
+      "id": "pt",
+      "label": "포르투갈어 (pt)"
+     },
+     {
+      "id": "es",
+      "label": "스페인어 (es)"
+     },
+     {
+      "id": "it",
+      "label": "이탈리아어 (it)"
+     }
+    ],
+    "langAuto": "auto",
+    "speed": false,
+    "instruct": "optional",
+    "refText": "none",
+    "lyrics": false,
+    "seconds": null,
+    "seed": true,
+    "ref": null,
+    "input": null
+   }
+  },
+  {
+   "id": "qwen3-tts-custom-1.7b",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Qwen3-TTS 1.7B (정해진 목소리)",
+   "maker": "Alibaba · Qwen",
+   "about": "위 모델의 큰 판입니다. 더 자연스럽지만 메모리를 더 씁니다. 정해진 목소리 9개(한국어 Sohee 포함)와 말투 주문.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "tts"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "BF16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "qwen3_tts_1_7b_customvoice_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF/qwen3-tts-12hz-1.7b-customvoice-q8_0.gguf",
+     "size": 2817055200,
+     "sha256": "c8ac3f94b6e73f137c0e7ecc9270bc8faec7a476ff799b87e48844d1d0987ac3",
+     "more": [],
+     "bytes": 2817055200
+    },
+    {
+     "quant": "BF16",
+     "pkg": "qwen3_tts_1_7b_customvoice_bf16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF/qwen3-tts-12hz-1.7b-customvoice-bf16.gguf",
+     "size": 4179155488,
+     "sha256": "5be0742e196ea9cd9ce0d7d8b69b0fc4fa8181b06cb0bd0591fb1dcdfce6c5a5",
+     "more": [],
+     "bytes": 4179155488
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "qwen3_tts",
+    "modes": [
+     {
+      "mode": "tts",
+      "route": "tts"
+     }
+    ],
+    "voices": [
+     {
+      "id": "sohee",
+      "label": "Sohee · 한국어 여성"
+     },
+     {
+      "id": "aiden",
+      "label": "Aiden · 영어 남성"
+     },
+     {
+      "id": "dylan",
+      "label": "Dylan · 중국어(베이징) 남성"
+     },
+     {
+      "id": "eric",
+      "label": "Eric · 중국어(쓰촨) 남성"
+     },
+     {
+      "id": "ono_anna",
+      "label": "Ono Anna · 일본어 여성"
+     },
+     {
+      "id": "ryan",
+      "label": "Ryan · 영어 남성"
+     },
+     {
+      "id": "serena",
+      "label": "Serena · 중국어 여성"
+     },
+     {
+      "id": "uncle_fu",
+      "label": "Uncle Fu · 중국어 남성"
+     },
+     {
+      "id": "vivian",
+      "label": "Vivian · 중국어 여성"
+     }
+    ],
+    "voiceField": "voice_id",
+    "defaultVoice": "sohee",
+    "langs": [
+     {
+      "id": "ko",
+      "label": "한국어 (ko)"
+     },
+     {
+      "id": "zh",
+      "label": "중국어 (zh)"
+     },
+     {
+      "id": "en",
+      "label": "영어 (en)"
+     },
+     {
+      "id": "ja",
+      "label": "일본어 (ja)"
+     },
+     {
+      "id": "de",
+      "label": "독일어 (de)"
+     },
+     {
+      "id": "fr",
+      "label": "프랑스어 (fr)"
+     },
+     {
+      "id": "ru",
+      "label": "러시아어 (ru)"
+     },
+     {
+      "id": "pt",
+      "label": "포르투갈어 (pt)"
+     },
+     {
+      "id": "es",
+      "label": "스페인어 (es)"
+     },
+     {
+      "id": "it",
+      "label": "이탈리아어 (it)"
+     }
+    ],
+    "langAuto": "auto",
+    "speed": false,
+    "instruct": "optional",
+    "refText": "none",
+    "lyrics": false,
+    "seconds": null,
+    "seed": true,
+    "ref": null,
+    "input": null
+   }
+  },
+  {
+   "id": "kokoro",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Kokoro 82M",
+   "maker": "hexgrad",
+   "about": "아주 작고 빠른 읽어 주기 모델입니다. 그래픽카드가 없어도 됩니다. 정해진 목소리 54개(영어 · 일본어 · 중국어 · 스페인어 등). 한국어는 지원하지 않습니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/hexgrad/Kokoro-82M",
+   "checked": "docs",
+   "status": "community",
+   "tasks": [
+    "tts"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "BF16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "kokoro_82m_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf",
+     "size": 189550976,
+     "sha256": "9a4ca6176460cdc8c7845b804c0bbe85a4791ee3ffff568a3fdadbb708c63f47",
+     "more": [],
+     "bytes": 189550976
+    },
+    {
+     "quant": "BF16",
+     "pkg": "kokoro_82m_bf16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Kokoro-82M-GGUF/kokoro-82m-bf16.gguf",
+     "size": 211956384,
+     "sha256": "0d2c2afac39b0ff01fb20b5633a6a5543735e612942b3af571424502b9c2dfaa",
+     "more": [],
+     "bytes": 211956384
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "kokoro_tts",
+    "modes": [
+     {
+      "mode": "tts",
+      "route": "tts"
+     }
+    ],
+    "voices": [
+     {
+      "id": "af_heart",
+      "label": "Heart · 미국 영어 여성"
+     },
+     {
+      "id": "af_alloy",
+      "label": "Alloy · 미국 영어 여성"
+     },
+     {
+      "id": "af_aoede",
+      "label": "Aoede · 미국 영어 여성"
+     },
+     {
+      "id": "af_bella",
+      "label": "Bella · 미국 영어 여성"
+     },
+     {
+      "id": "af_jessica",
+      "label": "Jessica · 미국 영어 여성"
+     },
+     {
+      "id": "af_kore",
+      "label": "Kore · 미국 영어 여성"
+     },
+     {
+      "id": "af_nicole",
+      "label": "Nicole · 미국 영어 여성"
+     },
+     {
+      "id": "af_nova",
+      "label": "Nova · 미국 영어 여성"
+     },
+     {
+      "id": "af_river",
+      "label": "River · 미국 영어 여성"
+     },
+     {
+      "id": "af_sarah",
+      "label": "Sarah · 미국 영어 여성"
+     },
+     {
+      "id": "af_sky",
+      "label": "Sky · 미국 영어 여성"
+     },
+     {
+      "id": "am_adam",
+      "label": "Adam · 미국 영어 남성"
+     },
+     {
+      "id": "am_echo",
+      "label": "Echo · 미국 영어 남성"
+     },
+     {
+      "id": "am_eric",
+      "label": "Eric · 미국 영어 남성"
+     },
+     {
+      "id": "am_fenrir",
+      "label": "Fenrir · 미국 영어 남성"
+     },
+     {
+      "id": "am_liam",
+      "label": "Liam · 미국 영어 남성"
+     },
+     {
+      "id": "am_michael",
+      "label": "Michael · 미국 영어 남성"
+     },
+     {
+      "id": "am_onyx",
+      "label": "Onyx · 미국 영어 남성"
+     },
+     {
+      "id": "am_puck",
+      "label": "Puck · 미국 영어 남성"
+     },
+     {
+      "id": "am_santa",
+      "label": "Santa · 미국 영어 남성"
+     },
+     {
+      "id": "bf_alice",
+      "label": "Alice · 영국 영어 여성"
+     },
+     {
+      "id": "bf_emma",
+      "label": "Emma · 영국 영어 여성"
+     },
+     {
+      "id": "bf_isabella",
+      "label": "Isabella · 영국 영어 여성"
+     },
+     {
+      "id": "bf_lily",
+      "label": "Lily · 영국 영어 여성"
+     },
+     {
+      "id": "bm_daniel",
+      "label": "Daniel · 영국 영어 남성"
+     },
+     {
+      "id": "bm_fable",
+      "label": "Fable · 영국 영어 남성"
+     },
+     {
+      "id": "bm_george",
+      "label": "George · 영국 영어 남성"
+     },
+     {
+      "id": "bm_lewis",
+      "label": "Lewis · 영국 영어 남성"
+     },
+     {
+      "id": "ef_dora",
+      "label": "Dora · 스페인어 여성"
+     },
+     {
+      "id": "em_alex",
+      "label": "Alex · 스페인어 남성"
+     },
+     {
+      "id": "em_santa",
+      "label": "Santa · 스페인어 남성"
+     },
+     {
+      "id": "ff_siwis",
+      "label": "Siwis · 프랑스어 여성"
+     },
+     {
+      "id": "hf_alpha",
+      "label": "Alpha · 힌디어 여성"
+     },
+     {
+      "id": "hf_beta",
+      "label": "Beta · 힌디어 여성"
+     },
+     {
+      "id": "hm_omega",
+      "label": "Omega · 힌디어 남성"
+     },
+     {
+      "id": "hm_psi",
+      "label": "Psi · 힌디어 남성"
+     },
+     {
+      "id": "if_sara",
+      "label": "Sara · 이탈리아어 여성"
+     },
+     {
+      "id": "im_nicola",
+      "label": "Nicola · 이탈리아어 남성"
+     },
+     {
+      "id": "jf_alpha",
+      "label": "Alpha · 일본어 여성"
+     },
+     {
+      "id": "jf_gongitsune",
+      "label": "Gongitsune · 일본어 여성"
+     },
+     {
+      "id": "jf_nezumi",
+      "label": "Nezumi · 일본어 여성"
+     },
+     {
+      "id": "jf_tebukuro",
+      "label": "Tebukuro · 일본어 여성"
+     },
+     {
+      "id": "jm_kumo",
+      "label": "Kumo · 일본어 남성"
+     },
+     {
+      "id": "pf_dora",
+      "label": "Dora · 포르투갈어 여성"
+     },
+     {
+      "id": "pm_alex",
+      "label": "Alex · 포르투갈어 남성"
+     },
+     {
+      "id": "pm_santa",
+      "label": "Santa · 포르투갈어 남성"
+     },
+     {
+      "id": "zf_xiaobei",
+      "label": "Xiaobei · 중국어 여성"
+     },
+     {
+      "id": "zf_xiaoni",
+      "label": "Xiaoni · 중국어 여성"
+     },
+     {
+      "id": "zf_xiaoxiao",
+      "label": "Xiaoxiao · 중국어 여성"
+     },
+     {
+      "id": "zf_xiaoyi",
+      "label": "Xiaoyi · 중국어 여성"
+     },
+     {
+      "id": "zm_yunjian",
+      "label": "Yunjian · 중국어 남성"
+     },
+     {
+      "id": "zm_yunxi",
+      "label": "Yunxi · 중국어 남성"
+     },
+     {
+      "id": "zm_yunxia",
+      "label": "Yunxia · 중국어 남성"
+     },
+     {
+      "id": "zm_yunyang",
+      "label": "Yunyang · 중국어 남성"
+     }
+    ],
+    "voiceField": "voice_id",
+    "defaultVoice": "af_heart",
+    "langs": [],
+    "langAuto": null,
+    "speed": true,
+    "instruct": "none",
+    "refText": "none",
+    "lyrics": false,
+    "seconds": null,
+    "seed": true,
+    "ref": null,
+    "input": null
+   }
+  },
+  {
+   "id": "qwen3-tts-base-0.6b",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Qwen3-TTS 0.6B (목소리 복제)",
+   "maker": "Alibaba · Qwen",
+   "about": "몇 초짜리 목소리 녹음을 들려주면 그 목소리로 글을 읽어 줍니다. 녹음에서 말한 내용을 글로 같이 적어 줘야 합니다. 한국어를 포함한 10개 언어.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "clone"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "BF16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "qwen3_tts_0_6b_base_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-q8_0.gguf",
+     "size": 1991217728,
+     "sha256": "c7d0e6c9485a25ae1f6a4c0796f0023230a0051c44cbd2bd05d73770f2cce637",
+     "more": [],
+     "bytes": 1991217728
+    },
+    {
+     "quant": "BF16",
+     "pkg": "qwen3_tts_0_6b_base_bf16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-bf16.gguf",
+     "size": 2516161088,
+     "sha256": "b730cd6dfe549d7afd2b4735f57558744d5118db11ba0f7b8d2d42278cc431c7",
+     "more": [],
+     "bytes": 2516161088
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "qwen3_tts",
+    "modes": [
+     {
+      "mode": "clone",
+      "route": "tts"
+     }
+    ],
+    "voices": [],
+    "voiceField": "",
+    "defaultVoice": "",
+    "langs": [
+     {
+      "id": "ko",
+      "label": "한국어 (ko)"
+     },
+     {
+      "id": "zh",
+      "label": "중국어 (zh)"
+     },
+     {
+      "id": "en",
+      "label": "영어 (en)"
+     },
+     {
+      "id": "ja",
+      "label": "일본어 (ja)"
+     },
+     {
+      "id": "de",
+      "label": "독일어 (de)"
+     },
+     {
+      "id": "fr",
+      "label": "프랑스어 (fr)"
+     },
+     {
+      "id": "ru",
+      "label": "러시아어 (ru)"
+     },
+     {
+      "id": "pt",
+      "label": "포르투갈어 (pt)"
+     },
+     {
+      "id": "es",
+      "label": "스페인어 (es)"
+     },
+     {
+      "id": "it",
+      "label": "이탈리아어 (it)"
+     }
+    ],
+    "langAuto": "auto",
+    "speed": false,
+    "instruct": "none",
+    "refText": "required",
+    "lyrics": false,
+    "seconds": null,
+    "seed": true,
+    "ref": {
+     "rate": 24000,
+     "channels": 1,
+     "maxSec": 30
+    },
+    "input": null
+   }
+  },
+  {
+   "id": "qwen3-tts-base-1.7b",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Qwen3-TTS 1.7B (목소리 복제)",
+   "maker": "Alibaba · Qwen",
+   "about": "목소리 복제의 큰 판입니다. 더 닮게 나오지만 메모리를 더 씁니다. 녹음에서 말한 내용을 글로 같이 적어 줘야 합니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "clone"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "BF16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "qwen3_tts_1_7b_base_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf",
+     "size": 2695186240,
+     "sha256": "92641a8022d521efd79a5db45e952589b3f2b781680f9abfcf26f075d37b86c6",
+     "more": [],
+     "bytes": 2695186240
+    },
+    {
+     "quant": "BF16",
+     "pkg": "qwen3_tts_1_7b_base_bf16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-bf16.gguf",
+     "size": 4203169600,
+     "sha256": "db237375e0f04d10fd0ac0afc2855e6844fdcb04a7d471e8a4b6c36bdb6030d7",
+     "more": [],
+     "bytes": 4203169600
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "qwen3_tts",
+    "modes": [
+     {
+      "mode": "clone",
+      "route": "tts"
+     }
+    ],
+    "voices": [],
+    "voiceField": "",
+    "defaultVoice": "",
+    "langs": [
+     {
+      "id": "ko",
+      "label": "한국어 (ko)"
+     },
+     {
+      "id": "zh",
+      "label": "중국어 (zh)"
+     },
+     {
+      "id": "en",
+      "label": "영어 (en)"
+     },
+     {
+      "id": "ja",
+      "label": "일본어 (ja)"
+     },
+     {
+      "id": "de",
+      "label": "독일어 (de)"
+     },
+     {
+      "id": "fr",
+      "label": "프랑스어 (fr)"
+     },
+     {
+      "id": "ru",
+      "label": "러시아어 (ru)"
+     },
+     {
+      "id": "pt",
+      "label": "포르투갈어 (pt)"
+     },
+     {
+      "id": "es",
+      "label": "스페인어 (es)"
+     },
+     {
+      "id": "it",
+      "label": "이탈리아어 (it)"
+     }
+    ],
+    "langAuto": "auto",
+    "speed": false,
+    "instruct": "none",
+    "refText": "required",
+    "lyrics": false,
+    "seconds": null,
+    "seed": true,
+    "ref": {
+     "rate": 24000,
+     "channels": 1,
+     "maxSec": 30
+    },
+    "input": null
+   }
+  },
+  {
+   "id": "chatterbox",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Chatterbox",
+   "maker": "Resemble AI",
+   "about": "목소리 녹음 하나로 그 목소리를 복제해 글을 읽거나(21개 언어, 한국어 포함), 다른 사람의 말소리를 그 목소리로 바꿉니다(목소리 → 목소리).",
+   "license": "mit",
+   "url": "https://huggingface.co/ResembleAI/chatterbox",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "clone",
+    "vc"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "F16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "chatterbox_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Chatterbox-GGUF/chatterbox-q8_0.gguf",
+     "size": 2088399204,
+     "sha256": "45d71d8d248ba831014813bbbbba74c7d786dd9447c02090fe05c44344f69453",
+     "more": [],
+     "bytes": 2088399204
+    },
+    {
+     "quant": "F16",
+     "pkg": "chatterbox_f16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Chatterbox-GGUF/chatterbox-f16.gguf",
+     "size": 3744365922,
+     "sha256": "615371181a0bffe8239cf6f724d57f2b153618c52c31d526c8f20eacc763c6e1",
+     "more": [],
+     "bytes": 3744365922
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "chatterbox",
+    "modes": [
+     {
+      "mode": "clone",
+      "route": "clon"
+     },
+     {
+      "mode": "vc",
+      "route": "vc"
+     }
+    ],
+    "voices": [],
+    "voiceField": "",
+    "defaultVoice": "",
+    "langs": [
+     {
+      "id": "ko",
+      "label": "한국어 (ko)"
+     },
+     {
+      "id": "ar",
+      "label": "아랍어 (ar)"
+     },
+     {
+      "id": "da",
+      "label": "덴마크어 (da)"
+     },
+     {
+      "id": "de",
+      "label": "독일어 (de)"
+     },
+     {
+      "id": "el",
+      "label": "그리스어 (el)"
+     },
+     {
+      "id": "en",
+      "label": "영어 (en)"
+     },
+     {
+      "id": "es",
+      "label": "스페인어 (es)"
+     },
+     {
+      "id": "fi",
+      "label": "핀란드어 (fi)"
+     },
+     {
+      "id": "fr",
+      "label": "프랑스어 (fr)"
+     },
+     {
+      "id": "hi",
+      "label": "힌디어 (hi)"
+     },
+     {
+      "id": "it",
+      "label": "이탈리아어 (it)"
+     },
+     {
+      "id": "ja",
+      "label": "일본어 (ja)"
+     },
+     {
+      "id": "ms",
+      "label": "말레이어 (ms)"
+     },
+     {
+      "id": "nl",
+      "label": "네덜란드어 (nl)"
+     },
+     {
+      "id": "no",
+      "label": "노르웨이어 (no)"
+     },
+     {
+      "id": "pl",
+      "label": "폴란드어 (pl)"
+     },
+     {
+      "id": "pt",
+      "label": "포르투갈어 (pt)"
+     },
+     {
+      "id": "sv",
+      "label": "스웨덴어 (sv)"
+     },
+     {
+      "id": "sw",
+      "label": "스와힐리어 (sw)"
+     },
+     {
+      "id": "tr",
+      "label": "터키어 (tr)"
+     },
+     {
+      "id": "zh",
+      "label": "중국어 (zh)"
+     }
+    ],
+    "langAuto": null,
+    "speed": false,
+    "instruct": "none",
+    "refText": "none",
+    "lyrics": false,
+    "seconds": null,
+    "seed": true,
+    "ref": {
+     "rate": 24000,
+     "channels": 1,
+     "maxSec": 30
+    },
+    "input": {
+     "rate": 24000,
+     "channels": 1,
+     "maxSec": 120
+    }
+   }
+  },
+  {
+   "id": "qwen3-tts-design-1.7b",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Qwen3-TTS 1.7B (목소리 설계)",
+   "maker": "Alibaba · Qwen",
+   "about": "녹음 없이, \"차분한 중년 남성 해설자\"처럼 목소리를 글로 설명하면 그런 목소리를 만들어 읽어 줍니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "design"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "BF16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "qwen3_tts_1_7b_voicedesign_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-q8_0.gguf",
+     "size": 2817000064,
+     "sha256": "b86e03d1d2077bbaed157ab7a7fc646c3e309e69afa52c5e1c86b622b4715057",
+     "more": [],
+     "bytes": 2817000064
+    },
+    {
+     "quant": "BF16",
+     "pkg": "qwen3_tts_1_7b_voicedesign_bf16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-bf16.gguf",
+     "size": 4179100352,
+     "sha256": "f12c79e8c492f006b04f5ba823bebe512c9d46e13a7837081f1d34803b4bac0e",
+     "more": [],
+     "bytes": 4179100352
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "qwen3_tts",
+    "modes": [
+     {
+      "mode": "design",
+      "route": "vdes"
+     }
+    ],
+    "voices": [],
+    "voiceField": "",
+    "defaultVoice": "",
+    "langs": [
+     {
+      "id": "ko",
+      "label": "한국어 (ko)"
+     },
+     {
+      "id": "zh",
+      "label": "중국어 (zh)"
+     },
+     {
+      "id": "en",
+      "label": "영어 (en)"
+     },
+     {
+      "id": "ja",
+      "label": "일본어 (ja)"
+     },
+     {
+      "id": "de",
+      "label": "독일어 (de)"
+     },
+     {
+      "id": "fr",
+      "label": "프랑스어 (fr)"
+     },
+     {
+      "id": "ru",
+      "label": "러시아어 (ru)"
+     },
+     {
+      "id": "pt",
+      "label": "포르투갈어 (pt)"
+     },
+     {
+      "id": "es",
+      "label": "스페인어 (es)"
+     },
+     {
+      "id": "it",
+      "label": "이탈리아어 (it)"
+     }
+    ],
+    "langAuto": "auto",
+    "speed": false,
+    "instruct": "required",
+    "refText": "none",
+    "lyrics": false,
+    "seconds": null,
+    "seed": true,
+    "ref": null,
+    "input": null
+   }
+  },
+  {
+   "id": "seed-vc",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Seed-VC",
+   "maker": "Plachta",
+   "about": "말소리를 다른 사람의 목소리로 바꿉니다(목소리 → 목소리). 바꿀 말소리와, 닮게 할 목소리 녹음을 넣습니다. 어느 언어든 됩니다.",
+   "license": "gpl-3.0",
+   "url": "https://huggingface.co/Plachta/Seed-VC",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "vc"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "F16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "seed_vc_mlx_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "SeedVC-MLX-GGUF/seed-vc-mlx-q8_0.gguf",
+     "size": 3120809440,
+     "sha256": "17aaccb16e230a5b105187b7bccf3a67ec9899047cddac255c335c73091a88c8",
+     "more": [],
+     "bytes": 3120809440
+    },
+    {
+     "quant": "F16",
+     "pkg": "seed_vc_mlx_f16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "SeedVC-MLX-GGUF/seed-vc-mlx-f16.gguf",
+     "size": 3629186752,
+     "sha256": "39b79042fd5560a1c642ac96cef451dbc81c08880f85e9c4b92b685add60f500",
+     "more": [],
+     "bytes": 3629186752
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "seed_vc",
+    "modes": [
+     {
+      "mode": "vc",
+      "route": "vc",
+      "taskRoute": "v2_vc"
+     }
+    ],
+    "voices": [],
+    "voiceField": "",
+    "defaultVoice": "",
+    "langs": [],
+    "langAuto": null,
+    "speed": false,
+    "instruct": "none",
+    "refText": "none",
+    "lyrics": false,
+    "seconds": null,
+    "seed": true,
+    "ref": {
+     "rate": 24000,
+     "channels": 1,
+     "maxSec": 30
+    },
+    "input": {
+     "rate": 24000,
+     "channels": 1,
+     "maxSec": 120
+    }
+   }
+  },
+  {
+   "id": "qwen3-asr-0.6b",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Qwen3-ASR 0.6B",
+   "maker": "Alibaba · Qwen",
+   "about": "말소리를 글로 받아 적는 작은 모델입니다. 한국어를 포함한 여러 언어를 알아듣고, 언어를 스스로 알아냅니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "asr"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "F16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "qwen3_asr_0_6b_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf",
+     "size": 1151279968,
+     "sha256": "5c53bbb9a6b2ade85c16c290c560658ca18b78a23c323378528f1f945683fcbe",
+     "more": [],
+     "bytes": 1151279968
+    },
+    {
+     "quant": "F16",
+     "pkg": "qwen3_asr_0_6b_f16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-f16.gguf",
+     "size": 1880649568,
+     "sha256": "490fefbe91b33e1a0aeb988b97b983d3b95ecd225195e3ca5025ed00923e94d2",
+     "more": [],
+     "bytes": 1880649568
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "qwen3_asr",
+    "modes": [
+     {
+      "mode": "asr",
+      "route": "asr"
+     }
+    ],
+    "voices": [],
+    "voiceField": "",
+    "defaultVoice": "",
+    "langs": [
+     {
+      "id": "ko",
+      "label": "한국어 (ko)"
+     },
+     {
+      "id": "zh",
+      "label": "중국어 (zh)"
+     },
+     {
+      "id": "en",
+      "label": "영어 (en)"
+     },
+     {
+      "id": "yue",
+      "label": "광둥어 (yue)"
+     },
+     {
+      "id": "ar",
+      "label": "아랍어 (ar)"
+     },
+     {
+      "id": "de",
+      "label": "독일어 (de)"
+     },
+     {
+      "id": "fr",
+      "label": "프랑스어 (fr)"
+     },
+     {
+      "id": "es",
+      "label": "스페인어 (es)"
+     },
+     {
+      "id": "pt",
+      "label": "포르투갈어 (pt)"
+     },
+     {
+      "id": "id",
+      "label": "인도네시아어 (id)"
+     },
+     {
+      "id": "it",
+      "label": "이탈리아어 (it)"
+     },
+     {
+      "id": "ru",
+      "label": "러시아어 (ru)"
+     },
+     {
+      "id": "th",
+      "label": "태국어 (th)"
+     },
+     {
+      "id": "vi",
+      "label": "베트남어 (vi)"
+     },
+     {
+      "id": "ja",
+      "label": "일본어 (ja)"
+     },
+     {
+      "id": "tr",
+      "label": "터키어 (tr)"
+     },
+     {
+      "id": "hi",
+      "label": "힌디어 (hi)"
+     },
+     {
+      "id": "ms",
+      "label": "말레이어 (ms)"
+     },
+     {
+      "id": "nl",
+      "label": "네덜란드어 (nl)"
+     },
+     {
+      "id": "sv",
+      "label": "스웨덴어 (sv)"
+     },
+     {
+      "id": "da",
+      "label": "덴마크어 (da)"
+     },
+     {
+      "id": "fi",
+      "label": "핀란드어 (fi)"
+     },
+     {
+      "id": "pl",
+      "label": "폴란드어 (pl)"
+     },
+     {
+      "id": "cs",
+      "label": "체코어 (cs)"
+     },
+     {
+      "id": "fil",
+      "label": "필리핀어 (fil)"
+     },
+     {
+      "id": "fa",
+      "label": "페르시아어 (fa)"
+     },
+     {
+      "id": "el",
+      "label": "그리스어 (el)"
+     },
+     {
+      "id": "hu",
+      "label": "헝가리어 (hu)"
+     },
+     {
+      "id": "mk",
+      "label": "마케도니아어 (mk)"
+     },
+     {
+      "id": "ro",
+      "label": "루마니아어 (ro)"
+     }
+    ],
+    "langAuto": "",
+    "speed": false,
+    "instruct": "none",
+    "refText": "none",
+    "lyrics": false,
+    "seconds": null,
+    "seed": false,
+    "ref": null,
+    "input": {
+     "rate": 16000,
+     "channels": 1,
+     "maxSec": 1800
+    }
+   }
+  },
+  {
+   "id": "qwen3-asr-1.7b",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Qwen3-ASR 1.7B",
+   "maker": "Alibaba · Qwen",
+   "about": "받아 적기의 큰 판입니다. 더 정확하지만 메모리를 더 씁니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "asr"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "F16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "qwen3_asr_1_7b_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-ASR-1.7B-GGUF/qwen3-asr-1.7b-q8_0.gguf",
+     "size": 2473017600,
+     "sha256": "3bc2462eca3a3a8f56abcd860d0943ffdc0546547dde55a9d08589607d6f3936",
+     "more": [],
+     "bytes": 2473017600
+    },
+    {
+     "quant": "F16",
+     "pkg": "qwen3_asr_1_7b_f16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Qwen3-ASR-1.7B-GGUF/qwen3-asr-1.7b-f16.gguf",
+     "size": 4087660800,
+     "sha256": "59baf62f2454a1b4d1d9ffed730dbf1d0bce28ed6fec30897de17f9d6d452fc3",
+     "more": [],
+     "bytes": 4087660800
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "qwen3_asr",
+    "modes": [
+     {
+      "mode": "asr",
+      "route": "asr"
+     }
+    ],
+    "voices": [],
+    "voiceField": "",
+    "defaultVoice": "",
+    "langs": [
+     {
+      "id": "ko",
+      "label": "한국어 (ko)"
+     },
+     {
+      "id": "zh",
+      "label": "중국어 (zh)"
+     },
+     {
+      "id": "en",
+      "label": "영어 (en)"
+     },
+     {
+      "id": "yue",
+      "label": "광둥어 (yue)"
+     },
+     {
+      "id": "ar",
+      "label": "아랍어 (ar)"
+     },
+     {
+      "id": "de",
+      "label": "독일어 (de)"
+     },
+     {
+      "id": "fr",
+      "label": "프랑스어 (fr)"
+     },
+     {
+      "id": "es",
+      "label": "스페인어 (es)"
+     },
+     {
+      "id": "pt",
+      "label": "포르투갈어 (pt)"
+     },
+     {
+      "id": "id",
+      "label": "인도네시아어 (id)"
+     },
+     {
+      "id": "it",
+      "label": "이탈리아어 (it)"
+     },
+     {
+      "id": "ru",
+      "label": "러시아어 (ru)"
+     },
+     {
+      "id": "th",
+      "label": "태국어 (th)"
+     },
+     {
+      "id": "vi",
+      "label": "베트남어 (vi)"
+     },
+     {
+      "id": "ja",
+      "label": "일본어 (ja)"
+     },
+     {
+      "id": "tr",
+      "label": "터키어 (tr)"
+     },
+     {
+      "id": "hi",
+      "label": "힌디어 (hi)"
+     },
+     {
+      "id": "ms",
+      "label": "말레이어 (ms)"
+     },
+     {
+      "id": "nl",
+      "label": "네덜란드어 (nl)"
+     },
+     {
+      "id": "sv",
+      "label": "스웨덴어 (sv)"
+     },
+     {
+      "id": "da",
+      "label": "덴마크어 (da)"
+     },
+     {
+      "id": "fi",
+      "label": "핀란드어 (fi)"
+     },
+     {
+      "id": "pl",
+      "label": "폴란드어 (pl)"
+     },
+     {
+      "id": "cs",
+      "label": "체코어 (cs)"
+     },
+     {
+      "id": "fil",
+      "label": "필리핀어 (fil)"
+     },
+     {
+      "id": "fa",
+      "label": "페르시아어 (fa)"
+     },
+     {
+      "id": "el",
+      "label": "그리스어 (el)"
+     },
+     {
+      "id": "hu",
+      "label": "헝가리어 (hu)"
+     },
+     {
+      "id": "mk",
+      "label": "마케도니아어 (mk)"
+     },
+     {
+      "id": "ro",
+      "label": "루마니아어 (ro)"
+     }
+    ],
+    "langAuto": "",
+    "speed": false,
+    "instruct": "none",
+    "refText": "none",
+    "lyrics": false,
+    "seconds": null,
+    "seed": false,
+    "ref": null,
+    "input": {
+     "rate": 16000,
+     "channels": 1,
+     "maxSec": 1800
+    }
+   }
+  },
+  {
+   "id": "ace-step-turbo",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "ACE-Step 1.5 Turbo",
+   "maker": "ACE Studio · StepFun",
+   "about": "곡의 분위기를 글로 적고 가사를 넣으면 노래를 만듭니다(가사 없이 연주곡도 됩니다). 8단계로 빠르게 만듭니다.",
+   "license": "mit",
+   "url": "https://huggingface.co/ACE-Step/Ace-Step1.5",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "music"
+   ],
+   "features": [],
+   "prefer": [
+    "BF16",
+    "Q8_0"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "ace_step_turbo_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-q8_0.gguf",
+     "size": 6185468096,
+     "sha256": "1f0015f81c10a1182531e6207c7aeaa060b8cad3470a2f88daa3cb74ed636e63",
+     "more": [],
+     "bytes": 6185468096
+    },
+    {
+     "quant": "BF16",
+     "pkg": "ace_step_turbo_bf16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-bf16.gguf",
+     "size": 10090406336,
+     "sha256": "7aa8cc911bb7e47647bba619cf25afc22a42e35c568a102cd9a3b28a54b94013",
+     "more": [],
+     "bytes": 10090406336
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "ace_step",
+    "modes": [
+     {
+      "mode": "music",
+      "route": "gen",
+      "taskRoute": "text2music"
+     }
+    ],
+    "voices": [],
+    "voiceField": "",
+    "defaultVoice": "",
+    "langs": [],
+    "langAuto": null,
+    "speed": false,
+    "instruct": "none",
+    "refText": "none",
+    "lyrics": true,
+    "seconds": {
+     "field": "duration_sec",
+     "def": 60,
+     "min": 10,
+     "max": 240
+    },
+    "seed": true,
+    "ref": null,
+    "input": null
+   }
+  },
+  {
+   "id": "stable-audio-3-medium",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Stable Audio 3 Medium",
+   "maker": "Stability AI",
+   "about": "글로 적은 분위기의 연주 음악이나 효과음을 만듭니다(영어로 적어야 합니다). 매출이 큰 회사의 상업적 이용에는 따로 라이선스가 필요합니다.",
+   "license": "stabilityai-ai-community",
+   "url": "https://huggingface.co/stabilityai/stable-audio-3-medium",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "music"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "F16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "stable_audio_3_medium_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-q8_0.gguf",
+     "size": 3582601408,
+     "sha256": "d239eba564bd049b6fc0b103ee51cf179dc1a836ac7904c0d50088c6d45018a3",
+     "more": [],
+     "bytes": 3582601408
+    },
+    {
+     "quant": "F16",
+     "pkg": "stable_audio_3_medium_f16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-f16.gguf",
+     "size": 5834365856,
+     "sha256": "539df1f5794242c01152894f00e3454182f8974e07952f72417786c08ff33dcc",
+     "more": [],
+     "bytes": 5834365856
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "stable_audio",
+    "modes": [
+     {
+      "mode": "music",
+      "route": "gen"
+     }
+    ],
+    "voices": [],
+    "voiceField": "",
+    "defaultVoice": "",
+    "langs": [],
+    "langAuto": null,
+    "speed": false,
+    "instruct": "none",
+    "refText": "none",
+    "lyrics": false,
+    "seconds": {
+     "field": "duration_sec",
+     "def": 30,
+     "min": 1,
+     "max": 190
+    },
+    "seed": true,
+    "ref": null,
+    "input": null
+   }
+  },
+  {
+   "id": "stable-audio-3-small-sfx",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "Stable Audio 3 Small SFX",
+   "maker": "Stability AI",
+   "about": "\"자갈길을 걷는 발소리\" 같은 효과음을 글로 적어 만듭니다(영어로 적어야 합니다). 작아서 가볍게 돌아갑니다.",
+   "license": "stabilityai-ai-community",
+   "url": "https://huggingface.co/stabilityai/stable-audio-3-small-sfx",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "sfx"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "F16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "stable_audio_3_small_sfx_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-q8_0.gguf",
+     "size": 1683576512,
+     "sha256": "bfe435d2c5841868a7025433929ee250e51e491be369a279f341221539c71841",
+     "more": [],
+     "bytes": 1683576512
+    },
+    {
+     "quant": "F16",
+     "pkg": "stable_audio_3_small_sfx_f16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-f16.gguf",
+     "size": 2358472992,
+     "sha256": "0ecda5dbf3b4107eb63678535b387e6e53289b622db2164f17ff13f9d0eb19a9",
+     "more": [],
+     "bytes": 2358472992
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "stable_audio",
+    "modes": [
+     {
+      "mode": "sfx",
+      "route": "gen"
+     }
+    ],
+    "voices": [],
+    "voiceField": "",
+    "defaultVoice": "",
+    "langs": [],
+    "langAuto": null,
+    "speed": false,
+    "instruct": "none",
+    "refText": "none",
+    "lyrics": false,
+    "seconds": {
+     "field": "duration_sec",
+     "def": 8,
+     "min": 1,
+     "max": 30
+    },
+    "seed": true,
+    "ref": null,
+    "input": null
+   }
+  },
+  {
+   "id": "htdemucs",
+   "kind": "audio",
+   "engine": "audio",
+   "name": "HTDemucs",
+   "maker": "Meta",
+   "about": "노래 파일을 보컬 · 드럼 · 베이스 · 나머지 소리로 나눕니다.",
+   "license": "mit",
+   "url": "https://github.com/facebookresearch/demucs",
+   "checked": "docs",
+   "status": "supported",
+   "tasks": [
+    "sep"
+   ],
+   "features": [],
+   "prefer": [
+    "Q8_0",
+    "F16"
+   ],
+   "defaults": {},
+   "limits": {},
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "pkg": "htdemucs_q8_0",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "HTDemucs-GGUF/htdemucs-q8_0.gguf",
+     "size": 61940768,
+     "sha256": "b0f532ac6e5f373aeb11fa0df73253251e133832d9c8b9942dc58f50bc5b4388",
+     "more": [],
+     "bytes": 61940768
+    },
+    {
+     "quant": "F16",
+     "pkg": "htdemucs_f16",
+     "repo": "audio-cpp/audio.cpp-gguf",
+     "path": "HTDemucs-GGUF/htdemucs-f16.gguf",
+     "size": 84059168,
+     "sha256": "f8c54ba35df95aafea7881eac214b58ec18a73cbcb6ff5a90f4b762631a286b6",
+     "more": [],
+     "bytes": 84059168
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "audio": {
+    "family": "htdemucs",
+    "modes": [
+     {
+      "mode": "sep",
+      "route": "sep"
+     }
+    ],
+    "voices": [],
+    "voiceField": "",
+    "defaultVoice": "",
+    "langs": [],
+    "langAuto": null,
+    "speed": false,
+    "instruct": "none",
+    "refText": "none",
+    "lyrics": false,
+    "seconds": null,
+    "seed": false,
+    "ref": null,
+    "input": {
+     "rate": 44100,
+     "channels": 2,
+     "maxSec": 600
+    }
+   }
+  }
+ ]
+}

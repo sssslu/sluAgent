@@ -11,8 +11,9 @@ const paths = require('./paths');
 const pinned = require('./builds.json'); // 앱과 함께 시험한 빌드
 const hardware = require('../hardware');
 const { fetchFile, sha256File, renameRetry } = require('./fetchfile');
+const { writeFileAtomic } = require('../atomic');
+const { TAR } = require('../sysbin');
 
-const TAR = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
 const EXE = 'llama-server.exe';
 const OK = '.ok.json';
 const RELEASES = 'https://github.com/ggml-org/llama.cpp/releases/download/';
@@ -25,11 +26,14 @@ let builds = pinned;
 
 const validSpec = (s) => !!(s && /^b\d+$/.test(String(s.tag || '')) && s.variants && typeof s.variants === 'object' && Object.keys(s.variants).length);
 
-// 쓸 빌드를 정한다(null 이면 고정해 둔 빌드). engine/index.js 가 설정에서 읽어 넘긴다.
+// 쓸 빌드를 정한다(null 이면 고정해 둔 빌드). engine/index.js 가 설정에서 읽어 넘긴다. → 넘겨받은 빌드를 쓰게 됐으면 true
+// 고정해 둔 빌드보다 새것일 때만 쓴다. 앱을 새 버전으로 올리면 고정해 둔 빌드가 더 새것일 수 있는데, 예전에 받아 둔 빌드가
+// 계속 이기면 새 앱이 함께 시험한 엔진을 쓰지 못하고, 화면은 그것을 "업데이트한 엔진"이라고 보여 준다.
 function useSpec(s) {
-  builds = validSpec(s) ? s : pinned;
+  const use = validSpec(s) && tagNum(s.tag) > tagNum(pinned.tag);
+  builds = use ? s : pinned;
   lastError = '';
-  return builds.tag;
+  return use;
 }
 
 function run(file, args, { timeout = 60000, signal, cwd } = {}) {
@@ -135,6 +139,7 @@ async function probeDevices(file, signal) {
 }
 
 let devMemo = null; // { key, list }
+let probe = probeDevices; // 시험할 때 바꿔 끼운다(_test.setProbe)
 
 // 지금 엔진이 쓸 수 있는 그래픽카드 목록. 설치할 때 알아 둔 것을 쓰고, 그래픽카드 구성이 바뀌었으면 다시 묻는다.
 async function devices() {
@@ -145,14 +150,19 @@ async function devices() {
   if (devMemo && devMemo.key === key) return devMemo.list;
   const dir = path.dirname(st.exe);
   const ok = st.variant === 'custom' ? null : readOk(dir);
-  if (ok && Array.isArray(ok.devices) && ok.hwSig === sig) {
-    devMemo = { key, list: ok.devices };
-    return ok.devices;
+  const known = ok && Array.isArray(ok.devices) && ok.hwSig === sig ? ok.devices : null;
+  // 적어 둔 목록에 그래픽카드가 있으면 그대로 쓴다. "하나도 없음"으로 적혀 있으면 앱을 켤 때마다 한 번은 다시 묻는다.
+  // 설치하던 때에 드라이버가 오래됐거나 잠깐 답하지 않아 "없음"으로 적히면, 드라이버를 고친 뒤에도 그 기록을 계속 믿어서
+  // 앱이 이 PC 를 CPU 전용으로 알았다(그래픽카드 구성이 바뀌어야만 다시 물었는데, 드라이버를 바꿔도 구성은 그대로다).
+  if (known && known.length) {
+    devMemo = { key, list: known };
+    return known;
   }
-  const list = await probeDevices(st.exe);
-  if (!list) return [];
+  const list = await probe(st.exe);
+  if (!list) return known || [];
   devMemo = { key, list };
-  if (ok) await fsp.writeFile(path.join(dir, OK), JSON.stringify({ ...ok, devices: list, hwSig: sig }), 'utf8').catch(() => {});
+  // 이 파일이 깨지면 엔진을 설치하지 않은 것으로 보고 폴더를 지운다 — 반쯤 쓰인 파일이 남지 않게 쓴다
+  if (ok) await writeFileAtomic(path.join(dir, OK), JSON.stringify({ ...ok, devices: list, hwSig: sig })).catch(() => {});
   return list;
 }
 
@@ -217,6 +227,13 @@ async function doInstall(signal, report, target = builds) {
   const final = buildDir(v, target);
   let base = 0; // 앞 파일들까지 끝낸 바이트
   const tell = (phase, file, completed) => report({ phase, file, completed: base + completed, total, percent: total ? ((base + completed) / total) * 100 : 0 });
+  // 이미 받아서 실행까지 확인해 둔 빌드면 다시 받지 않는다. 업데이트를 받아 두고도 응답을 만드는 중이라 바꾸지 못했을 때
+  // "다시 누르면 다시 받지 않는다"고 안내하는데, 예전에는 받은 zip 을 지운 뒤라 처음부터 다시 받았다. 되돌렸다가 다시 올릴 때도 같다.
+  const installed = readOk(final);
+  if (installed) {
+    tell('check', EXE, total);
+    return { build: target.tag, variant: v, version: installed.version || '' };
+  }
   try {
     await fsp.mkdir(tmp, { recursive: true });
     for (const f of spec.files) {
@@ -407,8 +424,12 @@ async function checkUpdate() {
 }
 
 // 쓰지 않는 빌드 폴더를 지운다(고정해 둔 빌드와 지금 쓰는 빌드는 남긴다 — 되돌릴 수 있게)
-async function prune() {
+//   olderOnly: 고정해 둔 빌드와 지금 쓰는 빌드보다 오래된 것만 지운다(앱을 켤 때 쓴다). 앱을 새 버전으로 올리면 예전 버전이
+//   쓰던 엔진 폴더(NVIDIA 용은 수백 MB)가 남는데, 엔진 업데이트를 하기 전에는 지울 길이 없었다.
+//   더 새것(받아 두고 아직 바꾸지 못한 업데이트, 되돌리기 전에 쓰던 빌드)은 다시 받지 않도록 남긴다.
+async function prune({ olderOnly = false } = {}) {
   const keep = new Set([pinned.tag, builds.tag]);
+  const floor = Math.min(tagNum(pinned.tag), tagNum(builds.tag));
   let entries = [];
   try {
     entries = await fsp.readdir(paths.buildsDir(), { withFileTypes: true });
@@ -417,7 +438,9 @@ async function prune() {
   }
   for (const e of entries) {
     const tag = (/^(b\d+)-/.exec(e.name) || [])[1];
-    if (e.isDirectory() && tag && !keep.has(tag)) await fsp.rm(path.join(paths.buildsDir(), e.name), { recursive: true, force: true }).catch(() => {});
+    if (!e.isDirectory() || !tag || keep.has(tag)) continue;
+    if (olderOnly && tagNum(tag) >= floor) continue;
+    await fsp.rm(path.join(paths.buildsDir(), e.name), { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -438,5 +461,13 @@ module.exports = {
   prune,
   get tag() {
     return builds.tag;
+  },
+  // 시험용(scripts/dev/test-engine-update.js)
+  _test: {
+    hwSig,
+    setProbe(fn) {
+      probe = fn || probeDevices;
+      devMemo = null;
+    },
   },
 };

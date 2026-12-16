@@ -2,7 +2,8 @@
 //  - Hugging Face GGUF: 인기·트렌딩 상위와 잘 알려진 양자화 제공자의 모델. hf.co/<repo>:<quant> 로 바로 설치한다
 //  - LMArena 리더보드 데이터셋: 실제 평가 점수(종합/코딩/한국어)
 //  - 검열 해제 개조판(abliterated 등)은 본 순위에서 빼고 "미검열" 목록으로 따로 만든다
-// 순위는 모델 자체의 점수로만 매긴다 — 어느 PC 에서 보든 같은 순위다.
+// 순위는 성능 점수 하나로만 매긴다(LMArena 평가, 없으면 크기와 나온 시기로 낮춰 잡은 추정) — 어느 PC 에서 보든 같은 순위다.
+// 인기·최근 갱신은 순위에 들어가지 않는다. 그런 것으로 골라 보는 일은 화면의 필터가 한다(shared/facets.js).
 // "이 PC 에서 돌아가는가"와 "어느 양자화 파일을 받을까"는 화면이 그 PC 의 메모리로 따로 계산한다(shared/fit.js).
 // 그래서 모델마다 받을 수 있는 양자화 파일을 전부 담아 둔다(variants).
 // electron에 의존하지 않으므로 node 스크립트에서도 그대로 쓸 수 있다.
@@ -12,9 +13,11 @@ const path = require('path');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
 const templateCaps = require('./engine/caps');
+const { writeFileAtomic } = require('./atomic');
 
-const CACHE_VERSION = 9; // 9: 순위가 PC 사양과 무관(양자화 파일 목록을 함께 담는다)
+const CACHE_VERSION = 10; // 10: 순위 = 성능 점수만(인기·최신 제외), 처음 올라온 날(createdAt)·만든 곳(maker) 추가
 const TTL_MS = 6 * 60 * 60 * 1000; // 6시간마다 자동 갱신
+const RETRY_MS = 20 * 60 * 1000; // 소스 하나를 못 받은 채로 만든 순위는 이만큼 지나면 다시 받아 본다(홈 화면을 열 때)
 const MAX_ITEMS = 100; // 찾은 것은 거의 다 싣는다(작은 모델은 점수가 낮아 아래쪽에 있지만, 작은 PC 에서는 그것이 돌릴 수 있는 전부다)
 const MAX_UNCENSORED = 25;
 const MIN_PARAMS_B = 0.5; // 이보다 작은 모델은 대화용으로 쓰기 어렵다
@@ -37,6 +40,14 @@ async function http(url, { timeout = 25000, json = false, headers = {}, retries 
     }
   }
   throw lastErr;
+}
+
+// 연결 오류를 화면에 보일 말로
+function netWhy(e) {
+  const code = e && e.cause && e.cause.code;
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'ENETUNREACH') return '인터넷에 연결되어 있지 않습니다';
+  if (e && e.message === 'fetch failed') return '서버에 연결하지 못했습니다' + (code ? ` (${code})` : '');
+  return String((e && e.message) || e);
 }
 
 async function pool(items, limit, fn) {
@@ -72,11 +83,11 @@ function splitNameSize(raw) {
   return { key: norm(stripped), size };
 }
 
-const sizeScore = (paramsB) => clamp(Math.log2(Math.max(1, paramsB)) / Math.log2(40)) * 100;
 const ageDays = (ts) => (ts ? Math.max(0, Date.now() - ts) / 86400000 : 500);
-const recency01 = (ts) => Math.exp(-ageDays(ts) / 200);
 // 오래된 모델일수록 같은 크기라도 약하다고 본다 (2년 지나면 절반 수준)
 const ageDecay = (ts) => 0.45 + 0.55 * Math.exp(-ageDays(ts) / 300);
+// 모델이 나온 때: GGUF 저장소가 처음 올라온 날. 마지막 수정일은 설명서만 고쳐도 바뀌므로 그 날짜를 모를 때만 쓴다.
+const releasedAt = (it) => it.createdAt || it.updatedAt || 0;
 // 검열 해제·롤플레이 등 개조판은 "평가받은 원본"이 아니므로 추천에서 제외
 const MODDED = /(abliterat|uncensor|heretic|unbound|nsfw|roleplay|erotic|lewd|jailbreak|decensor|obliterat|unfiltered|amoral|horror|thedrummer|(^|[-_.])rp([-_.]|$))/i;
 const TRUSTED_QUANTIZERS = new Set(['unsloth', 'bartowski', 'lmstudio-community', 'mradermacher', 'ggml-org', 'second-state']);
@@ -202,7 +213,9 @@ const HF_EXPAND = ['gguf', 'downloads', 'likes', 'lastModified', 'trendingScore'
 const hfQuantOf = require('./engine/hf').quantOf;
 
 // uncensored = true 면 검열 해제 개조판만 모은다(이름 검색으로 따로 받아온다).
-async function fetchHF(log, { uncensored = false } = {}) {
+//   prev: 지난번 목록(Map: 항목 id → 항목). 파일 목록을 못 받은 모델은 여기 적힌 양자화 목록을 쓴다.
+//   stat: { reused } — 그렇게 지난번 것을 쓴 모델 수를 여기에 센다.
+async function fetchHF(log, { uncensored = false, prev = null, stat = { reused: 0 } } = {}) {
   const q = (params) => `https://huggingface.co/api/models?filter=gguf&${params}&direction=-1&${HF_EXPAND}`;
   const urls = uncensored
     ? [
@@ -223,7 +236,23 @@ async function fetchHF(log, { uncensored = false } = {}) {
         q('author=mradermacher&sort=trendingScore&limit=40'),
       ];
   // 목록 하나가 실패해도(일시적인 오류) 나머지로 계속한다
-  const lists = await pool(urls, 4, (u) => http(u, { json: true, timeout: 40000, retries: 1 }));
+  let lastErr = null;
+  const lists = await pool(urls, 4, async (u) => {
+    try {
+      const j = await http(u, { json: true, timeout: 40000, retries: 1 });
+      if (!Array.isArray(j)) throw new Error('목록이 아닌 응답');
+      return j;
+    } catch (e) {
+      lastErr = e;
+      throw e;
+    }
+  });
+  // 그래도 절반도 못 받았으면 이번 갱신은 실패로 친다. 받은 것만으로 만들면 모델이 한꺼번에 빠진 짧은 순위가
+  // "방금 갱신한 순위"로 저장되어 다음 갱신 때까지 그대로 보인다 — 지난번 순위를 그대로 두는 편이 낫다.
+  const got = lists.filter(Boolean).length;
+  if (got * 2 < urls.length) {
+    throw new Error((got ? `Hugging Face 목록을 ${urls.length}개 가운데 ${got}개만 받았습니다` : 'Hugging Face 에 연결하지 못했습니다') + (lastErr ? ': ' + netWhy(lastErr) : ''));
+  }
   const all = new Map();
   for (const l of lists) for (const m of l || []) if (m && m.id && !all.has(m.id)) all.set(m.id, m);
   if (!all.size) throw new Error('Hugging Face 응답이 비어 있습니다');
@@ -286,25 +315,41 @@ async function fetchHF(log, { uncensored = false } = {}) {
 
   const results = await pool(picked, 5, async (c) => {
     const id = c.m.id;
-    const tree = await http(`https://huggingface.co/api/models/${id}/tree/main`, { json: true, timeout: 20000 });
-    const files = (tree || []).filter((f) => f.type === 'file' && /\.gguf$/i.test(f.path));
-    const hasProjector = files.some((f) => /mmproj/i.test(f.path));
-    // 받을 수 있는 양자화 파일 전부(파일 하나짜리만 — 여러 조각으로 나뉜 것은 이 앱이 설치하지 못한다).
-    // 설치할 때는 engine/hf.js 가 양자화 표기로 같은 파일을 다시 찾는다(같은 표기가 여럿이면 이름이 가장 짧은 것).
-    const byQuant = new Map();
-    for (const f of files) {
-      if (/mmproj/i.test(f.path) || /-\d{5}-of-\d{5}/.test(f.path)) continue;
-      const quant = hfQuantOf(f.path);
-      if (!quant || /^(BF16|F16|F32)$/.test(quant)) continue;
-      if (/mtp/i.test(f.path)) continue;
-      if (!(f.size > 0)) continue;
-      // 모델 본체가 아닌 파일(큰 모델 저장소에 딸린 작은 부속 파일 등)은 뺀다: 가중치당 비트 수가 말이 안 되는 것
-      const bpw = (f.size * 8) / (c.params * 1e9);
-      if (bpw < 1.5 || bpw > 24) continue;
-      const cur = byQuant.get(quant);
-      if (!cur || f.path.length < cur.file.length) byQuant.set(quant, { file: f.path, quant, sizeBytes: f.size });
+    let vars;
+    let hasProjector;
+    let tree;
+    try {
+      tree = await http(`https://huggingface.co/api/models/${id}/tree/main`, { json: true, timeout: 20000, retries: 1 });
+      if (!Array.isArray(tree)) throw new Error('목록이 아닌 응답');
+    } catch (e) {
+      // 이 모델의 파일 목록을 이번에 받지 못했다(일시적인 오류나 요청 제한). 지난번에 받아 둔 양자화 목록이 있으면
+      // 그것을 쓴다 — 갱신할 때마다 연결 상태에 따라 모델이 목록에서 빠졌다 들어왔다 하며 순위 번호가 흔들리지 않게.
+      const old = prev && prev.get(`hf:${id}`);
+      if (!old || !Array.isArray(old.variants) || !old.variants.length) throw e;
+      vars = old.variants.map((v) => ({ quant: v.quant, sizeBytes: v.sizeBytes }));
+      hasProjector = (old.capabilities || []).includes('vision');
+      stat.reused++;
     }
-    const vars = [...byQuant.values()].sort((a, b) => a.sizeBytes - b.sizeBytes).map((v) => ({ quant: v.quant, sizeBytes: v.sizeBytes }));
+    if (!vars) {
+      const files = (tree || []).filter((f) => f.type === 'file' && /\.gguf$/i.test(f.path));
+      hasProjector = files.some((f) => /mmproj/i.test(f.path));
+      // 받을 수 있는 양자화 파일 전부(파일 하나짜리만 — 여러 조각으로 나뉜 것은 이 앱이 설치하지 못한다).
+      // 설치할 때는 engine/hf.js 가 양자화 표기로 같은 파일을 다시 찾는다(같은 표기가 여럿이면 이름이 가장 짧은 것).
+      const byQuant = new Map();
+      for (const f of files) {
+        if (/mmproj/i.test(f.path) || /-\d{5}-of-\d{5}/.test(f.path)) continue;
+        const quant = hfQuantOf(f.path);
+        if (!quant || /^(BF16|F16|F32)$/.test(quant)) continue;
+        if (/mtp/i.test(f.path)) continue;
+        if (!(f.size > 0)) continue;
+        // 모델 본체가 아닌 파일(큰 모델 저장소에 딸린 작은 부속 파일 등)은 뺀다: 가중치당 비트 수가 말이 안 되는 것
+        const bpw = (f.size * 8) / (c.params * 1e9);
+        if (bpw < 1.5 || bpw > 24) continue;
+        const cur = byQuant.get(quant);
+        if (!cur || f.path.length < cur.file.length) byQuant.set(quant, { file: f.path, quant, sizeBytes: f.size });
+      }
+      vars = [...byQuant.values()].sort((a, b) => a.sizeBytes - b.sizeBytes).map((v) => ({ quant: v.quant, sizeBytes: v.sizeBytes }));
+    }
     if (!vars.length) return null;
     const repoName = id.split('/')[1].replace(/[-_.]?(gguf|imatrix|i1)\b/gi, '');
     // 개조판은 원본 모델 이름으로 평가 점수를 찾는다
@@ -331,7 +376,9 @@ async function fetchHF(log, { uncensored = false } = {}) {
       description: c.base ? `${c.base} 의 GGUF 양자화 (${id.split('/')[0]})` : `${id.split('/')[0]} 제공 GGUF`,
       downloads: c.m.downloads || 0,
       likes: c.m.likes || 0,
+      createdAt: Date.parse(c.m.createdAt || '') || 0, // 이 GGUF 가 처음 올라온 날("출시 ○ 이내" 필터와 나이 계산의 기준)
       updatedAt: Date.parse(c.m.lastModified || c.m.createdAt || '') || 0,
+      maker: (c.base || id).split('/')[0], // 원본 모델을 만든 곳(원본 표시가 없으면 올린 곳)
       url: `https://huggingface.co/${id}`,
       arch: c.m.gguf?.architecture || '',
       pop01: c.pop01,
@@ -354,41 +401,47 @@ function scoreAll(items, arena, { inherited = false } = {}) {
       it.arena.estimated = true;
       it.arena.inherited = true;
     }
-    const rec = recency01(it.updatedAt);
-    const decay = ageDecay(it.updatedAt);
     const p = it.paramsB || 1;
     let quality;
     if (it.arena) {
       quality = clamp((it.arena.overall - lo) / (topOverall - lo)) * 100 * (inherited ? 0.93 : it.arena.estimated ? 0.97 : 1);
     } else {
-      // 평가 점수가 없으면 크기·최신성으로 보수적으로 추정
-      quality = clamp((30 + 16 * Math.log2(Math.max(1, p) / 8)) / 100, 0.05, 0.7) * 100 * decay * 0.9;
+      // 평가 점수가 없으면 크기와 나온 시기로 보수적으로 추정(큰 모델일수록, 새 모델일수록 높게. 그래도 평가받은 모델보다 낮게 잡는다)
+      quality = clamp((30 + 16 * Math.log2(Math.max(1, p) / 8)) / 100, 0.05, 0.7) * 100 * ageDecay(releasedAt(it)) * 0.9;
     }
-    // 보조 지표 셋: 모델 크기(오래될수록 깎음), 인기, 최근 갱신. PC 사양이나 양자화는 들어가지 않는다.
-    const size = sizeScore(p) * decay;
-    const heur = 0.5 * size + 0.3 * it.pop01 * 100 + 0.2 * rec * 100;
-    it.score = Math.round((0.65 * quality + 0.35 * heur) * 10) / 10;
-    // 화면에 그대로 보여 주는 점수 내역(각 0~100)
+    // 순위는 이 성능 점수 하나로만 매긴다(0~100). 인기·최근 갱신·PC 사양·양자화는 들어가지 않는다.
+    it.perf = quality; // 줄 세울 때만 쓰는, 반올림하지 않은 값
+    it.score = Math.round(quality * 10) / 10;
+    // 점수의 근거: arena(직접 평가받음) / estimated(같은 계열에서 추정) / inherited(원본의 점수를 빌려 옴) / none(평가 없음)
     it.scoreParts = {
       quality: Math.round(quality),
       basis: it.arena ? (it.arena.inherited ? 'inherited' : it.arena.estimated ? 'estimated' : 'arena') : 'none',
-      size: Math.round(size),
-      popularity: Math.round(it.pop01 * 100),
-      recency: Math.round(rec * 100),
     };
     delete it.match;
     delete it.pop01;
   }
-  // 평가 점수도 없고 1년 반 넘게 갱신이 없는 모델은 추천에서 뺀다
-  items = items.filter((it) => it.arena || ageDays(it.updatedAt) <= 540);
-  items.sort((a, b) => b.score - a.score);
+  // 평가 점수도 없고 나온 지 1년 반이 넘은 모델은 뺀다
+  items = items.filter((it) => it.arena || ageDays(releasedAt(it)) <= 540);
+  // 성능 점수가 같으면: LMArena 점수 → 큰 모델 → 많이 받은 모델 → 이름(갱신할 때마다 순서가 흔들리지 않게)
+  const overall = (it) => (it.arena && it.arena.overall) || 0;
+  items.sort((a, b) => b.perf - a.perf || overall(b) - overall(a) || (b.paramsB || 0) - (a.paramsB || 0) || (b.downloads || 0) - (a.downloads || 0) || String(a.id).localeCompare(String(b.id)));
+  for (const it of items) delete it.perf;
   return items;
 }
 
-async function build({ log, prevArena } = {}) {
+//   prevArena: 리더보드를 못 받았을 때 쓸 지난 점수
+//   prev: 지난번 결과({ items, uncensored }). 일부 모델의 파일 목록을 못 받았을 때 그 모델의 양자화 목록을 여기서 가져온다
+async function build({ log, prevArena, prev } = {}) {
   const sources = {};
+  const byId = (list) => new Map((Array.isArray(list) ? list : []).filter((it) => it && it.id).map((it) => [it.id, it]));
+  const stat = { reused: 0 };
+  const statU = { reused: 0 };
   // 동시에 받아온다. 리더보드를 못 받으면 지난번에 받아 둔 점수를 그대로 쓴다.
-  const [a, h, u] = await Promise.allSettled([fetchArena(log), fetchHF(log), fetchHF(log, { uncensored: true })]);
+  const [a, h, u] = await Promise.allSettled([
+    fetchArena(log),
+    fetchHF(log, { prev: byId(prev && prev.items), stat }),
+    fetchHF(log, { uncensored: true, prev: byId(prev && prev.uncensored), stat: statU }),
+  ]);
   let arena = null;
   if (a.status === 'fulfilled') {
     arena = a.value;
@@ -398,9 +451,10 @@ async function build({ log, prevArena } = {}) {
     sources.arena = { ok: false, error: String(a.reason?.message || a.reason), usedPrevious: !!arena };
   }
   const hfItems = h.status === 'fulfilled' ? h.value : [];
-  sources.hf = h.status === 'fulfilled' ? { ok: true, count: hfItems.length } : { ok: false, error: String(h.reason?.message || h.reason) };
+  // reused: 파일 목록을 이번에 못 받아 지난번 양자화 목록을 그대로 쓴 모델 수
+  sources.hf = h.status === 'fulfilled' ? { ok: true, count: hfItems.length, reused: stat.reused } : { ok: false, error: String(h.reason?.message || h.reason) };
   if (!hfItems.length) {
-    throw new Error('추천 목록을 가져오지 못했습니다 (네트워크 확인 필요)');
+    throw new Error(h.status === 'rejected' ? String(h.reason?.message || h.reason) : 'Hugging Face 에서 조건에 맞는 모델을 찾지 못했습니다');
   }
   const items = scoreAll(hfItems, arena).slice(0, MAX_ITEMS);
   items.forEach((it, i) => {
@@ -409,20 +463,28 @@ async function build({ log, prevArena } = {}) {
   });
 
   // 미검열(검열 해제 개조판) 목록: 같은 원본에서 나온 개조판은 점수 높은 둘까지만
-  sources.uncensored = u.status === 'fulfilled' ? { ok: true, count: u.value.length } : { ok: false, error: String(u.reason?.message || u.reason) };
-  // 한 사람이 올린 비슷한 변형으로 목록이 채워지지 않게 제작자당 셋까지만
-  const seenCount = new Map();
-  const under = (key, max) => {
-    seenCount.set(key, (seenCount.get(key) || 0) + 1);
-    return seenCount.get(key) <= max;
-  };
-  const uncensored = scoreAll(u.status === 'fulfilled' ? u.value : [], arena, { inherited: true })
-    .filter((it) => under('o:' + it.baseKey, 2) && under('w:' + String(it.family).split('/')[0].toLowerCase(), 3))
-    .slice(0, MAX_UNCENSORED);
-  uncensored.forEach((it, i) => {
-    it.rank = i + 1;
-    delete it.baseKey;
-  });
+  let uncensored;
+  if (u.status === 'fulfilled') {
+    sources.uncensored = { ok: true, count: u.value.length, reused: statU.reused };
+    // 한 사람이 올린 비슷한 변형으로 목록이 채워지지 않게 제작자당 셋까지만
+    const seenCount = new Map();
+    const under = (key, max) => {
+      seenCount.set(key, (seenCount.get(key) || 0) + 1);
+      return seenCount.get(key) <= max;
+    };
+    uncensored = scoreAll(u.value, arena, { inherited: true })
+      .filter((it) => under('o:' + it.baseKey, 2) && under('w:' + String(it.family).split('/')[0].toLowerCase(), 3))
+      .slice(0, MAX_UNCENSORED);
+    uncensored.forEach((it, i) => {
+      it.rank = i + 1;
+      delete it.baseKey;
+    });
+  } else {
+    // 이 목록만 못 받았다: 지난번 목록을 그대로 둔다.
+    // (예전에는 빈 목록으로 바꿔 저장해서, 다음 갱신 때까지 미검열 목록이 통째로 비어 보였다)
+    uncensored = prev && Array.isArray(prev.uncensored) ? prev.uncensored : [];
+    sources.uncensored = { ok: false, error: String(u.reason?.message || u.reason), usedPrevious: uncensored.length > 0, count: uncensored.length };
+  }
 
   return {
     version: CACHE_VERSION,
@@ -465,7 +527,9 @@ async function cached() {
 
 function isStale(data) {
   if (!data || data.seed) return true;
-  return Date.now() - (data.updatedAt || 0) > TTL_MS;
+  // 받지 못한 소스가 있던 갱신(지난번 점수·목록으로 메운 것)은 6시간을 기다리지 않고 곧 다시 해 본다
+  const partial = !!data.sources && Object.values(data.sources).some((s) => s && s.ok === false);
+  return Date.now() - (data.updatedAt || 0) > (partial ? RETRY_MS : TTL_MS);
 }
 
 // 리더보드를 못 받았을 때 쓸 지난 점수. 캐시 형식이 바뀐 뒤에도 쓸 수 있게 버전은 따지지 않는다.
@@ -485,12 +549,12 @@ async function refresh({ log } = {}) {
   if (inflight) return inflight;
   inflight = (async () => {
     try {
-      await cached();
-      const data = await build({ log, prevArena: await lastArena() });
+      const prev = await cached();
+      const data = await build({ log, prevArena: await lastArena(), prev });
       memo = data;
       if (cacheFile) {
         try {
-          await fsp.writeFile(cacheFile, JSON.stringify(data), 'utf8');
+          await writeFileAtomic(cacheFile, JSON.stringify(data));
         } catch {}
       }
       return data;
@@ -501,4 +565,4 @@ async function refresh({ log } = {}) {
   return inflight;
 }
 
-module.exports = { init, cached, isStale, refresh, build, lastArena, TTL_MS, matchArena, splitNameSize, stripModded };
+module.exports = { init, cached, isStale, refresh, build, lastArena, TTL_MS, matchArena, splitNameSize, stripModded, scoreAll };

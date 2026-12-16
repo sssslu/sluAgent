@@ -88,6 +88,45 @@ ok('내장 그래픽이 같이 보이면 뺀다', () => {
   assert.deepStrictEqual(c.ids, ['Vulkan0']);
   assert.strictEqual(c.vramBytes, 16368 * 1048576);
 });
+// Vulkan 엔진은 내장 그래픽의 메모리를 RAM 에서 나눠 쓰는 몫까지 합쳐서 알려 준다(외장 카드보다 커 보인다)
+const AMD_IGPU = 'GPU|AMD Radeon(TM) Graphics|PCI\\VEN_1002&DEV_13C0\\4&1|536870912|0';
+const UHD = 'GPU|Intel(R) UHD Graphics 770|PCI\\VEN_8086&DEV_4680\\3&1|134217728|0';
+const gpusOf = (...lines) => hardware.profile({ ...hardware.parse(lines.join('\r\n')), ramBytes: 32 * GiB }).gpus;
+const vk = (text) => runtime.parseDevices('Available devices:\n' + text);
+ok('내장 그래픽이 외장 카드보다 크게 보여도 외장 카드에 올린다(Windows 가 아는 카드와 이름으로 맞춘다)', () => {
+  const gpus = gpusOf(AMD_IGPU, 'GPU|AMD Radeon RX 7600|PCI\\VEN_1002&DEV_7480\\4&2|8573157376|0');
+  const d = vk('  Vulkan0: AMD Radeon RX 7600 (8176 MiB, 7900 MiB free)\n  Vulkan1: AMD Radeon(TM) Graphics (16230 MiB, 15000 MiB free)\n');
+  assert.deepStrictEqual(server.chooseDevices(d, gpus), { ids: ['Vulkan0'], vramBytes: 8176 * 1048576 });
+  // 예전 규칙(크기만 본다)은 여기서 내장 그래픽을 골랐다
+  assert.deepStrictEqual(server.chooseDevices(d).ids, ['Vulkan1']);
+  // 엔진이 내장 그래픽을 먼저 적어도 같다
+  const r = vk('  Vulkan0: AMD Radeon(TM) Graphics (16230 MiB, 15000 MiB free)\n  Vulkan1: AMD Radeon RX 7600 (8176 MiB, 7900 MiB free)\n');
+  assert.deepStrictEqual(server.chooseDevices(r, gpus).ids, ['Vulkan1']);
+  // 크기가 비슷해 예전 규칙으로는 둘에 나눠 올리던 경우(16GB 카드 + 16GB 로 보이는 내장 그래픽)
+  const big = vk('  Vulkan0: AMD Radeon RX 7800 XT (16368 MiB, 15800 MiB free)\n  Vulkan1: AMD Radeon(TM) Graphics (16230 MiB, 15000 MiB free)\n');
+  assert.strictEqual(server.chooseDevices(big).ids, null);
+  assert.deepStrictEqual(server.chooseDevices(big, gpusOf(AMD_IGPU, PCS.amd16[1])), { ids: ['Vulkan0'], vramBytes: 16368 * 1048576 });
+});
+ok('이름의 (R)·(TM) 표기가 달라도 같은 카드로 본다. 같은 카드 두 장은 둘 다 쓴다', () => {
+  const arc = vk('  Vulkan0: Intel(R) UHD Graphics 770 (16100 MiB, 15000 MiB free)\n  Vulkan1: Intel(R) Arc(TM) A750 Graphics (8128 MiB, 8000 MiB free)\n');
+  assert.deepStrictEqual(server.chooseDevices(arc, gpusOf(UHD, PCS.arc8[1])).ids, ['Vulkan1']);
+  const two = vk('  Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 24000 MiB free)\n  Vulkan1: AMD Radeon RX 7900 XTX (24560 MiB, 24000 MiB free)\n  Vulkan2: Intel(R) UHD Graphics 770 (32000 MiB, 30000 MiB free)\n');
+  const xtx = 'GPU|AMD Radeon RX 7900 XTX|PCI\\VEN_1002&DEV_744C\\4&';
+  assert.deepStrictEqual(server.chooseDevices(two, gpusOf(UHD, xtx + '1|25753026560|0', xtx + '2|25753026560|0')), { ids: ['Vulkan0', 'Vulkan1'], vramBytes: 2 * 24560 * 1048576 });
+});
+ok('이름이 다르게 나오면 메모리 크기로 맞춘다. 맞는 것이 없으면 엔진이 보는 대로 둔다', () => {
+  const gpus = gpusOf(UHD, 'GPU|AMD Radeon RX 7600|PCI\\VEN_1002&DEV_7480\\4&2|8573157376|0');
+  const d = vk('  Vulkan0: Radeon RX 7600 Series (8176 MiB, 7900 MiB free)\n  Vulkan1: Intel(R) UHD Graphics 770 (16100 MiB, 15000 MiB free)\n');
+  assert.deepStrictEqual(server.chooseDevices(d, gpus).ids, ['Vulkan0']);
+  // 이름도 크기도 맞는 것이 없다: 예전 규칙 그대로
+  const odd = vk('  Vulkan0: Some GPU (12000 MiB, 11000 MiB free)\n  Vulkan1: Other GPU (3000 MiB, 2000 MiB free)\n');
+  assert.deepStrictEqual(server.chooseDevices(odd, gpus).ids, ['Vulkan0']);
+  // 내장 그래픽뿐인 PC 에서 Vulkan 엔진을 직접 고른 경우: 그 내장 그래픽을 쓴다
+  const only = vk('  Vulkan0: Intel(R) Iris(R) Xe Graphics (7900 MiB, 7000 MiB free)\n');
+  assert.deepStrictEqual(server.chooseDevices(only, pc('igpu', 16).gpus), { ids: null, vramBytes: 7900 * 1048576 });
+  // CUDA 엔진(내장 그래픽이 보이지 않는다): 달라지는 것이 없다
+  assert.deepStrictEqual(server.chooseDevices(vk('  CUDA0: NVIDIA GeForce RTX 4080 SUPER (16375 MiB, 15031 MiB free)\n'), pc('nvidia16', 32).gpus), { ids: null, vramBytes: 16375 * 1048576 });
+});
 ok('장치가 하나거나 비슷한 것끼리면 엔진에 맡긴다', () => {
   assert.strictEqual(server.chooseDevices([{ id: 'CUDA0', totalMiB: 16375 }]).ids, null);
   const two = server.chooseDevices([

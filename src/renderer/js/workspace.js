@@ -232,7 +232,25 @@ export function mountWorkspace(root, model) {
   }
 
   // ---------- 탭 ----------
+  // 탭이 많아 옆으로 넘치면 탭 줄이 옆으로 밀린다(스크롤 막대는 숨겨 두었다): 마우스 휠로 넘길 수 있게 한다
+  tabbar.addEventListener(
+    'wheel',
+    (e) => {
+      if (tabbar.scrollWidth <= tabbar.clientWidth || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      tabbar.scrollLeft += e.deltaY;
+    },
+    { passive: false }
+  );
+
   function renderTabs() {
+    // 다시 그려도 탭 줄을 밀어 둔 자리는 그대로 둔다(예전에는 응답이 시작되고 끝날 때마다 맨 앞으로 돌아갔다)
+    const left = tabbar.scrollLeft;
+    drawTabs();
+    tabbar.scrollLeft = left;
+  }
+
+  function drawTabs() {
     clear(tabbar);
     for (const id of order) {
       const tab = tabs.get(id);
@@ -265,7 +283,8 @@ export function mountWorkspace(root, model) {
         )
       );
     }
-    tabbar.appendChild(h('button', { class: 'tab-new', title: '새 대화 (Ctrl+T)', onClick: () => newSession() }, icon('plus', 14)));
+    // [+] 는 탭 줄 오른쪽 끝에 붙여 둔다(탭이 많아 옆으로 밀려도 늘 보이게). 감싼 칸이 그 밑으로 지나가는 탭을 가린다
+    tabbar.appendChild(h('div', { class: 'tab-new-wrap' }, h('button', { class: 'tab-new', title: '새 대화 (Ctrl+T)', onClick: () => newSession() }, icon('plus', 14))));
     tabbar.hidden = order.length === 0;
   }
 
@@ -273,6 +292,8 @@ export function mountWorkspace(root, model) {
     activeId = id;
     for (const [tid, tab] of tabs) tab.root.hidden = tid !== id;
     renderTabs();
+    // 고른 탭이 탭 줄 밖으로 밀려나 있으면 보이는 곳으로 가져온다
+    tabbar.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     renderSessions();
     persistTabs();
     const tab = tabs.get(id);
@@ -599,7 +620,7 @@ export function mountWorkspace(root, model) {
     const cur = tab.session.agent || { enabled: false, cwd: '' };
     if (cur.enabled) return saveAgent(tab, { enabled: false, cwd: cur.cwd, web: !!cur.web });
     if (!canTools()) {
-      toast('이 모델은 도구 호출을 지원하지 않습니다. 추천 목록에서 "도구 호출" 표시가 있는 모델을 쓰세요.', 'error', 5000);
+      toast('이 모델은 도구 호출을 지원하지 않습니다. 모델 순위에서 "도구 호출" 표시가 있는 모델을 쓰세요.', 'error', 5000);
       return;
     }
     let cwd = cur.cwd || loadAgentDefaults().cwd;
@@ -662,13 +683,14 @@ export function mountWorkspace(root, model) {
     if (tab.streaming) return;
     const cur = tab.session.agent || { enabled: false, cwd: '' };
     if (!cur.web && !canTools()) {
-      toast('이 모델은 도구 호출을 지원하지 않아 웹 검색을 쓸 수 없습니다. 추천 목록에서 "도구 호출" 표시가 있는 모델을 쓰세요.', 'error', 5000);
+      toast('이 모델은 도구 호출을 지원하지 않아 웹 검색을 쓸 수 없습니다. 모델 순위에서 "도구 호출" 표시가 있는 모델을 쓰세요.', 'error', 5000);
       return;
     }
     await saveAgent(tab, { enabled: !!cur.enabled, cwd: cur.cwd || '', web: !cur.web });
   }
 
-  function startLive(tab, statusText) {
+  //   follow: 맨 아래로 내려가 새 글을 따라갈지. 위로 올려 읽는 중이면(도구를 쓰는 사이사이) 건드리지 않는다
+  function startLive(tab, statusText, { follow = true } = {}) {
     const think = thinkBlock('', { open: true, label: '생각하는 중…' });
     think.el.hidden = true;
     const host = h('div', { class: 'md' });
@@ -677,9 +699,14 @@ export function mountWorkspace(root, model) {
     tab.msgs.querySelector('.chat-empty')?.remove();
     tab.msgs.appendChild(el);
     tab.live = { el, think, host, status, text: '', thinking: '', timer: null, collapsed: false, startedAt: Date.now() };
+    if (!follow) return;
     tab.pinned = true;
     scrollBottom(tab);
   }
+
+  // 받는 중인 답을 다시 그리는 간격. 그릴 때마다 글 전체를 다시 변환하므로, 답이 길어질수록 간격을 벌린다
+  // (늘 0.07초마다 그리면 긴 답의 끝에서는 화면이 버벅이고 그리는 일이 받는 일을 따라가지 못한다).
+  const liveDelay = (live) => Math.min(400, 70 + Math.floor(live.text.length / 150));
 
   function renderLive(tab) {
     const live = tab.live;
@@ -733,6 +760,8 @@ export function mountWorkspace(root, model) {
     tab.msgs.appendChild(messageEl(tab, userMsg));
     startLive(tab);
     renderTabs();
+    // [보내기] 단추를 눌러 보냈으면 초점이 그 단추에 있다가 단추가 숨으면서 사라진다: 바로 이어서 칠 수 있게 입력창에 둔다
+    tab.input.focus();
     try {
       const r = await api.chat.send({ sessionId: tab.id, content: text });
       if (r.title) tab.session.title = r.title;
@@ -749,24 +778,43 @@ export function mountWorkspace(root, model) {
     }
   }
 
+  // 저장된 대화를 다시 읽어 그대로 그린다. "다시 생성"이 새 답을 내지 못해 메인 프로세스가 이전 답을 되돌려 놓았을 때 쓴다
+  // (화면은 이전 답을 이미 걷어 냈으므로, 다시 읽지 않으면 저장된 것과 달리 이전 답이 사라진 것처럼 보인다).
+  async function reloadSession(tab) {
+    try {
+      const fresh = await api.sessions.get(tab.id);
+      if (disposed || tabs.get(tab.id) !== tab) return;
+      tab.session = fresh;
+      renderMessages(tab);
+    } catch {}
+  }
+
   async function regenerate(tab) {
     if (tab.streaming) return;
+    if (!store.backend.canChat) {
+      toast('엔진이 아직 설치되지 않았습니다. 모델 목록 화면에서 엔진을 내려받으세요.', 'error', 5000);
+      return;
+    }
     const msgs = tab.session.messages;
+    if (!msgs.some((m) => m.role === 'user')) return;
     while (msgs.length && msgs[msgs.length - 1].role !== 'user') msgs.pop();
-    if (!msgs.length) return;
     renderMessages(tab);
     tab.streaming = true;
     updateComposer(tab);
     startLive(tab);
     renderTabs();
+    tab.input.focus();
     try {
       await api.chat.send({ sessionId: tab.id, regenerate: true });
     } catch (e) {
+      // 시작도 못 했다(이미 응답 중, 작업 폴더 없음 등): 저장된 대화는 그대로이므로 걷어 낸 이전 답을 다시 보여 준다
       tab.streaming = false;
       endLive(tab);
+      await reloadSession(tab);
       tab.msgs.appendChild(errorEl(e.message));
       updateComposer(tab);
       renderTabs();
+      if (tab.pinned) scrollBottom(tab);
     }
   }
 
@@ -844,7 +892,7 @@ export function mountWorkspace(root, model) {
       'div',
       { class: 'chat' },
       msgs,
-      jump,
+      h('div', { class: 'jump-anchor' }, jump),
       h(
         'div',
         { class: 'composer' },
@@ -916,7 +964,10 @@ export function mountWorkspace(root, model) {
       }
     });
     sendBtn.addEventListener('click', () => send(tab));
-    stopBtn.addEventListener('click', () => api.chat.stop(tab.id).catch(() => {}));
+    stopBtn.addEventListener('click', () => {
+      api.chat.stop(tab.id).catch(() => {});
+      input.focus(); // 이 단추는 곧 숨는다: 초점을 입력창으로 옮겨 둔다
+    });
     settingsBtn.addEventListener('click', () => openSettings(tab));
     msgs.addEventListener('scroll', () => {
       const near = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
@@ -956,7 +1007,7 @@ export function mountWorkspace(root, model) {
       }
       tab.live.text += p.content || '';
       tab.live.thinking += p.thinking || '';
-      if (!tab.live.timer) tab.live.timer = setTimeout(() => renderLive(tab), 70);
+      if (!tab.live.timer) tab.live.timer = setTimeout(() => renderLive(tab), liveDelay(tab.live));
     }),
     // 모델을 올리는 중, 다른 대화를 기다리는 중 같은 진행 상태 문구
     api.on('chat:status', (p) => {
@@ -983,11 +1034,8 @@ export function mountWorkspace(root, model) {
         tab.cards.get(m.callId)?.setResult(m);
         if (tab.pendingCalls) {
           tab.pendingCalls.delete(m.callId);
-          if (!tab.pendingCalls.size && tab.streaming && !tab.live) {
-            const pinned = tab.pinned;
-            startLive(tab, '결과를 보고 다음 단계를 생각하는 중…');
-            tab.pinned = pinned;
-          }
+          // 위로 올려 읽는 중이면 그 자리에 둔다(예전에는 도구를 한 번 쓸 때마다 맨 아래로 끌려 내려갔다)
+          if (!tab.pendingCalls.size && tab.streaming && !tab.live) startLive(tab, '결과를 보고 다음 단계를 생각하는 중…', { follow: tab.pinned });
         }
       }
       if (tab.pinned) scrollBottom(tab);
@@ -1014,23 +1062,30 @@ export function mountWorkspace(root, model) {
       const tab = tabs.get(p.sessionId);
       if (!tab) return;
       endLive(tab);
-      tab.streaming = false;
       tab.attention = false;
       tab.pendingCalls = null;
       stopOpenCards(tab);
-      if (p.message) {
-        tab.session.messages.push(p.message);
-        tab.msgs.appendChild(messageEl(tab, p.message));
-      }
-      if (p.error) tab.msgs.appendChild(errorEl(p.error));
-      if (p.stats) {
-        tab.lastStats = p.stats;
-        if (activeId === tab.id) monitor.setLastStats(p.stats);
-      }
-      updateComposer(tab);
-      renderTabs();
-      renderSessions();
-      if (tab.pinned) scrollBottom(tab);
+      const finish = () => {
+        // 대화를 다시 읽는 동안(restored)은 "응답 중"으로 둔다: 그 틈에 Enter 로 보낸 글이 다시 그리기에 지워지지 않게
+        tab.streaming = false;
+        if (disposed || tabs.get(tab.id) !== tab) return;
+        if (p.message) {
+          tab.session.messages.push(p.message);
+          tab.msgs.appendChild(messageEl(tab, p.message));
+        }
+        if (p.error) tab.msgs.appendChild(errorEl(p.error));
+        if (p.stats) {
+          tab.lastStats = p.stats;
+          if (activeId === tab.id) monitor.setLastStats(p.stats);
+        }
+        updateComposer(tab);
+        renderTabs();
+        renderSessions();
+        if (tab.pinned) scrollBottom(tab);
+      };
+      // restored: "다시 생성"이 새 답을 하나도 내지 못해 이전 답을 되돌려 놓았다 → 저장된 대로 다시 그린 뒤에 오류를 붙인다
+      if (p.restored) reloadSession(tab).then(finish);
+      else finish();
     }),
     api.on('sessions:changed', (p) => {
       if (p.meta && p.meta.model === model) {
@@ -1091,7 +1146,9 @@ export function mountWorkspace(root, model) {
     const ids = (saved?.open || []).filter((id) => metas.some((m) => m.id === id));
     for (const id of ids) await openSession(id, { focus: false });
     if (disposed) return;
+    // 탭을 되살리는 사이에 사용자가 이미 다른 대화를 열었으면 그것을 그대로 둔다(예전에는 지난번 탭으로 도로 넘어갔다)
     const target = ids.includes(saved?.active) ? saved.active : ids[ids.length - 1];
+    if (activeId) return;
     if (target) activate(target);
     else renderLanding();
   })();

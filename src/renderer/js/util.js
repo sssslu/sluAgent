@@ -61,12 +61,23 @@ const ICONS = {
   cpu: '<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/>',
   panel: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/>',
   check: '<path d="M5 12l5 5 9-10"/>',
+  filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
+  up: '<path d="M6 15l6-6 6 6"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
   eject: '<path d="M6 14l6-8 6 8H6zM6 18h12"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',
   file: '<path d="M7 3h7l5 5v13H7V3zM14 3v5h5"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
   terminal: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10l3 2.5L7 15M13 15h4"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18"/>',
+  image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-8 8"/>',
+  video: '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3z"/>',
+  wave: '<path d="M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4"/>',
+  play: '<path d="M8 5l11 7-11 7V5z"/>',
+  wand: '<path d="M5 19L16 8M14 6l4 4M18 3v3M16.5 4.5h3M6 5v2M5 6h2M19 14v2M18 15h2"/>',
+  dice: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 8.5v.01M15.5 8.5v.01M12 12v.01M8.5 15.5v.01M15.5 15.5v.01"/>',
+  upload: '<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   bot: '<rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9.5 13v1.5M14.5 13v1.5M2.5 13v2M21.5 13v2"/><circle cx="12" cy="3.5" r="0.6"/>',
 };
 
@@ -100,10 +111,17 @@ export function fmtCount(n) {
   return String(n);
 }
 
+// 컨텍스트 길이: 32768 → 32K, 131072 → 128K, 128000 → 128K, 1048576 → 1M
+// (대개 1024 의 배수다. 예전에는 1000 으로만 나눠 33K · 131K 로 적었는데, 대화 설정의 선택지는 32K · 128K 라 서로 달랐다)
 export function fmtCtx(n) {
   if (!n) return '';
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0) + 'M';
-  return Math.round(n / 1000) + 'K';
+  const unit = n % 1024 === 0 && n % 1000 !== 0 ? 1024 : 1000;
+  const k = n / unit;
+  if (k >= 1000) {
+    const m = k / unit;
+    return (Math.abs(m - Math.round(m)) < 0.05 ? Math.round(m) : m.toFixed(1)) + 'M';
+  }
+  return Math.round(k) + 'K';
 }
 
 export function timeAgo(ts) {
@@ -130,13 +148,24 @@ export function fmtDuration(ms) {
 marked.setOptions({ gfm: true, breaks: true });
 
 export function renderMarkdown(text) {
-  const html = marked.parse(String(text || ''));
-  const clean = DOMPurify.sanitize(html, {
-    FORBID_TAGS: ['style', 'img', 'iframe', 'form', 'input', 'video', 'audio', 'svg', 'math', 'object', 'embed'],
-    FORBID_ATTR: ['style', 'class', 'id'],
-  });
   const box = document.createElement('div');
   box.className = 'md';
+  let clean;
+  try {
+    const html = marked.parse(String(text || ''));
+    clean = DOMPurify.sanitize(html, {
+      FORBID_TAGS: ['style', 'img', 'iframe', 'form', 'input', 'video', 'audio', 'svg', 'math', 'object', 'embed'],
+      FORBID_ATTR: ['style', 'class', 'id'],
+    });
+  } catch {
+    // 마크다운으로 바꾸지 못하는 글(인용 표시가 수천 겹 겹친 글 등 — 변환기가 오류를 낸다)은 받은 글자 그대로 보여 준다.
+    // 예전에는 이 오류가 밖으로 나가서, 그런 답이 하나라도 있는 대화는 열어도 화면에 아무것도 그려지지 않았다.
+    const raw = document.createElement('pre');
+    raw.className = 'md-raw';
+    raw.textContent = String(text || '');
+    box.appendChild(raw);
+    return box;
+  }
   box.innerHTML = clean;
   for (const a of box.querySelectorAll('a[href]')) {
     a.setAttribute('target', '_blank');
@@ -183,18 +212,43 @@ export function toast(message, kind = 'info', ms = 3200) {
   }, ms);
 }
 
-export function modal({ title, body, actions = [], width = 440 }) {
+export function modal({ title, body, actions = [], width = 440, onOpen = null, cls = '' }) {
   const root = document.getElementById('modal-root');
   return new Promise((resolve) => {
+    // 창을 닫으면 초점을 원래 있던 곳(창을 연 버튼, 입력창)에 돌려준다. 돌려주지 않으면 초점이 사라져서,
+    // 창을 닫고 바로 치는 글자나 Tab 이 엉뚱한 데로 간다.
+    const before = document.activeElement;
+    const openedAt = performance.now();
     const close = (v) => {
       document.removeEventListener('keydown', onKey, true);
       overlay.remove();
+      if (before && before !== document.body && before.isConnected && typeof before.focus === 'function') before.focus();
       resolve(v);
     };
+    const focusable = () => [...dialog.querySelectorAll('button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])')].filter((el) => !el.disabled && el.getClientRects().length > 0);
     const onKey = (e) => {
+      // 창이 겹쳐 있으면(설정 창 위의 확인 창) 맨 위의 창만 키를 받는다. 예전에는 Esc 한 번에 겹친 창이 모두 닫혔다.
+      if (root.lastElementChild !== overlay) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         close(undefined);
+      } else if (e.key === 'Tab') {
+        // Tab 은 창 안에서만 돈다(창 뒤의 가려진 버튼으로 넘어가지 않게)
+        const list = focusable();
+        if (!list.length) return e.preventDefault();
+        const first = list[0];
+        const last = list[list.length - 1];
+        const cur = document.activeElement;
+        if (!dialog.contains(cur)) {
+          e.preventDefault();
+          first.focus();
+        } else if (e.shiftKey && cur === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && cur === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     const btns = actions.map((a) =>
@@ -202,14 +256,27 @@ export function modal({ title, body, actions = [], width = 440 }) {
     );
     const dialog = h(
       'div',
-      { class: 'modal', role: 'dialog', 'aria-modal': 'true', style: { width: width + 'px' } },
+      { class: 'modal' + (cls ? ' ' + cls : ''), role: 'dialog', 'aria-modal': 'true', style: { width: width + 'px' } },
       title ? h('h3', null, title) : null,
       h('div', { class: 'modal-body' }, body),
       btns.length ? h('div', { class: 'modal-actions' }, btns) : null
     );
-    const overlay = h('div', { class: 'overlay', onMousedown: (e) => e.target === overlay && close(undefined) }, dialog);
+    // 창 밖(어두운 곳)을 누르면 닫는다. 다만 창이 뜬 직후의 누름은 무시한다 — 창을 여는 버튼을 두 번 눌렀을 때
+    // 두 번째 누름이 방금 뜬 창의 바깥에 떨어져서, 창이 뜨자마자 닫혔다.
+    const overlay = h(
+      'div',
+      {
+        class: 'overlay',
+        onMousedown: (e) => {
+          if (e.target !== overlay || e.button !== 0 || performance.now() - openedAt < 400) return;
+          close(undefined);
+        },
+      },
+      dialog
+    );
     root.appendChild(overlay);
     document.addEventListener('keydown', onKey, true);
+    if (onOpen) onOpen(close);
     const primary = dialog.querySelector('.btn.primary, .btn.danger') || dialog.querySelector('.btn');
     if (primary) primary.focus();
   });

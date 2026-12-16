@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, Menu, nativeTheme, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, nativeTheme, dialog, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -12,17 +12,21 @@ const monitor = require('./monitor');
 const recommend = require('./recommend');
 const migrate = require('./migrate');
 const hardware = require('./hardware');
-
-// 그래픽카드·RAM 을 알아내는 데 1~2초 걸린다. 창이 뜨기 전에 시작해 둔다.
-hardware.detect().catch(() => {});
+const media = require('./media');
 
 const isDev = process.argv.includes('--dev');
 let win = null;
 let migrated = null; // 이번 실행에서 예전 프로필의 대화를 복사해 왔다면 그 결과(화면에 한 번 알린다)
 
-if (!app.requestSingleInstanceLock()) {
+// 이미 켜져 있는데 한 번 더 켠 경우: 이쪽은 아무 일도 하지 않고 끝내고, 먼저 켜진 창을 앞으로 가져온다.
+// app.quit() 은 그 자리에서 끝나지 않는다. 그 사이에 아래의 준비 코드가 돌면 "지난 실행이 남긴 엔진 정리"가
+// 먼저 켜진 쪽의 엔진(올려 둔 모델)을 끝내 버릴 수 있으므로, 준비와 종료 정리는 primary 일 때만 한다.
+const primary = app.requestSingleInstanceLock();
+if (!primary) {
   app.quit();
 } else {
+  // 그래픽카드·RAM 을 알아내는 데 1~2초 걸린다. 창이 뜨기 전에 시작해 둔다.
+  hardware.detect().catch(() => {});
   app.on('second-instance', () => {
     if (win) {
       if (win.isMinimized()) win.restore();
@@ -159,22 +163,27 @@ function waitApproval(sessionId, callId, signal) {
 }
 
 async function appendMessage(sessionId, msg) {
-  const cur = await sessions.get(sessionId);
-  cur.messages.push(msg);
-  cur.updatedAt = Date.now();
-  const meta = await sessions.save(cur);
-  send('sessions:changed', { meta });
+  let cur;
+  try {
+    cur = await sessions.edit(sessionId, (s) => {
+      s.messages.push(msg);
+      s.updatedAt = Date.now();
+    });
+  } catch (e) {
+    if (e && e.code === 'EGONE') return; // 그사이 지운 대화: 되살리지 않는다
+    throw e;
+  }
+  send('sessions:changed', { meta: sessions.metaOf(cur) });
 }
 
-// 대화에 이미 나온 주소(사용자가 쓴 주소, 검색 결과의 주소)와 웹 도구 사용 여부
+// 대화에 이미 나온 주소(사용자가 쓴 주소, 검색 결과로 나온 주소)와 웹 도구 사용 여부
 function webContext(s) {
   const knownUrls = new Set();
   let webSeen = false;
   for (const m of s.messages) {
     if (m.role === 'tool' && tools.KIND[m.name] === 'web') webSeen = true;
-    if (m.role === 'user' || (m.role === 'tool' && m.name === 'web_search')) {
-      for (const u of web.urlsIn(m.content)) knownUrls.add(web.normUrl(u));
-    }
+    if (m.role === 'user') for (const u of web.urlsIn(m.content)) knownUrls.add(web.normUrl(u));
+    else if (m.role === 'tool' && m.name === 'web_search') for (const u of web.resultUrls(m.content)) knownUrls.add(web.normUrl(u));
   }
   return { knownUrls, webSeen };
 }
@@ -230,15 +239,17 @@ async function runTool(sessionId, call, ctx) {
     ctx.webSeen = true;
     if (call.name === 'web_search') {
       ctx.lastQuery = String(args.query || '');
-      if (r.ok) for (const u of web.urlsIn(r.text)) ctx.knownUrls.add(web.normUrl(u));
+      // 결과로 나온 주소만 "이미 나온 주소" 로 친다(요약 글 안에 적힌 주소는 치지 않는다 — web.resultUrls)
+      if (r.ok) for (const u of web.resultUrls(r.text)) ctx.knownUrls.add(web.normUrl(u));
     }
   }
   return r;
 }
 
-async function runChat({ sessionId, content, regenerate }) {
-  if (chats.has(sessionId)) throw new Error('이미 응답을 생성 중입니다.');
-  const s = await sessions.get(sessionId);
+// 보낼 준비: 설정을 확인하고, 사용자 메시지를 저장한다("다시 생성" 이면 마지막 질문 뒤의 답을 걷어 낸다).
+//   → { s: 저장된 대화, caps, wantAgent, wantWeb, removed: 걷어 낸 이전 답 }
+async function prepareChat(sessionId, content, regenerate) {
+  let s = await sessions.get(sessionId);
 
   let caps = [];
   try {
@@ -258,21 +269,41 @@ async function runChat({ sessionId, content, regenerate }) {
     if (!ok) throw new Error('작업 폴더를 찾을 수 없습니다: ' + s.agent.cwd);
   }
 
-  if (regenerate) {
-    while (s.messages.length && s.messages[s.messages.length - 1].role !== 'user') s.messages.pop();
-    if (!s.messages.length) throw new Error('다시 생성할 메시지가 없습니다.');
-  } else {
-    const text = String(content || '').trim();
-    if (!text) throw new Error('빈 메시지입니다.');
-    s.messages.push({ role: 'user', content: text, at: Date.now() });
-    if (!s.titleLocked && s.messages.filter((m) => m.role === 'user').length === 1) s.title = titleFrom(text);
-  }
-  s.updatedAt = Date.now();
-  const meta = await sessions.save(s);
-  send('sessions:changed', { meta });
+  let removed = [];
+  s = await sessions.edit(sessionId, (cur) => {
+    if (regenerate) {
+      let cut = cur.messages.length;
+      while (cut > 0 && cur.messages[cut - 1].role !== 'user') cut--;
+      if (!cut) throw new Error('다시 생성할 메시지가 없습니다.');
+      removed = cur.messages.splice(cut);
+    } else {
+      const text = String(content || '').trim();
+      if (!text) throw new Error('빈 메시지입니다.');
+      cur.messages.push({ role: 'user', content: text, at: Date.now() });
+      if (!cur.titleLocked && cur.messages.filter((m) => m.role === 'user').length === 1) cur.title = titleFrom(text);
+    }
+    cur.updatedAt = Date.now();
+  });
+  return { s, caps, wantAgent, wantWeb, removed };
+}
 
+async function runChat({ sessionId, content, regenerate }) {
+  if (chats.has(sessionId)) throw new Error('이미 응답을 생성 중입니다.');
   const ctrl = new AbortController();
-  chats.set(sessionId, ctrl);
+  chats.set(sessionId, ctrl); // 준비하는 동안에도 자리를 잡아 둔다(거의 동시에 온 두 번째 요청이 함께 돌지 않게)
+  let prep;
+  try {
+    // 이미지 · 영상 · 소리 엔진이 올려 둔 모델을 비운다(같은 메모리를 쓴다). 만드는 중이면 여기서 알리고 끝난다
+    await media.yieldTo('chat');
+    prep = await prepareChat(sessionId, content, regenerate);
+  } catch (e) {
+    chats.delete(sessionId);
+    throw e;
+  }
+  // removed: "다시 생성" 으로 걷어 낸 이전 답. 새 답이 하나도 나오지 않으면 끝에서 되돌려 놓는다
+  const { s, caps, wantAgent, wantWeb, removed } = prep;
+  send('sessions:changed', { meta: sessions.metaOf(s) });
+
   const numCtx = s.numCtx > 0 ? s.numCtx : 0;
   let think;
   if (caps.includes('thinking') && typeof s.think === 'boolean') think = s.think;
@@ -286,7 +317,11 @@ async function runChat({ sessionId, content, regenerate }) {
     let finalMsg = null;
     let lastStats = null;
     let error = null;
+    let produced = false; // 이번 차례에 저장한 답이 있는가
     let release = () => {};
+    // 컨텍스트가 넘칠 때 도구 결과를 줄이는 단계: 그대로 → 오래된 것을 줄임 → 가장 최근 것 하나만 남기고 그것도 줄임.
+    // 마지막 단계가 없으면, 최근 결과 두 개가 컨텍스트보다 큰 대화는 무엇을 보내도 계속 같은 오류로 끝난다.
+    const TRIMS = [undefined, { keepRecent: 2, trimTo: 600 }, { keepRecent: 1, trimTo: 600, recentTo: 3000 }];
     try {
       // 여러 단계(도구 호출)를 도는 동안 모델이 내려가거나 바뀌지 않게 붙잡아 둔다
       release = await engine.hold(s.model);
@@ -307,16 +342,14 @@ async function runChat({ sessionId, content, regenerate }) {
           // 모델을 올리는 중, 다른 대화가 끝나기를 기다리는 중 같은 진행 상태
           onStatus: (text) => send('chat:status', { sessionId, text: String(text || '') }),
         };
-        // 컨텍스트가 넘치면(엔진은 조용히 자르지 않고 오류를 낸다) 오래된 도구 결과를 더 줄여 한 번 더 보낸다
-        let trim;
-        for (let attempt = 0; attempt < 2; attempt++) {
+        // 컨텍스트가 넘치면(엔진은 조용히 자르지 않고 오류를 낸다) 도구 결과를 더 줄여 다시 보낸다
+        for (let attempt = 0; attempt < TRIMS.length; attempt++) {
           try {
-            result = await engine.chat({ model: cur.model, messages: buildMessages(cur, mode, trim), tools: toolSchema, think, numCtx }, handlers, ctrl.signal);
+            result = await engine.chat({ model: cur.model, messages: buildMessages(cur, mode, TRIMS[attempt]), tools: toolSchema, think, numCtx }, handlers, ctrl.signal);
             break;
           } catch (e) {
-            if (e && e.code === 'context' && attempt === 0 && !ctrl.signal.aborted && cur.messages.some((m) => m.role === 'tool')) {
-              trim = { keepRecent: 2, trimTo: 600 };
-              handlers.onStatus('대화가 길어 오래된 도구 결과를 줄여서 다시 보내는 중…');
+            if (e && e.code === 'context' && attempt + 1 < TRIMS.length && !ctrl.signal.aborted && cur.messages.some((m) => m.role === 'tool')) {
+              handlers.onStatus(attempt === 0 ? '대화가 길어 오래된 도구 결과를 줄여서 다시 보내는 중…' : '아직 길어서 최근 도구 결과도 줄여서 다시 보내는 중…');
               continue;
             }
             if (!ctrl.signal.aborted) error = String((e && e.message) || e);
@@ -339,6 +372,7 @@ async function runChat({ sessionId, content, regenerate }) {
           // 웹 검색을 켰는데 한 번도 검색하지 않고 답했다면 표시해 둔다(기억으로 답한 것이라 최신 정보·출처가 틀릴 수 있다)
           if (wantWeb && step === 0 && !calls.length && !stopped && acc) msg.noSearch = true;
           await appendMessage(sessionId, msg);
+          produced = true;
         }
         if (!calls.length) {
           finalMsg = msg;
@@ -365,9 +399,22 @@ async function runChat({ sessionId, content, regenerate }) {
     try {
       release();
     } catch {}
+    // "다시 생성" 을 눌렀는데 새 답이 하나도 나오지 않았다(모델을 올리지 못함, 첫 글자 전에 중지 등):
+    // 걷어 낸 이전 답을 되돌려 놓는다. 예전에는 이전 답이 그대로 사라졌다.
+    let restored = false;
+    if (removed.length && !produced && !sessions.isGone(sessionId)) {
+      try {
+        const back = await sessions.edit(sessionId, (cur) => {
+          cur.messages.push(...removed);
+        });
+        send('sessions:changed', { meta: sessions.metaOf(back) });
+        restored = true;
+      } catch {}
+    }
+    if (sessions.isGone(sessionId)) error = null; // 그사이 지운 대화: 알릴 오류가 아니다
     chats.delete(sessionId);
     for (const [callId, a] of approvals) if (a.sessionId === sessionId) approvals.delete(callId);
-    send('chat:done', { sessionId, message: finalMsg, stats: lastStats, stopped: ctrl.signal.aborted, error });
+    send('chat:done', { sessionId, message: finalMsg, stats: lastStats, stopped: ctrl.signal.aborted, error, restored });
   })();
   return { ok: true, userMessage: regenerate ? null : s.messages[s.messages.length - 1], title: s.title, agent: wantAgent, web: wantWeb };
 }
@@ -386,6 +433,33 @@ async function refreshRecs() {
     send('recs:status', { loading: false, error: String(e.message || e) });
     throw e;
   }
+}
+
+// 만든 결과(이미지 · 영상 · 소리)를 화면이 볼 수 있게 내주는 전용 주소. 결과 폴더 안의 파일만 내준다.
+// 영상 · 소리는 중간부터 재생할 수 있게 범위 요청(Range)을 받는다.
+protocol.registerSchemesAsPrivileged([{ scheme: media.outputs.SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+function registerMediaProtocol() {
+  const { Readable } = require('stream');
+  protocol.handle(media.outputs.SCHEME, async (request) => {
+    const hit = media.outputs.resolveUrl(request.url);
+    if (!hit) return new Response('not found', { status: 404 });
+    let st;
+    try {
+      st = await fs.promises.stat(hit.file);
+    } catch {
+      return new Response('not found', { status: 404 });
+    }
+    const headers = { 'Content-Type': hit.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+    const m = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '');
+    if (m && (m[1] || m[2])) {
+      let start = m[1] ? Number(m[1]) : Math.max(0, st.size - Number(m[2]));
+      let end = m[1] && m[2] ? Math.min(Number(m[2]), st.size - 1) : st.size - 1;
+      if (!(start <= end) || start >= st.size) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + st.size } });
+      const body = Readable.toWeb(fs.createReadStream(hit.file, { start, end }));
+      return new Response(body, { status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': String(end - start + 1) } });
+    }
+    return new Response(st.size ? Readable.toWeb(fs.createReadStream(hit.file)) : null, { status: 200, headers: { ...headers, 'Content-Length': String(st.size) } });
+  });
 }
 
 function wrap(fn) {
@@ -411,6 +485,15 @@ function registerIpc() {
     return out;
   });
 
+  // 엔진이 달라지면(설치 · 업데이트 · 되돌리기 · 종류 바꾸기) 모델이 쓸 수 있는 메모리도 달라질 수 있다:
+  // 다시 계산해서 화면(순위의 "이 PC 에서 돌아가는가", 리소스 표시)에 알린다. 예전에는 종류를 바꿀 때만 알렸다.
+  const hwChanged = async (known) => {
+    const hw = known || (await engine.refreshHardware().catch(() => null));
+    monitor.refreshHardware();
+    if (hw) send('hw:changed', hw);
+  };
+  engine.onHardware((hw) => hwChanged(hw).catch(() => {}));
+
   // 엔진: 설치, 업데이트, 설정, 로그
   let engineCtrl = null;
   // 엔진 파일을 받는 작업(처음 설치·업데이트)을 하나만 돌리고, 진행 상태를 화면에 보낸다
@@ -432,6 +515,7 @@ function registerIpc() {
       .finally(() => {
         engineCtrl = null;
         send('backend:changed', {});
+        hwChanged().catch(() => {});
       });
     send('backend:changed', {});
     return true;
@@ -456,6 +540,7 @@ function registerIpc() {
   h('engine:revert', async () => {
     const st = await engine.revert();
     send('backend:changed', {});
+    await hwChanged();
     return st;
   });
   h('engine:config', async () => {
@@ -470,6 +555,7 @@ function registerIpc() {
     if (Number.isFinite(n.defaultCtx) && n.defaultCtx >= 0) clean.defaultCtx = Math.round(n.defaultCtx);
     if (Number.isFinite(n.idleMinutes) && n.idleMinutes >= 0) clean.idleMinutes = n.idleMinutes;
     engine.setConfig(clean);
+    media.applyConfig(engine.config()); // 쉬면 내리는 시간은 미디어 엔진도 같이 쓴다
     return engine.config();
   });
   h('engine:devices', async () => {
@@ -479,9 +565,8 @@ function registerIpc() {
   // 엔진 종류 바꾸기(auto | cuda12 | vulkan | cpu)
   h('engine:setVariant', async (v) => {
     const st = await engine.setVariant(String(v || 'auto'));
-    monitor.refreshHardware();
     send('backend:changed', {});
-    send('hw:changed', await engine.hw());
+    await hwChanged();
     return st;
   });
   h('engine:log', () => engine.logTail(80).join('\n'));
@@ -597,6 +682,75 @@ function registerIpc() {
     return true;
   });
 
+  // ---------- 이미지 · 영상 · 소리 ----------
+  h('media:status', () => media.status());
+  h('media:installEngine', (id) => media.installEngine(String(id)));
+  h('media:cancelEngine', (id) => media.cancelEngine(String(id)));
+  h('media:reinstallEngine', (id) => media.reinstallEngine(String(id)));
+  h('media:engineLog', (id) => media.engineLog(String(id)));
+  h('media:openFolder', async (which) => {
+    const dir = media.folderOf(String(which));
+    await fs.promises.mkdir(dir, { recursive: true });
+    const err = await shell.openPath(dir);
+    if (err) throw new Error(err);
+    return true;
+  });
+  h('media:catalog', () => media.getCatalog());
+  h('media:refreshCatalog', () => media.refreshCatalog());
+  h('media:models', (kind) => media.models(kind ? String(kind) : undefined));
+  h('media:install', (item, quant) => media.installModel(String(item), String(quant || '')));
+  h('media:cancelInstall', (id) => media.cancelInstall(String(id)));
+  h('media:installs', () => media.installs());
+  h('media:remove', (id) => media.removeModel(String(id)));
+  h('media:loras', () => media.listLoras());
+  h('media:pickLora', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'LoRA 파일 가져오기',
+      buttonLabel: '가져오기',
+      filters: [{ name: 'LoRA', extensions: ['safetensors', 'gguf', 'ckpt', 'pt'] }],
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (r.canceled || !r.filePaths.length) return { added: [], errors: [] };
+    const added = [];
+    const errors = [];
+    for (const f of r.filePaths.slice(0, 20)) {
+      try {
+        added.push(await media.importLoraFile(f));
+      } catch (e) {
+        errors.push(path.basename(f) + ': ' + String((e && e.message) || e));
+      }
+    }
+    return { added, errors };
+  });
+  h('media:importLoraHF', (spec) => media.importLoraHF(String(spec || '')));
+  h('media:cancelLoraImport', () => media.cancelLoraImport());
+  h('media:loraPull', () => media.loraPullState());
+  h('media:removeLora', (file) => media.removeLora(String(file)));
+  h('media:generate', (payload) => media.generate(payload && typeof payload === 'object' ? payload : {}));
+  h('media:cancel', () => media.cancel());
+  h('media:job', () => media.job());
+  h('media:outputs', (kind, page) => media.listOutputs(kind, page));
+  h('media:removeOutput', (kind, id) => media.removeOutput(kind, id));
+  h('media:revealOutput', async (kind, id) => {
+    const { file } = await media.outputFile(kind, id);
+    shell.showItemInFolder(file);
+    return true;
+  });
+  h('media:openOutputs', async (kind) => {
+    const dir = media.outputs.KINDS.includes(kind) ? media.paths.outputsDir(kind) : media.paths.outputsRoot();
+    await fs.promises.mkdir(dir, { recursive: true });
+    const err = await shell.openPath(dir);
+    if (err) throw new Error(err);
+    return true;
+  });
+  h('media:exportOutput', async (kind, id) => {
+    const { rec, file } = await media.outputFile(kind, id);
+    const r = await dialog.showSaveDialog(win, { title: '다른 이름으로 저장', defaultPath: path.join(app.getPath('downloads'), rec.file), filters: [{ name: rec.ext.toUpperCase(), extensions: [rec.ext] }] });
+    if (r.canceled || !r.filePath) return null;
+    await fs.promises.copyFile(file, r.filePath);
+    return r.filePath;
+  });
+
   h('shell:open', (url) => {
     openExternal(url);
     return true;
@@ -604,6 +758,7 @@ function registerIpc() {
 }
 
 app.whenReady().then(async () => {
+  if (!primary) return; // 두 번째 실행: 끝나는 중이다
   Menu.setApplicationMenu(null);
   const userData = app.getPath('userData');
   // 예전 이름(OllamaCover)으로 쓰던 대화·엔진 설정을 처음 한 번 복사해 온다(원본은 그대로 둔다)
@@ -611,6 +766,9 @@ app.whenReady().then(async () => {
   sessions.init(userData);
   settings.init(userData);
   recommend.init(userData);
+  media.init({ userData, send, engine });
+  media.applyConfig(engine.config());
+  registerMediaProtocol();
   registerIpc();
   createWindow();
   // 실행 중에도 주기적으로 추천 목록 갱신
@@ -624,7 +782,7 @@ app.on('window-all-closed', () => {
 // 종료 정리: 진행 중인 작업을 멈추고, 엔진 프로세스(올린 모델)를 끝낸 뒤에 실제로 끝낸다.
 let quitting = false;
 app.on('before-quit', (e) => {
-  if (quitting) return;
+  if (!primary || quitting) return; // 두 번째 실행은 정리할 것이 없다(엔진은 먼저 켜진 쪽의 것이다)
   quitting = true;
   e.preventDefault();
   if (recTimer) clearInterval(recTimer);
@@ -632,8 +790,7 @@ app.on('before-quit', (e) => {
   for (const p of pulls.values()) p.ctrl.abort();
   monitor.dispose();
   const hard = setTimeout(() => app.exit(0), 6000); // 정리가 멈춰도 앱은 끝낸다
-  engine
-    .shutdown()
+  Promise.all([engine.shutdown().catch(() => {}), media.shutdown().catch(() => {})])
     .catch(() => {})
     .finally(() => {
       clearTimeout(hard);

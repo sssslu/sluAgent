@@ -66,6 +66,26 @@ ok('나누기: 여는 태그 없이 </think> 로 닫으면 그 앞의 본문은 
   assert.strictEqual(split(['닫는 태그는 </think> 입니다.']).content, '닫는 태그는 </think> 입니다.');
 });
 
+ok('나누기: 코드 블록 안에 적힌 <think> 는 태그가 아니다(출력 예시를 보여 주는 답)', () => {
+  const same = (text, chunks) => assert.deepStrictEqual(split(chunks || [text]), { content: text, thinking: '', reopened: false }, JSON.stringify(text));
+  const fenced = '출력 예시:\n```\n<think>\n먼저 생각을 씁니다\n</think>\n그다음 답\n```\n끝';
+  same(fenced);
+  same(fenced, [...fenced]); // 한 글자씩 와도
+  same(fenced, ['출력 예시:\n`', '``\n<thi', 'nk>\n먼저 생각을 씁니다\n</th', 'ink>\n그다음 답\n``', '`\n끝']); // 울타리와 태그가 조각에 걸쳐 와도
+  same('~~~xml\n<think>\n~~~\n');
+  same('  ```text\n  <think>\n  </think>\n  ```\n들여 쓴 블록');
+  same('설명\n```\n</think>\n```\n'); // 여는 태그 없는 </think> 도 블록 안이면 되돌리지 않는다
+  // 블록이 닫힌 뒤에 줄 첫머리에서 연 것은 진짜 생각이다
+  assert.deepStrictEqual(split(['```\n<think>\n```\n<think>진짜</think>\n답']), { content: '```\n<think>\n```\n답', thinking: '진짜', reopened: false });
+  // 네 개짜리 울타리 안의 세 개짜리 줄은 울타리를 닫지 못한다
+  assert.deepStrictEqual(split(['````md\n```\n<think>\n```\n````\n<think>x</think>y']), { content: '````md\n```\n<think>\n```\n````\ny', thinking: 'x', reopened: false });
+  // 한 줄 안에서 열고 닫은 ``` 는 울타리가 아니다
+  assert.deepStrictEqual(split(['```a``` 는 글 속 코드\n<think>생각</think>\n답']), { content: '```a``` 는 글 속 코드\n답', thinking: '생각', reopened: false });
+  // 아주 긴 한 줄(울타리 아님) 다음의 태그
+  const long = 'x'.repeat(5000);
+  assert.deepStrictEqual(split([long, '\n<think>가</think>나']), { content: long + '\n나', thinking: '가', reopened: false });
+});
+
 // ---------- 안내 붙이기 ----------
 ok('안내: 마지막 사용자·도구 메시지에 덧붙인다', () => {
   const a = Think.withNotes([{ role: 'system', content: 's' }, { role: 'user', content: '질문' }], '생각 끝');
@@ -83,6 +103,11 @@ ok('생각 끝부분 자르기', async () => {
   const t = await Think.fitTail(count, long, 200);
   assert.ok(t.length <= 200 && t.endsWith('결론은 42') && t.startsWith('…'));
   assert.strictEqual(await Think.fitTail(count, long, 10), ''); // 자리가 거의 없으면 붙이지 않는다
+  // 이모지 가운데에서 자르지 않는다(반쪽 글자가 섞인 요청은 엔진이 거절한다)
+  for (const max of [201, 202, 203]) {
+    const e = await Think.fitTail(count, 'x'.repeat(300) + '😀'.repeat(200), max);
+    assert.ok(e.isWellFormed() && e.length <= max && e.endsWith('😀'), `max ${max}: ${e.length}`);
+  }
 });
 
 // ---------- 요청 흐름 ----------
@@ -241,5 +266,5 @@ ok('토큰을 세지 못해도 글자 수로 어림해 계속한다', async () =
       process.exitCode = 1;
     }
   }
-  console.log(process.exitCode ? `${passed}/${tests.length} 통과` : `OK: 생각 예산 ${tests.length}가지 확인 (예산 계산, 본문의 <think> 나누기, 안내 붙이기, 다시 보내는 조건 7가지, 중지, 토큰 세기 실패)`);
+  console.log(process.exitCode ? `${passed}/${tests.length} 통과` : `OK: 생각 예산 ${tests.length}가지 확인 (예산 계산, 본문의 <think> 나누기와 코드 블록, 안내 붙이기, 다시 보내는 조건 7가지, 중지, 토큰 세기 실패)`);
 })();

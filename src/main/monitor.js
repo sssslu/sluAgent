@@ -4,6 +4,7 @@ const { spawn, execFile } = require('child_process');
 const os = require('os');
 const { app } = require('electron');
 const engine = require('./engine');
+const { POWERSHELL, findExe } = require('./sysbin'); // 프로그램은 전체 경로로 부른다
 
 const INTERVAL = 2000;
 const CORES = Math.max(1, os.cpus().length);
@@ -48,7 +49,7 @@ function startProcWatcher() {
     "[Console]::Out.WriteLine('@@' + ($p -join ';'));" +
     `Start-Sleep -Milliseconds ${INTERVAL}}`;
   try {
-    psProc = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+    psProc = spawn(POWERSHELL, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
@@ -104,13 +105,32 @@ async function getGpuInfo() {
   return accel;
 }
 
+// nvidia-smi 는 카드마다 한 줄씩 낸다. 모델을 올리는 카드들(가장 큰 카드와 그 60% 이상인 카드 — hardware.js 의 accelFor 와 같은 기준)을
+// 합쳐서 하나로 보여 준다. 예전에는 줄이 올 때마다 덮어써서, 카드가 두 장이면 마지막 카드의 사용량만 보였다.
+function combineNvidia(cards) {
+  const all = [...cards.values()];
+  const top = Math.max(...all.map((c) => c.memTotalMB));
+  const use = all.filter((c) => c.memTotalMB >= top * 0.6);
+  const max = (key) => {
+    const v = use.map((c) => c[key]).filter((x) => x != null);
+    return v.length ? Math.max(...v) : null;
+  };
+  const sum = (key) => {
+    const v = use.map((c) => c[key]).filter((x) => x != null);
+    return v.length ? v.reduce((s, x) => s + x, 0) : null;
+  };
+  return { util: max('util') || 0, memUsedMB: sum('memUsedMB') || 0, memTotalMB: sum('memTotalMB'), temp: max('temp'), powerW: sum('powerW') };
+}
+
 // NVIDIA: nvidia-smi 가 사용률·메모리·온도·전력을 준다
 function startNvidiaWatcher() {
+  const smi = findExe('nvidia-smi.exe');
+  if (!smi) return startCounterWatcher(); // nvidia-smi 가 없는 PC: Windows 가 재는 값으로 대신한다
   try {
     gpuProc = spawn(
-      'nvidia-smi',
+      smi,
       [
-        '--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw',
+        '--query-gpu=index,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw',
         '--format=csv,noheader,nounits',
         '-l',
         String(Math.round(INTERVAL / 1000)),
@@ -122,16 +142,18 @@ function startNvidiaWatcher() {
     return startCounterWatcher();
   }
   const mine = gpuProc;
+  const cards = new Map(); // 카드 번호 → 마지막으로 받은 값
   lineReader(mine.stdout, (line) => {
     const p = line.split(',').map((s) => parseFloat(s));
-    if (p.length < 3 || !isFinite(p[2])) return;
-    gpuStats = {
-      util: isFinite(p[0]) ? p[0] : 0,
-      memUsedMB: isFinite(p[1]) ? p[1] : 0,
-      memTotalMB: p[2],
-      temp: isFinite(p[3]) ? p[3] : null,
-      powerW: isFinite(p[4]) ? p[4] : null,
-    };
+    if (p.length < 4 || !isFinite(p[0]) || !isFinite(p[3])) return;
+    cards.set(p[0], {
+      util: isFinite(p[1]) ? p[1] : 0,
+      memUsedMB: isFinite(p[2]) ? p[2] : 0,
+      memTotalMB: p[3],
+      temp: isFinite(p[4]) ? p[4] : null,
+      powerW: isFinite(p[5]) ? p[5] : null,
+    });
+    gpuStats = combineNvidia(cards);
   });
   mine.on('exit', () => {
     if (gpuProc === mine) gpuProc = null;
@@ -145,17 +167,21 @@ function startNvidiaWatcher() {
   });
 }
 
-// 그 밖의 그래픽카드(AMD · Intel): Windows 성능 카운터에서 전용 메모리 사용량만 읽는다.
+// 그 밖의 그래픽카드(AMD · Intel): Windows 가 재는 전용 메모리 사용량만 읽는다.
 // 어댑터가 여럿이면 가장 많이 쓰는 쪽을 본다(모델을 올린 카드가 그쪽이다). 사용률·온도·전력은 알 수 없다.
+// 먼저 WMI 클래스로 읽는다 — 이름이 Windows 표시 언어와 무관하다. Get-Counter 에 주는 경로는 언어에 따라 달라질 수 있어
+// (영어 이름이 통하지 않는 Windows 가 있다) WMI 로 못 읽었을 때만 쓴다.
 function startCounterWatcher() {
   if (gpuProc || process.platform !== 'win32' || !accel) return;
   const script =
     "$ErrorActionPreference='SilentlyContinue';" +
-    `Get-Counter '\\GPU Adapter Memory(*)\\Dedicated Usage' -Continuous -SampleInterval ${Math.round(INTERVAL / 1000)} | ForEach-Object {` +
-    '$m=($_.CounterSamples | Measure-Object -Property CookedValue -Maximum).Maximum;' +
-    "[Console]::Out.WriteLine('@@' + [int64]$m) }";
+    'while($true){' +
+    '$m=(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory | Measure-Object -Property DedicatedUsage -Maximum).Maximum;' +
+    "if($null -eq $m){$m=((Get-Counter '\\GPU Adapter Memory(*)\\Dedicated Usage').CounterSamples | Measure-Object -Property CookedValue -Maximum).Maximum};" +
+    "if($null -ne $m){[Console]::Out.WriteLine('@@' + [int64]$m)};" +
+    `Start-Sleep -Milliseconds ${INTERVAL}}`;
   try {
-    gpuProc = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    gpuProc = spawn(POWERSHELL, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     gpuProc = null;
     return;

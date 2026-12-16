@@ -115,8 +115,39 @@ const server = http.createServer((req, res) => {
   assert.ok(same('j.bin') && log[0].range === null);
 
   server.close();
+
+  // 10) 연결하지 못한 까닭을 풀어서 알린다: 인터넷이 끊김 / 응답 없음 / 그 밖(코드 그대로)
+  const { netWhy } = require('../../src/main/engine/fetchfile');
+  const fetchFailed = (code) => Object.assign(new TypeError('fetch failed'), { cause: { code } });
+  for (const code of ['ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH']) assert.strictEqual(netWhy(fetchFailed(code)), '인터넷에 연결되어 있지 않습니다', code);
+  assert.strictEqual(netWhy(fetchFailed('UND_ERR_CONNECT_TIMEOUT')), '응답이 없습니다(시간 초과)');
+  assert.strictEqual(netWhy(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })), '응답이 없습니다(시간 초과)');
+  assert.strictEqual(netWhy(fetchFailed('ECONNREFUSED')), 'ECONNREFUSED');
+  assert.strictEqual(netWhy(new Error('이상한 오류')), '이상한 오류');
+  // 서버가 꺼져 있을 때(위에서 닫았다): 여러 번 다시 해 본 뒤 "서버에 연결하지 못했습니다: …" 로 끝난다
+  await assert.rejects(
+    () => run('k.bin', '?t=10', { retryDelay: 5 }),
+    (e) => /^서버에 연결하지 못했습니다: /.test(e.message) && e.retry === true
+  );
+  // 이름 풀이 실패는 인터넷이 끊긴 것으로 알린다(망에 나가지 않게 fetch 를 잠깐 바꿔 그 오류를 흉내 낸다)
+  const realFetch = global.fetch;
+  let tries = 0;
+  global.fetch = async () => {
+    tries++;
+    throw fetchFailed('ENOTFOUND');
+  };
+  try {
+    await assert.rejects(
+      () => fetchFile({ url: 'http://example.invalid/x.bin', dest: path.join(dir, 'l.bin'), retryDelay: 5 }),
+      (e) => e.message === '서버에 연결하지 못했습니다: 인터넷에 연결되어 있지 않습니다'
+    );
+  } finally {
+    global.fetch = realFetch;
+  }
+  assert.strictEqual(tries, 6, '끊긴 연결은 여러 번 다시 해 본 뒤에 포기한다');
+
   fs.rmSync(dir, { recursive: true, force: true });
-  console.log('OK: 내려받기 9가지 상황 확인 (정상, 끊김 이어받기, Range 무시, 잘못된 위치, 체크섬, 404/401, 429, 취소 후 이어받기, 남의 조각)');
+  console.log('OK: 내려받기 10가지 상황 확인 (정상, 끊김 이어받기, Range 무시, 잘못된 위치, 체크섬, 404/401, 429, 취소 후 이어받기, 남의 조각, 연결 실패 안내)');
 })().catch((e) => {
   console.error('FAIL:', e);
   process.exit(1);

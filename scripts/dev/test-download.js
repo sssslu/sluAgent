@@ -53,6 +53,7 @@ const FILES = {
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const hits = [];
 let slow = false;
+let rev = 'rev123'; // 저장소의 지금 커밋(받는 도중에 저장소가 바뀌는 상황을 만들 때 바꾼다)
 
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
@@ -65,13 +66,13 @@ const server = http.createServer((req, res) => {
   if ((m = /^\/api\/models\/([^/]+\/[^/]+)$/.exec(u.pathname))) {
     if (m[1] === 'gated/repo') return json(401, { error: 'gated' });
     if (!FILES[m[1]]) return json(404, { error: 'not found' });
-    return json(200, { id: m[1], sha: 'rev123' });
+    return json(200, { id: m[1], sha: rev });
   }
-  if ((m = /^\/api\/models\/([^/]+\/[^/]+)\/tree\/rev123$/.exec(u.pathname))) {
+  if ((m = /^\/api\/models\/([^/]+\/[^/]+)\/tree\/rev\d+$/.exec(u.pathname))) {
     const files = FILES[m[1]];
     return json(200, Object.entries(files).map(([p, b]) => ({ type: 'file', path: p, size: b.length, lfs: { oid: m[1] === 'badsha/repo' ? 'f'.repeat(64) : sha(b), size: b.length } })));
   }
-  if ((m = /^\/([^/]+\/[^/]+)\/resolve\/rev123\/(.+)$/.exec(u.pathname))) {
+  if ((m = /^\/([^/]+\/[^/]+)\/resolve\/rev\d+\/(.+)$/.exec(u.pathname))) {
     const data = FILES[m[1]] && FILES[m[1]][decodeURIComponent(m[2])];
     if (!data) return json(404, {});
     const r = /bytes=(\d+)-/.exec(req.headers.range || '');
@@ -165,7 +166,56 @@ const server = http.createServer((req, res) => {
   const linked = await store.get('hf.co/good/repo:Q8_0');
   assert.strictEqual(fs.statSync(linked.file).nlink, 2);
 
-  // 7) 제거하면 폴더가 사라진다
+  // 7) 앱을 켠 직후처럼 목록을 아직 읽지 않았을 때 여러 요청이 한꺼번에 와도 모두 온전한 목록을 본다
+  //    (예전에는 읽는 도중에 온 요청이 덜 채워진 목록을 받아, 있는 모델을 없다고 했다)
+  store.invalidate();
+  const [l7, has7, get7] = await Promise.all([store.list(), store.has('hf.co/good/repo:Q4_K_M'), store.get('hf.co/good/repo:Q8_0').catch((e) => e)]);
+  assert.strictEqual(l7.length, 2);
+  assert.strictEqual(has7, true, '읽는 도중에 물으면 없다고 했다');
+  assert.ok(!(get7 instanceof Error), String(get7 && get7.message));
+
+  // 8) 받는 도중에 저장소에 새 커밋이 생겨 주소가 달라져도(파일은 그대로) 처음부터 받지 않고 이어받는다
+  await store.remove('hf.co/good/repo:Q4_K_M');
+  slow = true;
+  const ctrl8 = new AbortController();
+  await assert.rejects(
+    () => download.pull('hf.co/good/repo:Q4_K_M', (p) => p.phase === 'download' && p.completed > 700000 && ctrl8.abort(), ctrl8.signal),
+    (e) => e.name === 'AbortError'
+  );
+  rev = 'rev456';
+  hits.length = 0;
+  await download.pull('hf.co/good/repo:Q4_K_M', () => {});
+  slow = false;
+  assert.ok(hits.some((h) => /resolve\/rev456\/.*\[bytes=\d+-\]/.test(h) && !/bytes=0-/.test(h)), '이어받지 않았습니다: ' + hits.join(' | '));
+  assert.ok(!hits.some((h) => /resolve\/rev456\//.test(h) && !/\[bytes=/.test(h)), '처음부터 다시 받았습니다: ' + hits.join(' | '));
+  assert.strictEqual((await store.get('hf.co/good/repo:Q4_K_M')).source.revision, 'rev456');
+  rev = 'rev123';
+
+  // 9) 다 받은 파일을 저장소로 옮기지 못하면(다른 프로그램이 잡고 있는 등) 받은 파일을 지우지 않고, 다시 누르면 받지 않고 이어서 한다
+  await store.remove('hf.co/good/repo:Q4_K_M');
+  const realAdd = store.add;
+  store.add = async () => {
+    throw Object.assign(new Error("EPERM: operation not permitted, rename 'a' -> 'b'"), { code: 'EPERM' });
+  };
+  await assert.rejects(() => download.pull('hf.co/good/repo:Q4_K_M'), /옮기지 못했습니다.*남겨 두었으니/);
+  store.add = realAdd;
+  assert.deepStrictEqual(
+    parts().map((f) => path.extname(f)),
+    ['.gguf'],
+    '받은 파일이 남아 있어야 한다: ' + parts().join(',')
+  );
+  hits.length = 0;
+  await download.pull('hf.co/good/repo:Q4_K_M', () => {});
+  assert.ok(!hits.some((h) => /resolve/.test(h)), '파일을 다시 받았습니다: ' + hits.join(' | '));
+  assert.strictEqual((await store.list()).length, 2);
+  assert.strictEqual(parts().length, 0);
+  // 옮긴 뒤 기록을 쓰다 실패해도 파일은 제자리로 돌아간다(폴더와 함께 지워지지 않는다)
+  const spare = path.join(tmp, 'spare.gguf');
+  fs.writeFileSync(spare, makeGguf('Spare', 2048));
+  await assert.rejects(() => store.add({ name: 'test/spare:1', srcPath: spare, mode: 'move', defaults: { broken: 1n } }), /BigInt/);
+  assert.ok(fs.existsSync(spare) && !fs.existsSync(store.dirOf('test/spare:1')) && !(await store.has('test/spare:1')));
+
+  // 10) 제거하면 폴더가 사라진다
   await store.remove('hf.co/good/repo:Q8_0');
   await store.remove('hf.co/good/repo:Q4_K_M');
   assert.strictEqual((await store.list()).length, 0);
@@ -173,7 +223,7 @@ const server = http.createServer((req, res) => {
 
   server.close();
   fs.rmSync(tmp, { recursive: true, force: true });
-  console.log('OK: 모델 설치 7가지 확인 (정상, 재설치 생략, 취소 후 이어받기, 오류 5종, 체크섬·형식 검사, 같은 파일 연결, 제거)');
+  console.log('OK: 모델 설치 10가지 확인 (정상, 재설치 생략, 취소 후 이어받기, 오류 5종, 체크섬·형식 검사, 같은 파일 연결, 동시에 온 요청, 저장소가 바뀐 뒤 이어받기, 옮기기 실패 때 파일 보존, 제거)');
 })().catch((e) => {
   console.error('FAIL:', e);
   try {

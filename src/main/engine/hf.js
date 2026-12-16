@@ -1,6 +1,8 @@
 // Hugging Face 저장소에서 받을 GGUF 파일 고르기.
 //   이름 형식: hf.co/<소유자>/<저장소>:<양자화>   (추천 목록의 pullName 과 같다)
 // 리비전(커밋)을 먼저 고정해서, 파일 목록과 실제로 받는 파일이 같은 시점의 것이 되게 한다.
+const { netWhy } = require('./fetchfile');
+
 const UA = 'sluAgent/0.5 (local desktop app)';
 // 시험할 때는 가짜 서버 주소로 바꾼다
 const base = () => (process.env.SLUAGENT_HF_BASE || 'https://huggingface.co').replace(/\/+$/, '');
@@ -26,7 +28,7 @@ async function getJson(url, what) {
   try {
     res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(30000) });
   } catch (e) {
-    throw new Error(`Hugging Face 에 연결하지 못했습니다: ${e.cause?.code || e.message}`);
+    throw new Error(`Hugging Face 에 연결하지 못했습니다: ${netWhy(e)}`);
   }
   if (res.status === 401 || res.status === 403) throw new Error(`접근이 제한된 저장소입니다 (${what}). Hugging Face 에 로그인해 약관에 동의해야 받을 수 있는 모델은 아직 지원하지 않습니다.`);
   if (res.status === 404) throw new Error(`저장소를 찾을 수 없습니다 (${what}). 지워졌거나 이름이 바뀌었습니다.`);
@@ -59,4 +61,4 @@ async function resolve(name) {
   return { repo: p.repo, quant: p.quant, revision, file: f.path, size, sha256, url: `${base()}/${p.repo}/resolve/${revision}/${f.path.split('/').map(encodeURIComponent).join('/')}` };
 }
 
-module.exports = { resolve, parseName, quantOf };
+module.exports = { resolve, parseName, quantOf, getJson, base };

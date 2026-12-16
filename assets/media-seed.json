@@ -1,0 +1,2005 @@
+{
+ "version": 2,
+ "fetchedAt": 1797429166614,
+ "arena": {
+  "ok": true,
+  "error": "",
+  "fetchedAt": 1797429167113,
+  "dates": {
+   "t2i": "2026-12-08",
+   "t2v": "2026-11-30",
+   "i2v": "2026-11-30"
+  }
+ },
+ "items": [
+  {
+   "id": "z-image-turbo",
+   "kind": "image",
+   "engine": "sd",
+   "name": "Z-Image Turbo",
+   "maker": "Alibaba · Tongyi-MAI",
+   "about": "8단계 만에 그리는 빠른 모델입니다. 사진 같은 그림과 글자 넣기에 강하고, 그래픽카드 메모리가 4GB 정도여도 돌아갑니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/leejet/Z-Image-Turbo-GGUF",
+   "recipe": "z-image-turbo",
+   "checked": "docs",
+   "arena": [
+    "Z-Image-Turbo"
+   ],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_0",
+    "Q4_K",
+    "Q4_0",
+    "Q3_K"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "features": [
+    "cache",
+    "cache_dit",
+    "flow_shift",
+    "img2img",
+    "lora",
+    "mask_image",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 8,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": null
+   },
+   "limits": {
+    "sizeMultiple": 8,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "z_image_turbo-Q2_K.gguf",
+     "size": 2592442304,
+     "sha256": "a9cf1b0368e24c2f9d542d2951c01f6f7fc85ed8c9ed39b5b37b15375508d58a",
+     "more": [],
+     "bytes": 2592442304
+    },
+    {
+     "quant": "Q3_K",
+     "path": "z_image_turbo-Q3_K.gguf",
+     "size": 3143559104,
+     "sha256": "4b44bdaa7814f20d7cf144e3939bd93aa32f50660204dd0c2aea5c5376232980",
+     "more": [],
+     "bytes": 3143559104
+    },
+    {
+     "quant": "Q4_0",
+     "path": "z_image_turbo-Q4_0.gguf",
+     "size": 3683370944,
+     "sha256": "2bc57986874c84f7ec6d02d9d7070a53b0029954a0e38a6e1342eb91095572f5",
+     "more": [],
+     "bytes": 3683370944
+    },
+    {
+     "quant": "Q4_K",
+     "path": "z_image_turbo-Q4_K.gguf",
+     "size": 3864250304,
+     "sha256": "14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd",
+     "more": [],
+     "bytes": 3864250304
+    },
+    {
+     "quant": "Q5_0",
+     "path": "z_image_turbo-Q5_0.gguf",
+     "size": 4542547904,
+     "sha256": "12b4a5c064cf8a0fa45d665c5b399d43effbcbeb37748d028d0d0d0fc34c2255",
+     "more": [],
+     "bytes": 4542547904
+    },
+    {
+     "quant": "Q6_K",
+     "path": "z_image_turbo-Q6_K.gguf",
+     "size": 5263239104,
+     "sha256": "319f627beac8059b7546f36a7b4d5097b7f4ee6a1fc37585d0f75ca1d12d01af",
+     "more": [],
+     "bytes": 5263239104
+    },
+    {
+     "quant": "Q8_0",
+     "path": "z_image_turbo-Q8_0.gguf",
+     "size": 6577440704,
+     "sha256": "df1c5baa86d1398c979495a6072dbcee79444fdb884a2445582ba0769c44e9a1",
+     "more": [],
+     "bytes": 6577440704
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen3 4B)",
+     "category": "text_encoders",
+     "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+     "path": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+     "size": 2497281120,
+     "sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE",
+     "category": "vae",
+     "repo": "Comfy-Org/Z-Image-Turbo",
+     "path": "split_files/vae/ae.safetensors",
+     "size": 335304388,
+     "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
+    }
+   ],
+   "partsBytes": 2832585508,
+   "downloads": 418467,
+   "updatedAt": "2025-12-02T12:31:06.000Z",
+   "score": {
+    "board": "t2i",
+    "rating": 1082,
+    "rank": 66,
+    "votes": 24054,
+    "name": "Z-Image-Turbo",
+    "date": "2026-12-08"
+   },
+   "scores": {
+    "t2i": {
+     "board": "t2i",
+     "rating": 1082,
+     "rank": 66,
+     "votes": 24054,
+     "name": "Z-Image-Turbo",
+     "date": "2026-12-08"
+    }
+   },
+   "unavailable": ""
+  },
+  {
+   "id": "flux2-klein-4b",
+   "kind": "image",
+   "engine": "sd",
+   "name": "FLUX.2 Klein 4B",
+   "maker": "Black Forest Labs",
+   "about": "4단계 만에 그리는 작고 빠른 모델입니다. 그림을 넣어 고치는 것도 됩니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF",
+   "recipe": "flux2-klein-4b",
+   "checked": "docs",
+   "arena": [
+    "FLUX.2 [klein] 4B"
+   ],
+   "prefer": [
+    "Q8_0",
+    "Q4_0"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "features": [
+    "cache",
+    "cache_dit",
+    "flow_shift",
+    "img2img",
+    "img_cfg",
+    "lora",
+    "mask_image",
+    "preview",
+    "preview_tae",
+    "ref_images",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 4,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": null
+   },
+   "limits": {
+    "sizeMultiple": 16,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q4_0",
+     "path": "flux-2-klein-4b-Q4_0.gguf",
+     "size": 2460378560,
+     "sha256": "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4",
+     "more": [],
+     "bytes": 2460378560
+    },
+    {
+     "quant": "Q8_0",
+     "path": "flux-2-klein-4b-Q8_0.gguf",
+     "size": 4300629440,
+     "sha256": "0bba6951258ec8f92d51114a8fa13e66828297bfff58a738f52729b3ef66fa28",
+     "more": [],
+     "bytes": 4300629440
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen3 4B)",
+     "category": "text_encoders",
+     "repo": "unsloth/Qwen3-4B-GGUF",
+     "path": "Qwen3-4B-Q4_K_M.gguf",
+     "size": 2497281312,
+     "sha256": "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE",
+     "category": "vae",
+     "repo": "Comfy-Org/Flux-2-Klein-4B",
+     "path": "split_files/vae/flux2-vae.safetensors",
+     "size": 336211292,
+     "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"
+    }
+   ],
+   "partsBytes": 2833492604,
+   "downloads": 278359,
+   "updatedAt": "2026-01-17T06:39:12.000Z",
+   "score": {
+    "board": "t2i",
+    "rating": 1030,
+    "rank": 77,
+    "votes": 148438,
+    "name": "FLUX.2 [klein] 4B",
+    "date": "2026-12-08"
+   },
+   "scores": {
+    "t2i": {
+     "board": "t2i",
+     "rating": 1030,
+     "rank": 77,
+     "votes": 148438,
+     "name": "FLUX.2 [klein] 4B",
+     "date": "2026-12-08"
+    }
+   },
+   "unavailable": ""
+  },
+  {
+   "id": "ernie-image-turbo",
+   "kind": "image",
+   "engine": "sd",
+   "name": "ERNIE Image Turbo",
+   "maker": "Baidu",
+   "about": "8단계 만에 그리는 빠른 모델입니다. 그래픽카드 메모리가 4GB 정도여도 돌아갑니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/unsloth/ERNIE-Image-Turbo-GGUF",
+   "recipe": "ernie-image-turbo",
+   "checked": "docs",
+   "arena": [],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_K_M",
+    "Q4_K_M",
+    "Q4_0",
+    "Q3_K_M"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "features": [
+    "cache",
+    "cache_dit",
+    "flow_shift",
+    "img2img",
+    "lora",
+    "mask_image",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 8,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": null
+   },
+   "limits": {
+    "sizeMultiple": 16,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "ernie-image-turbo-Q2_K.gguf",
+     "size": 3178545856,
+     "sha256": "c1b7ef8e7977972948b1cdbe79516d89ced4fc8c0acbedb16ecaa41008806bc3",
+     "more": [],
+     "bytes": 3178545856
+    },
+    {
+     "quant": "Q3_K_S",
+     "path": "ernie-image-turbo-Q3_K_S.gguf",
+     "size": 3834135232,
+     "sha256": "4e4d8b97c3a61794531a7db8a6a0f3eb9c3a8aa36369132faf9f832d052ff9ef",
+     "more": [],
+     "bytes": 3834135232
+    },
+    {
+     "quant": "Q3_K_M",
+     "path": "ernie-image-turbo-Q3_K_M.gguf",
+     "size": 3909632704,
+     "sha256": "3c1813fc1e0e904cc342e7b6791d0165e6dbb6aac30ad2924747b198bc435857",
+     "more": [],
+     "bytes": 3909632704
+    },
+    {
+     "quant": "Q4_0",
+     "path": "ernie-image-turbo-Q4_0.gguf",
+     "size": 4762747584,
+     "sha256": "b348c3727bc9f105d74026f42c9015d37bec3c9921b86015de853912dd34cd76",
+     "more": [],
+     "bytes": 4762747584
+    },
+    {
+     "quant": "Q4_K_S",
+     "path": "ernie-image-turbo-Q4_K_S.gguf",
+     "size": 4875993792,
+     "sha256": "7fdb708103c5b8de72bdf561f26dfb29b0e73e47c6655fb17a19d2b6a6505b10",
+     "more": [],
+     "bytes": 4875993792
+    },
+    {
+     "quant": "Q4_K_M",
+     "path": "ernie-image-turbo-Q4_K_M.gguf",
+     "size": 5019124416,
+     "sha256": "ed3e035b631da47b0469b314dcce0afc3618fc9386f1af3d3e28710181e21d93",
+     "more": [],
+     "bytes": 5019124416
+    },
+    {
+     "quant": "Q4_1",
+     "path": "ernie-image-turbo-Q4_1.gguf",
+     "size": 5254267584,
+     "sha256": "f7646070625ccb82b8074329191e8f0d1d0eaee3d61a7efe5aa0a635a87946be",
+     "more": [],
+     "bytes": 5254267584
+    },
+    {
+     "quant": "Q5_0",
+     "path": "ernie-image-turbo-Q5_0.gguf",
+     "size": 5745787584,
+     "sha256": "9e22ca4c4abbafd824e1d9a09340dc6cb86bcb413894cca64e00dae2d347c299",
+     "more": [],
+     "bytes": 5745787584
+    },
+    {
+     "quant": "Q5_K_S",
+     "path": "ernie-image-turbo-Q5_K_S.gguf",
+     "size": 5861655232,
+     "sha256": "5c3c7565dff08aa197d243c290de20d8c526a18f772ed0e4ef2ee674eee6857e",
+     "more": [],
+     "bytes": 5861655232
+    },
+    {
+     "quant": "Q5_K_M",
+     "path": "ernie-image-turbo-Q5_K_M.gguf",
+     "size": 5932958400,
+     "sha256": "f67db36139bd44bf6fb6d1f13366d6d7e8a0527f24c2bb9320aea8f22e1f2c37",
+     "more": [],
+     "bytes": 5932958400
+    },
+    {
+     "quant": "Q5_1",
+     "path": "ernie-image-turbo-Q5_1.gguf",
+     "size": 6237307584,
+     "sha256": "47fca5b59419520b8622f5157d6a03f6cbb33513106c84663e2a263526219ddb",
+     "more": [],
+     "bytes": 6237307584
+    },
+    {
+     "quant": "Q6_K",
+     "path": "ernie-image-turbo-Q6_K.gguf",
+     "size": 6790267584,
+     "sha256": "ce2986e3ae22296efce52514bc01401138742bc3594ab16ad269a3b4d92ab4f7",
+     "more": [],
+     "bytes": 6790267584
+    },
+    {
+     "quant": "Q8_0",
+     "path": "ernie-image-turbo-Q8_0.gguf",
+     "size": 8694907584,
+     "sha256": "c90af9c9a2cf6f7d0404c3fb17e84391c59b240362284f702168f8d71cfeba5d",
+     "more": [],
+     "bytes": 8694907584
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Ministral 3 3B)",
+     "category": "text_encoders",
+     "repo": "unsloth/Ministral-3-3B-Instruct-2512-GGUF",
+     "path": "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+     "size": 2146497824,
+     "sha256": "fd46fc371ff0509bfa8657ac956b7de8534d7d9baaa4947975c0648c3aa397f4"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE",
+     "category": "vae",
+     "repo": "Comfy-Org/ERNIE-Image",
+     "path": "vae/flux2-vae.safetensors",
+     "size": 336213556,
+     "sha256": "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5"
+    }
+   ],
+   "partsBytes": 2482711380,
+   "downloads": 24223,
+   "updatedAt": "2026-04-14T23:56:23.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "qwen-image-21",
+   "kind": "image",
+   "engine": "sd",
+   "name": "Qwen Image 2.1",
+   "maker": "Alibaba · Qwen",
+   "about": "긴 글과 한글 · 한자 같은 글자를 그림에 넣는 데 강한 큰 모델입니다. 20단계로 그려 느린 편이고, 연구용 라이선스입니다(상업적 이용 제한).",
+   "license": "qwen-research",
+   "url": "https://huggingface.co/leejet/Qwen-Image-2.1-GGUF",
+   "recipe": "qwen-image-21",
+   "checked": "docs",
+   "arena": [
+    "Qwen-Image-2.1"
+   ],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_0",
+    "Q4_K",
+    "Q4_0",
+    "Q3_K"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "features": [
+    "cache",
+    "cache_dit",
+    "flow_shift",
+    "img2img",
+    "lora",
+    "mask_image",
+    "preview",
+    "preview_tae",
+    "ref_images",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 20,
+    "cfg": 6,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": null
+   },
+   "limits": {
+    "sizeMultiple": 32,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "qwen_image_2.1-Q2_K.gguf",
+     "size": 2561716256,
+     "sha256": "5f79e41d3424abb230ee1486e1f4adab1b07c8c0fd10601fc402fe9890443fe6",
+     "more": [],
+     "bytes": 2561716256
+    },
+    {
+     "quant": "Q3_K",
+     "path": "qwen_image_2.1-Q3_K.gguf",
+     "size": 3270553632,
+     "sha256": "5a6352cb450d334ba17a9d18c7fd8c3e774799245b9da0f963ce0c6624deb758",
+     "more": [],
+     "bytes": 3270553632
+    },
+    {
+     "quant": "Q4_0",
+     "path": "qwen_image_2.1-Q4_0.gguf",
+     "size": 4197494816,
+     "sha256": "8d992dc95dcbf13196a4aca893697fb56a5c9263e19e7b40c898be2cf29e9147",
+     "more": [],
+     "bytes": 4197494816
+    },
+    {
+     "quant": "Q4_K",
+     "path": "qwen_image_2.1-Q4_K.gguf",
+     "size": 4197494816,
+     "sha256": "29f9c83c249ff0292fb2943fceddfa2319b446601866c82a4f8be062abea72c2",
+     "more": [],
+     "bytes": 4197494816
+    },
+    {
+     "quant": "Q5_0",
+     "path": "qwen_image_2.1-Q5_0.gguf",
+     "size": 5069910048,
+     "sha256": "8dfeb1ee091a5d7c7d8191f69723254f031de8fe67ec219a21bf7df57590ab43",
+     "more": [],
+     "bytes": 5069910048
+    },
+    {
+     "quant": "Q6_K",
+     "path": "qwen_image_2.1-Q6_K.gguf",
+     "size": 5996851232,
+     "sha256": "1c51d1a8e6cf2b215719dea0c4f0f4cbfff9214a1c7571e57913f57d6a9c3c12",
+     "more": [],
+     "bytes": 5996851232
+    },
+    {
+     "quant": "Q8_0",
+     "path": "qwen_image_2.1-Q8_0.gguf",
+     "size": 7687155744,
+     "sha256": "f8b244b00937f0e444a40dbf7866460871b89b30142594973b6012d1b471dc0a",
+     "more": [],
+     "bytes": 7687155744
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen3-VL 8B)",
+     "category": "text_encoders",
+     "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+     "path": "Qwen3VL-8B-Instruct-Q4_K_M.gguf",
+     "size": 5027784800,
+     "sha256": "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE",
+     "category": "vae",
+     "repo": "Comfy-Org/Qwen-Image-2.1",
+     "path": "vae/qwen_image_2.1_vae_bf16.safetensors",
+     "size": 675509688,
+     "sha256": "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"
+    }
+   ],
+   "partsBytes": 5703294488,
+   "downloads": 336206,
+   "updatedAt": "2026-11-14T11:43:10.000Z",
+   "score": {
+    "board": "t2i",
+    "rating": 1227,
+    "rank": 24,
+    "votes": 17744,
+    "name": "Qwen-Image-2.1",
+    "date": "2026-12-08"
+   },
+   "scores": {
+    "t2i": {
+     "board": "t2i",
+     "rating": 1227,
+     "rank": 24,
+     "votes": 17744,
+     "name": "Qwen-Image-2.1",
+     "date": "2026-12-08"
+    }
+   },
+   "unavailable": ""
+  },
+  {
+   "id": "qwen-image-21-turbo",
+   "kind": "image",
+   "engine": "sd",
+   "name": "Qwen Image 2.1 Turbo",
+   "maker": "Alibaba · Qwen",
+   "about": "Qwen Image 2.1 을 8단계로 줄인 빠른 판입니다. 연구용 라이선스입니다(상업적 이용 제한).",
+   "license": "qwen-research",
+   "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
+   "recipe": "qwen-image-21-turbo",
+   "checked": "docs",
+   "arena": [],
+   "prefer": [
+    "INT8"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "features": [
+    "cache",
+    "cache_dit",
+    "img2img",
+    "lora",
+    "mask_image",
+    "preview",
+    "preview_tae",
+    "ref_images",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 8,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": null
+   },
+   "limits": {
+    "sizeMultiple": 32,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "INT8",
+     "path": "diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors",
+     "size": 7256787829,
+     "sha256": "8144a0182964aa8403ad6dbc011db837304167d235161b9aabaa8532e967314c",
+     "more": [],
+     "bytes": 7256787829
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen3-VL 8B)",
+     "category": "text_encoders",
+     "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+     "path": "Qwen3VL-8B-Instruct-Q4_K_M.gguf",
+     "size": 5027784800,
+     "sha256": "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE",
+     "category": "vae",
+     "repo": "Comfy-Org/Qwen-Image-2.1",
+     "path": "vae/qwen_image_2.1_vae_bf16.safetensors",
+     "size": 675509688,
+     "sha256": "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"
+    }
+   ],
+   "partsBytes": 5703294488,
+   "downloads": 9796041,
+   "updatedAt": "2026-10-29T23:54:55.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "sdxl",
+   "kind": "image",
+   "engine": "sd",
+   "name": "SDXL base 1.0",
+   "maker": "Stability AI",
+   "about": "오래 쓰여 온 1024×1024 기본 모델입니다. 이 모델에 맞춘 LoRA 가 아주 많습니다.",
+   "license": "openrail++",
+   "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0",
+   "recipe": "sdxl-checkpoint",
+   "checked": "docs",
+   "arena": [],
+   "prefer": [
+    "FP16"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "features": [
+    "cache",
+    "cache_unet",
+    "clip_skip",
+    "img2img",
+    "lora",
+    "mask_image",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 20,
+    "cfg": 5,
+    "sampler": "euler_a",
+    "scheduler": "",
+    "flowShift": null
+   },
+   "limits": {
+    "sizeMultiple": 64,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "FP16",
+     "path": "sd_xl_base_1.0.safetensors",
+     "size": 6938078334,
+     "sha256": "31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b",
+     "more": [],
+     "bytes": 6938078334
+    }
+   ],
+   "parts": [
+    {
+     "slot": "vae",
+     "label": "VAE (fp16 고침판)",
+     "category": "vae",
+     "repo": "madebyollin/sdxl-vae-fp16-fix",
+     "path": "sdxl_vae.safetensors",
+     "size": 334641162,
+     "sha256": "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1"
+    }
+   ],
+   "partsBytes": 334641162,
+   "downloads": 4720435,
+   "updatedAt": "2023-10-30T16:03:47.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "sd-turbo",
+   "kind": "image",
+   "engine": "sd",
+   "name": "SD Turbo",
+   "maker": "Stability AI",
+   "about": "한 단계 만에 512×512 그림을 그리는 가장 빠른 모델입니다. 그래픽카드가 없어도 몇 초면 됩니다. 품질은 낮습니다.",
+   "license": "stabilityai-ai-community",
+   "url": "https://huggingface.co/Green-Sky/SD-Turbo-GGUF",
+   "recipe": "sd-turbo",
+   "checked": "community",
+   "arena": [],
+   "prefer": [
+    "Q8_0",
+    "F16"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "features": [
+    "cache",
+    "cache_unet",
+    "clip_skip",
+    "img2img",
+    "lora",
+    "mask_image",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 512,
+    "height": 512,
+    "steps": 1,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "discrete",
+    "flowShift": null
+   },
+   "limits": {
+    "sizeMultiple": 64,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q8_0",
+     "path": "sd_turbo-f16-q8_0.gguf",
+     "size": 2023745376,
+     "sha256": "d50be7655f0a554cf8041c145d88b210bd5f3c545423119dee62ae08cae51580",
+     "more": [],
+     "bytes": 2023745376
+    },
+    {
+     "quant": "F16",
+     "path": "sd_turbo-f16.gguf",
+     "size": 2612748512,
+     "sha256": "748f890c075c5d36df93a5ca47e382c7242cd10c2d1084861727f64fb4336540",
+     "more": [],
+     "bytes": 2612748512
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "downloads": 29659,
+   "updatedAt": "2024-11-25T11:37:38.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "sd15",
+   "kind": "image",
+   "engine": "sd",
+   "name": "Stable Diffusion 1.5",
+   "maker": "Stability AI · Runway",
+   "about": "가장 가볍고 오래된 기본 모델입니다. 512×512 그림에 맞고, 그래픽카드가 없어도 돌아갑니다. 품질은 요즘 모델보다 낮습니다.",
+   "license": "creativeml-openrail-m",
+   "url": "https://huggingface.co/second-state/stable-diffusion-v1-5-GGUF",
+   "recipe": "sd1-checkpoint",
+   "checked": "run",
+   "arena": [],
+   "prefer": [
+    "Q8_0",
+    "Q5_1",
+    "Q4_1",
+    "Q4_0"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "features": [
+    "cache",
+    "cache_unet",
+    "clip_skip",
+    "img2img",
+    "lora",
+    "mask_image",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 512,
+    "height": 512,
+    "steps": 20,
+    "cfg": 7.5,
+    "sampler": "euler_a",
+    "scheduler": "",
+    "flowShift": null
+   },
+   "limits": {
+    "sizeMultiple": 64,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q4_0",
+     "path": "stable-diffusion-v1-5-pruned-emaonly-Q4_0.gguf",
+     "size": 1566768416,
+     "sha256": "b8944e9fe0b69b36ae1b5bb0185b3a7b8ef14347fe0fa9af6c64c4829022261f",
+     "more": [],
+     "bytes": 1566768416
+    },
+    {
+     "quant": "Q4_1",
+     "path": "stable-diffusion-v1-5-pruned-emaonly-Q4_1.gguf",
+     "size": 1591364896,
+     "sha256": "2c2dae3edccb8b03e3b9afa00b2e1b30fde5273abfc0f1d950449ea34a23b61a",
+     "more": [],
+     "bytes": 1591364896
+    },
+    {
+     "quant": "Q5_0",
+     "path": "stable-diffusion-v1-5-pruned-emaonly-Q5_0.gguf",
+     "size": 1615967904,
+     "sha256": "5d0dce31ee69e5c2e8f0e63f42e6da2ab932ce3b7c8799e3dd85c86c7337dff1",
+     "more": [],
+     "bytes": 1615967904
+    },
+    {
+     "quant": "Q5_1",
+     "path": "stable-diffusion-v1-5-pruned-emaonly-Q5_1.gguf",
+     "size": 1640564256,
+     "sha256": "b1342857c5d5ba796b7f4e8b23ed45981afe71e3ce440f226b51e7df5d9c1dd9",
+     "more": [],
+     "bytes": 1640564256
+    },
+    {
+     "quant": "Q8_0",
+     "path": "stable-diffusion-v1-5-pruned-emaonly-Q8_0.gguf",
+     "size": 1763578176,
+     "sha256": "d0555243938c62faeefb4ac93f6c7a053ad373a4290c5256bce229aeb193bf94",
+     "more": [],
+     "bytes": 1763578176
+    }
+   ],
+   "parts": [],
+   "partsBytes": 0,
+   "downloads": 99476,
+   "updatedAt": "2024-11-22T06:47:59.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "wan22-ti2v-5b",
+   "kind": "video",
+   "engine": "sd",
+   "name": "Wan 2.2 TI2V 5B",
+   "maker": "Alibaba · Wan",
+   "about": "글이나 그림 한 장으로 짧은 영상을 만듭니다. 영상 모델 가운데 작은 편이라 그래픽카드 메모리 8~12GB 로도 해 볼 만합니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF",
+   "recipe": "wan22-ti2v-5b",
+   "checked": "docs",
+   "arena": [],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_K_M",
+    "Q4_K_M",
+    "Q4_0",
+    "Q3_K_M"
+   ],
+   "tasks": [
+    "t2v",
+    "i2v"
+   ],
+   "features": [
+    "cache",
+    "cache_dit",
+    "flow_shift",
+    "init_image",
+    "lora",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1280,
+    "height": 704,
+    "steps": 20,
+    "cfg": 5,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": 5,
+    "frames": 33,
+    "fps": 16
+   },
+   "limits": {
+    "sizeMultiple": 32,
+    "frameStep": 4,
+    "frameOffset": 1,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "Wan2.2-TI2V-5B-Q2_K.gguf",
+     "size": 1853862240,
+     "sha256": "bebb995b18adf2357366e2a62ecc8a020f759418c0d62987df88bb58aed135e2",
+     "more": [],
+     "bytes": 1853862240
+    },
+    {
+     "quant": "Q3_K_S",
+     "path": "Wan2.2-TI2V-5B-Q3_K_S.gguf",
+     "size": 2294755680,
+     "sha256": "2cc11c77652b47de2c5e47a3631fa09963404772879fdc006903abf6b2460e21",
+     "more": [],
+     "bytes": 2294755680
+    },
+    {
+     "quant": "Q3_K_M",
+     "path": "Wan2.2-TI2V-5B-Q3_K_M.gguf",
+     "size": 2547790176,
+     "sha256": "93cab80a36db70e9f2152915870d6cb9bdc7fdbf61811153222b5251b92839e6",
+     "more": [],
+     "bytes": 2547790176
+    },
+    {
+     "quant": "Q4_0",
+     "path": "Wan2.2-TI2V-5B-Q4_0.gguf",
+     "size": 3029086560,
+     "sha256": "fcf40dd62cb5e15556eef5f975700ab0b071aacd1939607689276e88f81ba463",
+     "more": [],
+     "bytes": 3029086560
+    },
+    {
+     "quant": "Q4_K_S",
+     "path": "Wan2.2-TI2V-5B-Q4_K_S.gguf",
+     "size": 3116380512,
+     "sha256": "ab4195ecd022e57455672771d8ec14c2589efc9ddd6b96c3578fbb326797bdbb",
+     "more": [],
+     "bytes": 3116380512
+    },
+    {
+     "quant": "Q4_1",
+     "path": "Wan2.2-TI2V-5B-Q4_1.gguf",
+     "size": 3253219680,
+     "sha256": "dac5c36bf2ae51d5423f6daf7067c185ffe72881f4c0615600b323746770df18",
+     "more": [],
+     "bytes": 3253219680
+    },
+    {
+     "quant": "Q4_K_M",
+     "path": "Wan2.2-TI2V-5B-Q4_K_M.gguf",
+     "size": 3433116000,
+     "sha256": "95b19697b7f98e65b0a543640e9ca7b4dfec32e2a6e3731e8e10708be52655e2",
+     "more": [],
+     "bytes": 3433116000
+    },
+    {
+     "quant": "Q5_K_S",
+     "path": "Wan2.2-TI2V-5B-Q5_K_S.gguf",
+     "size": 3559928160,
+     "sha256": "47a4960ac7ed08b5cf4408e7e945ce64ce93019e152247f32205631c58085cf6",
+     "more": [],
+     "bytes": 3559928160
+    },
+    {
+     "quant": "Q5_0",
+     "path": "Wan2.2-TI2V-5B-Q5_0.gguf",
+     "size": 3642503520,
+     "sha256": "ce3fe1bcc8e2298d68101a0278d268c0fb27c8a29e55d4caf58ff0e3d83223b9",
+     "more": [],
+     "bytes": 3642503520
+    },
+    {
+     "quant": "Q5_K_M",
+     "path": "Wan2.2-TI2V-5B-Q5_K_M.gguf",
+     "size": 3810603360,
+     "sha256": "4424633a876511b9be58a41119f7c9d762ea92b3cb74649cdb43cac850e42dba",
+     "more": [],
+     "bytes": 3810603360
+    },
+    {
+     "quant": "Q5_1",
+     "path": "Wan2.2-TI2V-5B-Q5_1.gguf",
+     "size": 3866636640,
+     "sha256": "5c92f4f14c537d8b5e228ed014e79a22d2e54d190c0f2c0b2a4ab9da148365b5",
+     "more": [],
+     "bytes": 3866636640
+    },
+    {
+     "quant": "Q6_K",
+     "path": "Wan2.2-TI2V-5B-Q6_K.gguf",
+     "size": 4211683680,
+     "sha256": "355f6bee35c4c6cbd0f275112619fe8ac6f7b9b067b885723667b3bde29497c3",
+     "more": [],
+     "bytes": 4211683680
+    },
+    {
+     "quant": "Q8_0",
+     "path": "Wan2.2-TI2V-5B-Q8_0.gguf",
+     "size": 5400179040,
+     "sha256": "57bece983817ab2f957546683bb670f13be7d99022d45674840cd999a050ea8f",
+     "more": [],
+     "bytes": 5400179040
+    }
+   ],
+   "parts": [
+    {
+     "slot": "t5xxl",
+     "label": "글 인코더 (UMT5-XXL)",
+     "category": "text_encoders",
+     "repo": "city96/umt5-xxl-encoder-gguf",
+     "path": "umt5-xxl-encoder-Q5_K_M.gguf",
+     "size": 4145878880,
+     "sha256": "eaea358bb438c5d211721a4feecc162000e3636e9cb96f51e216f1f44ebd12ce"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE (Wan 2.2)",
+     "category": "vae",
+     "repo": "Comfy-Org/Wan-2.2",
+     "path": "split_files/vae/wan2.2_vae.safetensors",
+     "size": 1409400960,
+     "sha256": "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156"
+    }
+   ],
+   "partsBytes": 5555279840,
+   "downloads": 788965,
+   "updatedAt": "2025-07-31T14:34:56.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "wan21-t2v-1.3b",
+   "kind": "video",
+   "engine": "sd",
+   "name": "Wan 2.1 T2V 1.3B",
+   "maker": "Alibaba · Wan",
+   "about": "가장 작은 영상 모델입니다. 832×480 의 짧은 영상을 만들고, 그래픽카드 메모리가 적어도 돌아갑니다. 글로만 만듭니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/Comfy-Org/Wan-2.1",
+   "recipe": "wan21-t2v",
+   "checked": "docs",
+   "arena": [],
+   "prefer": [
+    "FP16"
+   ],
+   "tasks": [
+    "t2v"
+   ],
+   "features": [
+    "cache",
+    "cache_dit",
+    "flow_shift",
+    "lora",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 832,
+    "height": 480,
+    "steps": 20,
+    "cfg": 6,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": 3,
+    "frames": 33,
+    "fps": 16
+   },
+   "limits": {
+    "sizeMultiple": 16,
+    "frameStep": 4,
+    "frameOffset": 1,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "FP16",
+     "path": "split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors",
+     "size": 2838303560,
+     "sha256": "be531024cd9018cb5b48c40cfbb6a6191645b1c792eb8bf4f8c1c6e10f924dc5",
+     "more": [],
+     "bytes": 2838303560
+    }
+   ],
+   "parts": [
+    {
+     "slot": "t5xxl",
+     "label": "글 인코더 (UMT5-XXL)",
+     "category": "text_encoders",
+     "repo": "city96/umt5-xxl-encoder-gguf",
+     "path": "umt5-xxl-encoder-Q5_K_M.gguf",
+     "size": 4145878880,
+     "sha256": "eaea358bb438c5d211721a4feecc162000e3636e9cb96f51e216f1f44ebd12ce"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE (Wan 2.1)",
+     "category": "vae",
+     "repo": "Comfy-Org/Wan-2.1",
+     "path": "split_files/vae/wan_2.1_vae.safetensors",
+     "size": 253815318,
+     "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
+    }
+   ],
+   "partsBytes": 4399694198,
+   "downloads": 6695268,
+   "updatedAt": "2026-11-18T22:00:19.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "wan22-t2v-a14b",
+   "kind": "video",
+   "engine": "sd",
+   "name": "Wan 2.2 T2V A14B",
+   "maker": "Alibaba · Wan",
+   "about": "글로 영상을 만드는 큰 모델입니다. 생성 모델 파일이 둘(앞 단계용 · 뒤 단계용)이라 받는 양이 많고, 그래픽카드 메모리가 넉넉해야 합니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF",
+   "recipe": "wan22-t2v",
+   "checked": "docs",
+   "arena": [
+    "Wan 2.2 A14B"
+   ],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_K_M",
+    "Q4_K_M",
+    "Q4_K_S",
+    "Q3_K_M"
+   ],
+   "tasks": [
+    "t2v"
+   ],
+   "features": [
+    "cache",
+    "cache_dit",
+    "flow_shift",
+    "high_noise",
+    "lora",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1280,
+    "height": 720,
+    "steps": 20,
+    "cfg": 3,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": 12,
+    "frames": 33,
+    "fps": 16
+   },
+   "limits": {
+    "sizeMultiple": 16,
+    "frameStep": 4,
+    "frameOffset": 1,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q2_K.gguf",
+     "size": 5299319296,
+     "sha256": "9350378f915607aa3e287f4543cc49fc8141073470817c4d831053610dcc2c5d",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q2_K.gguf",
+       "size": 5299319296,
+       "sha256": "65dd92f0d444d93a1f48d8ad6fa6fab8fb9355106b4dca77b000c3fd64802891"
+      }
+     ],
+     "bytes": 10598638592
+    },
+    {
+     "quant": "Q3_K_S",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q3_K_S.gguf",
+     "size": 6513373696,
+     "sha256": "1d97051aca3397f2188e2d51065eca06e15076046c2c013edc7f8c3525c9a60e",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q3_K_S.gguf",
+       "size": 6513373696,
+       "sha256": "f10a599aeec84a8633b75cfaf116c868e427b2b5e727151c9fc8d07e22f8fcca"
+      }
+     ],
+     "bytes": 13026747392
+    },
+    {
+     "quant": "Q3_K_M",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q3_K_M.gguf",
+     "size": 7174468096,
+     "sha256": "13bf25ca46c94d210bd20796093f2f6cec35d3331004c0e50ff0f961c7b68947",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q3_K_M.gguf",
+       "size": 7174468096,
+       "sha256": "0a1166c9429630be04d5a9351abae7972acd18cee34ea52c130986ff1ab827b6"
+      }
+     ],
+     "bytes": 14348936192
+    },
+    {
+     "quant": "Q4_0",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_0.gguf",
+     "size": 8556458496,
+     "sha256": "892a353ea21c6d8a55ab558e2f5cc72cc4ab360485b9f328c3bc780aac2d38c1",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_0.gguf",
+       "size": 8556458496,
+       "sha256": "3bf215a4b67bf19cab96ecdaa1cf0cc8f66143e33e2b6bbab038e3ab0e48b89a"
+      }
+     ],
+     "bytes": 17112916992
+    },
+    {
+     "quant": "Q4_K_S",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_S.gguf",
+     "size": 8746512896,
+     "sha256": "55439a8ee4c56c609f1754581dafe4408dbffdc14d07c60f5921051794cd3c99",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_S.gguf",
+       "size": 8746512896,
+       "sha256": "4943639d985db2aba0e6038daaca3cd244b6c86175d7ad8bf92182f4b2251bbf"
+      }
+     ],
+     "bytes": 17493025792
+    },
+    {
+     "quant": "Q4_1",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_1.gguf",
+     "size": 9257693696,
+     "sha256": "f565d1d217bc33dc6d44adfd4426879fdc3e7e8f25df9f5a1ecf6067dd1646b7",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_1.gguf",
+       "size": 9257693696,
+       "sha256": "d42d4ee3f64fd5f2c4084fba7daf2fe451f87798a5914c9cbd3da2fa1420f37a"
+      }
+     ],
+     "bytes": 18515387392
+    },
+    {
+     "quant": "Q4_K_M",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
+     "size": 9650090496,
+     "sha256": "091a5bae02e14aa016bc9b10a7892efda4c629346b81c5dcebbe30ea2ac8923a",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf",
+       "size": 9650090496,
+       "sha256": "e0c490c6e316fd91ff52034e4ca66b825717e33ff11624585c0ccfcb5d410c59"
+      }
+     ],
+     "bytes": 19300180992
+    },
+    {
+     "quant": "Q5_K_S",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q5_K_S.gguf",
+     "size": 10135876096,
+     "sha256": "47a8031ef94dbea84423d2a3434d3c9ee137b5cc6ce178cf2b7992dd659e4376",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q5_K_S.gguf",
+       "size": 10135876096,
+       "sha256": "95048e4718af327604e54a0e9c1cd878b423b869c5d5e59d3ea24556fad0a63a"
+      }
+     ],
+     "bytes": 20271752192
+    },
+    {
+     "quant": "Q5_0",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q5_0.gguf",
+     "size": 10312823296,
+     "sha256": "9dbceecceb04c7dfce9f75330e7e0009e9baa86330cac2432a26a83bdd83b72d",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q5_0.gguf",
+       "size": 10312823296,
+       "sha256": "694902f318737151c6599be284605e94b101843a42252803a5f46321e836c1ed"
+      }
+     ],
+     "bytes": 20625646592
+    },
+    {
+     "quant": "Q5_K_M",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q5_K_M.gguf",
+     "size": 10790416896,
+     "sha256": "67242c61f055eb40c70fb421eb7dc1bdfde9c535f47c165fdfbf0b81b8b535dd",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q5_K_M.gguf",
+       "size": 10790416896,
+       "sha256": "fe704eb3541b09edb9cb675d58443bebccbabba0c9f5353305a6e01d9d9a2478"
+      }
+     ],
+     "bytes": 21580833792
+    },
+    {
+     "quant": "Q5_1",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q5_1.gguf",
+     "size": 11014058496,
+     "sha256": "291d22892ec7aade654aab81bb62877dacdb9fc7b62f4db03dd954285d1329a8",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q5_1.gguf",
+       "size": 11014058496,
+       "sha256": "a2daf4e45be04778e99d98ed6fa3afe2e43d173df46c6bac24e962db6c6c8763"
+      }
+     ],
+     "bytes": 22028116992
+    },
+    {
+     "quant": "Q6_K",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q6_K.gguf",
+     "size": 12002013696,
+     "sha256": "db35061810049f77f571198d6a7bab422dec94fe0bf016b145b5cfc03eaaf661",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q6_K.gguf",
+       "size": 12002013696,
+       "sha256": "504340d1d4eb9c754a824861234cedb5519155c125aa8dbb4c170716d899cd3b"
+      }
+     ],
+     "bytes": 24004027392
+    },
+    {
+     "quant": "Q8_0",
+     "path": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q8_0.gguf",
+     "size": 15404970496,
+     "sha256": "71574f62260f3ba305c31085c922a2b1b6672dbfdbe07717c066688ea56966fc",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q8_0.gguf",
+       "size": 15404970496,
+       "sha256": "e15fecd4ce8f7effe1c4d9ab2c51d37b071bf3dd8b7f1b73e9fc27ac28f6820a"
+      }
+     ],
+     "bytes": 30809940992
+    }
+   ],
+   "parts": [
+    {
+     "slot": "t5xxl",
+     "label": "글 인코더 (UMT5-XXL)",
+     "category": "text_encoders",
+     "repo": "city96/umt5-xxl-encoder-gguf",
+     "path": "umt5-xxl-encoder-Q5_K_M.gguf",
+     "size": 4145878880,
+     "sha256": "eaea358bb438c5d211721a4feecc162000e3636e9cb96f51e216f1f44ebd12ce"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE (Wan 2.1)",
+     "category": "vae",
+     "repo": "Comfy-Org/Wan-2.1",
+     "path": "split_files/vae/wan_2.1_vae.safetensors",
+     "size": 253815318,
+     "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
+    }
+   ],
+   "partsBytes": 4399694198,
+   "downloads": 318088,
+   "updatedAt": "2025-07-29T13:04:15.000Z",
+   "score": {
+    "board": "t2v",
+    "rating": 1132,
+    "rank": 45,
+    "votes": 10458,
+    "name": "Wan 2.2 A14B",
+    "date": "2026-11-30"
+   },
+   "scores": {
+    "t2v": {
+     "board": "t2v",
+     "rating": 1132,
+     "rank": 45,
+     "votes": 10458,
+     "name": "Wan 2.2 A14B",
+     "date": "2026-11-30"
+    }
+   },
+   "unavailable": ""
+  },
+  {
+   "id": "wan22-i2v-a14b",
+   "kind": "video",
+   "engine": "sd",
+   "name": "Wan 2.2 I2V A14B",
+   "maker": "Alibaba · Wan",
+   "about": "그림 한 장을 움직이는 영상으로 만드는 큰 모델입니다. 생성 모델 파일이 둘이라 받는 양이 많고, 그래픽카드 메모리가 넉넉해야 합니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF",
+   "recipe": "wan22-i2v",
+   "checked": "docs",
+   "arena": [
+    "Wan 2.2 A14B"
+   ],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_K_M",
+    "Q4_K_M",
+    "Q4_K_S",
+    "Q3_K_M"
+   ],
+   "tasks": [
+    "i2v"
+   ],
+   "features": [
+    "cache",
+    "cache_dit",
+    "end_image",
+    "flow_shift",
+    "high_noise",
+    "init_image",
+    "lora",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1280,
+    "height": 720,
+    "steps": 20,
+    "cfg": 3.5,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": 5,
+    "frames": 33,
+    "fps": 16
+   },
+   "limits": {
+    "sizeMultiple": 16,
+    "frameStep": 4,
+    "frameOffset": 1,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q2_K.gguf",
+     "size": 5300957696,
+     "sha256": "384b33bfebf1e3277abc2373b9d55d9672e49f3cfa92887161a6c72dd479ec5d",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q2_K.gguf",
+       "size": 5300957696,
+       "sha256": "8426c0c02a2878f4f20c28a620a1516787045a7a56301f5b6a1d91198c15a8c1"
+      }
+     ],
+     "bytes": 10601915392
+    },
+    {
+     "quant": "Q3_K_S",
+     "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q3_K_S.gguf",
+     "size": 6515012096,
+     "sha256": "3352289be6021c783df4716686fb3bb8ec09bf8e1230350145294c78d1ce55b0",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q3_K_S.gguf",
+       "size": 6515012096,
+       "sha256": "2708962c357537c9f517fa49edd8397f3024057b059c3e8df827c774271e1161"
+      }
+     ],
+     "bytes": 13030024192
+    },
+    {
+     "quant": "Q3_K_M",
+     "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q3_K_M.gguf",
+     "size": 7176106496,
+     "sha256": "4472e4e30a9729da0e0de36c708c45344a70799d431b17371b0c513d20a1351b",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q3_K_M.gguf",
+       "size": 7176106496,
+       "sha256": "ac3a72d74330e030fe2ded047b0ef9afc21dd90afc4f300c7aa79e1b0f9dd940"
+      }
+     ],
+     "bytes": 14352212992
+    },
+    {
+     "quant": "Q4_K_S",
+     "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q4_K_S.gguf",
+     "size": 8748151296,
+     "sha256": "54e2313ef7fbb169e72ab1d7cecdc90a04db01097c86f9f39097b8caacea50fb",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q4_K_S.gguf",
+       "size": 8748151296,
+       "sha256": "8fc5f726ccf1214e43c6a599bdef1e63daf7fab06e71fb74081416c4b9ce200b"
+      }
+     ],
+     "bytes": 17496302592
+    },
+    {
+     "quant": "Q4_K_M",
+     "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf",
+     "size": 9651728896,
+     "sha256": "e2f98d834af009d035c6b0918268f2eba0aa8a63025ce942277e2384d40b0866",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf",
+       "size": 9651728896,
+       "sha256": "836250abfaa3411694e2c9cf3a0cc18265329d5156d81aa116d5366b0f8f02e7"
+      }
+     ],
+     "bytes": 19303457792
+    },
+    {
+     "quant": "Q5_K_S",
+     "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q5_K_S.gguf",
+     "size": 10137514496,
+     "sha256": "d637b62d754aeb1b6b964e3e59763aa05eac7727f196681bc9e884230ad6b59c",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q5_K_S.gguf",
+       "size": 10137514496,
+       "sha256": "db0809162bbfd4f32e58247ccb680c70ac913edc918b33307b84ddacdfcbc1f5"
+      }
+     ],
+     "bytes": 20275028992
+    },
+    {
+     "quant": "Q5_0",
+     "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q5_0.gguf",
+     "size": 10314461696,
+     "sha256": "5826e1245f66d5e795a14867d8f52cee8cc64123721ea6a0da342cffb4cc75e8",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q5_0.gguf",
+       "size": 10314461696,
+       "sha256": "7856fbfbeacd110993fb400547b51a5acb22fe27633bb3c49da88a057cf14e1c"
+      }
+     ],
+     "bytes": 20628923392
+    },
+    {
+     "quant": "Q5_K_M",
+     "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf",
+     "size": 10792055296,
+     "sha256": "c5affcba15576959fa6d63c18261275b6407c3edd5ad3d8ab1c420e96f9d05d0",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf",
+       "size": 10792055296,
+       "sha256": "163e9e5ae7ff83a4598d55242c767384be8909749dc07240d388a24838e8bac6"
+      }
+     ],
+     "bytes": 21584110592
+    },
+    {
+     "quant": "Q5_1",
+     "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q5_1.gguf",
+     "size": 11015696896,
+     "sha256": "44e8c32953bdbef99f83e9a8d89efde742859f121f32038f39365676a7fc206b",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q5_1.gguf",
+       "size": 11015696896,
+       "sha256": "69aaa6525af03cca3e868c817393540a97484e7b3c7370d95169414553510edd"
+      }
+     ],
+     "bytes": 22031393792
+    },
+    {
+     "quant": "Q6_K",
+     "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q6_K.gguf",
+     "size": 12003652096,
+     "sha256": "962d9c937a6e882562cd234ba87c5cfc19d6e99efbf0fc31b4dd9e43eb493ae6",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q6_K.gguf",
+       "size": 12003652096,
+       "sha256": "33ab8d99b5be745d2c939055f541d09108befe3467802fdbbf22ba8e4e62383c"
+      }
+     ],
+     "bytes": 24007304192
+    },
+    {
+     "quant": "Q8_0",
+     "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q8_0.gguf",
+     "size": 15406608896,
+     "sha256": "029c7adc74de4f7804905c5e4fb9335d0862cd2fc37191df526aeac13b64425e",
+     "more": [
+      {
+       "slot": "high_noise_diffusion_model",
+       "category": "diffusion_models",
+       "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+       "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q8_0.gguf",
+       "size": 15406608896,
+       "sha256": "619a66032c28e1b27882dfccc0bf93e51edb1491e8d4e4c6f291726abe4de8aa"
+      }
+     ],
+     "bytes": 30813217792
+    }
+   ],
+   "parts": [
+    {
+     "slot": "t5xxl",
+     "label": "글 인코더 (UMT5-XXL)",
+     "category": "text_encoders",
+     "repo": "city96/umt5-xxl-encoder-gguf",
+     "path": "umt5-xxl-encoder-Q5_K_M.gguf",
+     "size": 4145878880,
+     "sha256": "eaea358bb438c5d211721a4feecc162000e3636e9cb96f51e216f1f44ebd12ce"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE (Wan 2.1)",
+     "category": "vae",
+     "repo": "Comfy-Org/Wan-2.1",
+     "path": "split_files/vae/wan_2.1_vae.safetensors",
+     "size": 253815318,
+     "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
+    }
+   ],
+   "partsBytes": 4399694198,
+   "downloads": 1492420,
+   "updatedAt": "2025-07-29T13:04:00.000Z",
+   "score": {
+    "board": "i2v",
+    "rating": 1171,
+    "rank": 46,
+    "votes": 27054,
+    "name": "Wan 2.2 A14B",
+    "date": "2026-11-30"
+   },
+   "scores": {
+    "i2v": {
+     "board": "i2v",
+     "rating": 1171,
+     "rank": 46,
+     "votes": 27054,
+     "name": "Wan 2.2 A14B",
+     "date": "2026-11-30"
+    }
+   },
+   "unavailable": ""
+  },
+  {
+   "id": "ltx23-distilled",
+   "kind": "video",
+   "engine": "sd",
+   "name": "LTX 2.3 Distilled 1.1",
+   "maker": "Lightricks",
+   "about": "8단계 만에 5초쯤 되는 영상을 만드는 큰 모델입니다(글 · 그림 → 영상). 받는 양이 20GB 안팎이고 그래픽카드 메모리가 넉넉해야 합니다.",
+   "license": "ltx-2-community-license-agreement",
+   "url": "https://huggingface.co/unsloth/LTX-2.3-GGUF",
+   "recipe": "ltx23-distilled",
+   "checked": "docs",
+   "arena": [],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_K_M",
+    "Q4_K_M",
+    "Q4_0",
+    "Q3_K_M"
+   ],
+   "tasks": [
+    "t2v",
+    "i2v"
+   ],
+   "features": [
+    "cache",
+    "cache_dit",
+    "end_image",
+    "flow_shift",
+    "init_image",
+    "lora",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 768,
+    "height": 512,
+    "steps": 8,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": null,
+    "frames": 121,
+    "fps": 24
+   },
+   "limits": {
+    "sizeMultiple": 32,
+    "frameStep": 8,
+    "frameOffset": 1,
+    "fixedFps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q2_K.gguf",
+     "size": 7935826976,
+     "sha256": "3066a3e36232423670a4613c5ea00843eb6ed9985ea150bba628863cef685b80",
+     "more": [],
+     "bytes": 7935826976
+    },
+    {
+     "quant": "Q3_K_S",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q3_K_S.gguf",
+     "size": 9741626400,
+     "sha256": "4449208e0613d4a65cf5aa11ae7ae04fa417ad54489a273a283cf15fd088a146",
+     "more": [],
+     "bytes": 9741626400
+    },
+    {
+     "quant": "Q3_K_M",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q3_K_M.gguf",
+     "size": 10629508128,
+     "sha256": "f58cbbe86bffecc5779170142fcacf13b1eadf31940ea6945a03f07f2791940d",
+     "more": [],
+     "bytes": 10629508128
+    },
+    {
+     "quant": "Q4_0",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q4_0.gguf",
+     "size": 12716211232,
+     "sha256": "1e6aa3f8506fa6f0445542fcd9ebfedd5de46bf1e9069462f9d0df928952a25a",
+     "more": [],
+     "bytes": 12716211232
+    },
+    {
+     "quant": "Q4_K_S",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q4_K_S.gguf",
+     "size": 12961578016,
+     "sha256": "f9e2b72221a9b9bc0a3ade678ddda102b14af7a4f83476b7319e3ec38423cd80",
+     "more": [],
+     "bytes": 12961578016
+    },
+    {
+     "quant": "Q4_1",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q4_1.gguf",
+     "size": 13758266400,
+     "sha256": "baf0cf7aa33293fc92a7c64d0a7f30f7e4c140490b87c0387fab25e06e9a4c7e",
+     "more": [],
+     "bytes": 13758266400
+    },
+    {
+     "quant": "Q4_K_M",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf",
+     "size": 14194441248,
+     "sha256": "5d09efdc0b8ec2054c44a05366cd7c6634ffa333b379b1f8baf018a78974b73d",
+     "more": [],
+     "bytes": 14194441248
+    },
+    {
+     "quant": "Q5_K_S",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q5_K_S.gguf",
+     "size": 15043591200,
+     "sha256": "3df4bdbe324a295b2a5514d90fd12281486bcf734e0f937667e9c82c980630cd",
+     "more": [],
+     "bytes": 15043591200
+    },
+    {
+     "quant": "Q5_0",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q5_0.gguf",
+     "size": 15286860832,
+     "sha256": "893fade800170825bba5961d7c27739732c4ba80c9a8f4c2ef488c7669b377a1",
+     "more": [],
+     "bytes": 15286860832
+    },
+    {
+     "quant": "Q5_K_M",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q5_K_M.gguf",
+     "size": 15930424352,
+     "sha256": "5be111c2880b06569b182ab7b1917b613535e8b62f386f7782e988cd7db1b693",
+     "more": [],
+     "bytes": 15930424352
+    },
+    {
+     "quant": "Q5_1",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q5_1.gguf",
+     "size": 16328916000,
+     "sha256": "6d6ad9f6ed143d84f1c4d962779a5b8d7241f8ac64f9cb0bab53cafc241977b0",
+     "more": [],
+     "bytes": 16328916000
+    },
+    {
+     "quant": "Q6_K",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q6_K.gguf",
+     "size": 17774906400,
+     "sha256": "ece6e49954f60ca894ab59270c08c706f970dcee3df0aba10ad2893eeabee48a",
+     "more": [],
+     "bytes": 17774906400
+    },
+    {
+     "quant": "Q8_0",
+     "path": "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q8_0.gguf",
+     "size": 22755540000,
+     "sha256": "813fd61eecf3df2ef5ac5a942d226ee7e44b6cec68ed803549aefaa410cd397e",
+     "more": [],
+     "bytes": 22755540000
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Gemma 3 12B)",
+     "category": "text_encoders",
+     "repo": "unsloth/gemma-3-12b-it-qat-GGUF",
+     "path": "gemma-3-12b-it-qat-UD-Q4_K_XL.gguf",
+     "size": 7432229248,
+     "sha256": "da98f81c86916ed1c76b3eeda56b25cb7b8352b01093e2edb8028110fe2cb53b"
+    },
+    {
+     "slot": "embeddings_connectors",
+     "label": "글 인코더 연결부",
+     "category": "text_encoders",
+     "repo": "unsloth/LTX-2.3-GGUF",
+     "path": "text_encoders/ltx-2.3-22b-distilled_embeddings_connectors.safetensors",
+     "size": 2312144712,
+     "sha256": "c61cbb396e2a8175d8b2da51f0fdac885a4ccd22c9f64dafa5aa2c455dc8a507"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE (영상)",
+     "category": "vae",
+     "repo": "unsloth/LTX-2.3-GGUF",
+     "path": "vae/ltx-2.3-22b-distilled_video_vae.safetensors",
+     "size": 1452256522,
+     "sha256": "e68d6d8f8a42942ac9b862cc315beb3bc30805a8876c7ad63ba5bf7a2b8e168a"
+    }
+   ],
+   "partsBytes": 11196630482,
+   "downloads": 521671,
+   "updatedAt": "2026-04-20T01:59:13.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  }
+ ]
+}

@@ -77,4 +77,19 @@ assert.strictEqual(msgs.length, 5, '내용도 호출도 없는 메시지는 뺀�
 assert.deepStrictEqual(msgs[2], { role: 'assistant', content: null, tool_calls: [{ id: shortId('aaaa-1'), type: 'function', function: { name: 'web_search', arguments: '{"query":"q"}' } }] });
 assert.deepStrictEqual(msgs[3], { role: 'tool', tool_call_id: shortId('aaaa-1'), content: 'r' });
 assert.ok(/^c[0-9a-f]{8}$/.test(shortId('anything')));
-console.log('OK: 스트림 해석 11가지 확인 (생각·본문, 잘린 조각, 캐시 토큰, 도구 호출, 사용량, 길이 제한, 끊김, 깨진 인자, 다중 호출, 도중 오류, 컨텍스트 초과) + 메시지 변환');
+
+// 반쪽짜리 글자(긴 글을 글자 수로 자르다 이모지 가운데가 잘린 것)는 보내기 전에 바꾼다 — 그대로 보내면 엔진이 요청을 거절한다
+const half = '잘린 글 😀'.slice(0, -1);
+assert.ok(!half.isWellFormed());
+const fixed = toOpenAI([
+  { role: 'system', content: half },
+  { role: 'user', content: half },
+  { role: 'assistant', content: half, toolCalls: [{ id: 'x', name: 'write_file', args: { path: 'a.txt', content: half, list: [half] } }] },
+  { role: 'tool', name: 'write_file', callId: 'x', content: half },
+]);
+const sent = JSON.stringify(fixed);
+assert.ok(!/\\ud83d/i.test(sent) && sent.isWellFormed(), sent);
+assert.ok(fixed.every((m) => m.content === '잘린 글 �'));
+assert.deepStrictEqual(JSON.parse(fixed[2].tool_calls[0].function.arguments), { path: 'a.txt', content: '잘린 글 �', list: ['잘린 글 �'] });
+assert.strictEqual(toOpenAI([{ role: 'user', content: '멀쩡한 글 😀' }])[0].content, '멀쩡한 글 😀');
+console.log('OK: 스트림 해석 11가지 확인 (생각·본문, 잘린 조각, 캐시 토큰, 도구 호출, 사용량, 길이 제한, 끊김, 깨진 인자, 다중 호출, 도중 오류, 컨텍스트 초과) + 메시지 변환(반쪽 글자 포함)');

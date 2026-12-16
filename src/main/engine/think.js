@@ -50,6 +50,13 @@ async function count(countTokens, text) {
   return guess(text);
 }
 
+// 글의 끝 n 글자. 이모지처럼 두 칸을 쓰는 글자의 가운데에서는 자르지 않는다(반쪽만 남으면 깨진 글자가 된다)
+function tail(text, n) {
+  const s = text.slice(-n);
+  const c = s.charCodeAt(0);
+  return c >= 0xdc00 && c <= 0xdfff ? s.slice(1) : s;
+}
+
 // 글의 끝부분을 maxTokens 안에 들어가게 자른다
 async function fitTail(countTokens, text, maxTokens) {
   let t = String(text || '').trim();
@@ -57,9 +64,9 @@ async function fitTail(countTokens, text, maxTokens) {
   for (let i = 0; i < 3; i++) {
     const n = await count(countTokens, t);
     if (n <= maxTokens) return t;
-    t = '…' + t.slice(-Math.max(1, Math.floor(t.length * (maxTokens / n) * 0.95)));
+    t = '…' + tail(t, Math.max(1, Math.floor(t.length * (maxTokens / n) * 0.95)));
   }
-  return t.slice(-maxTokens);
+  return tail(t, maxTokens);
 }
 
 // 마지막 메시지(사용자 또는 도구 결과)에 안내와 생각 끝부분을 덧붙인다.
@@ -78,12 +85,16 @@ function withNotes(messages, notes) {
 // 여는 태그 없이 </think> 만 나오기도 한다: 닫힌 뒤에도 본문에서 혼잣말을 잇다가 스스로 닫고 나서 진짜 답을 쓴다.
 // 그때는 그 앞까지 내보낸 본문이 사실은 생각이므로 되돌린다(retract).
 // 줄 첫머리의 태그만 태그로 본다 — 글 속에서 `<think>` 를 언급한 것은 건드리지 않는다.
+// 코드 울타리(``` 또는 ~~~) 안의 태그도 태그가 아니다: 답에 "<think> 로 시작하는 출력 예시" 같은 코드 블록이 있으면
+// 그 안쪽이 통째로 생각으로 빠져서, 답의 코드 블록이 비거나 깨져 보였다.
 //   emit({ content, thinking })   emit({ content: '', thinking: 되돌린 글, retract: true }) = 지금까지의 본문을 지우고 생각에 붙여라
 //   reopened: 답을 한 글자도 쓰기 전에 생각을 열었는가
 function createSplitter(emit) {
   const CLOSE = '</think>';
   const TAG_AT_LINE_START = /(^|\n)[ \t]*<(\/?)think>/g;
   const MAYBE_TAG_AT_END = /(^|\n)[ \t]*(<(\/?(t(h(i(n(k)?)?)?)?)?)?)?$/; // 줄 첫머리에서 태그가 오는 중일 수 있는 끝부분
+  const FENCE_LINE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+  const LINE_CAP = 256; // 울타리 줄은 짧다. 이보다 긴 줄은 울타리가 아닌 것으로 본다
   let inThink = false;
   let buf = '';
   let sent = ''; // 지금까지 내보낸 본문(되돌릴 때 쓴다)
@@ -91,6 +102,51 @@ function createSplitter(emit) {
   let answered = false; // 공백 아닌 본문을 내보냈는가
   let trimNext = false; // 생각을 닫은 직후의 빈 줄은 버린다
   let reopened = false;
+  let fence = null; // 내보낸 본문이 코드 울타리 안에서 멈췄으면 { ch, len }
+  let curLine = ''; // 내보낸 본문의 마지막 줄(아직 줄바꿈이 오지 않은 부분)
+  let curLong = false; // 그 줄이 LINE_CAP 을 넘었는가
+  // 한 줄을 지난 뒤의 울타리 상태(CommonMark: 닫는 줄은 같은 글자로 더 짧지 않아야 하고 뒤에 다른 글이 없어야 한다)
+  const stepFence = (state, line) => {
+    const m = FENCE_LINE.exec(line.replace(/\r$/, ''));
+    if (!m) return state;
+    const ch = m[1][0];
+    if (!state) return ch === '`' && m[2].includes('`') ? null : { ch, len: m[1].length };
+    return ch === state.ch && m[1].length >= state.len && !m[2].trim() ? null : state;
+  };
+  // 내보낸 본문을 따라가며 울타리 상태를 맞춘다
+  const follow = (text) => {
+    let i = 0;
+    for (;;) {
+      const nl = text.indexOf('\n', i);
+      if (nl < 0) {
+        if (!curLong) {
+          curLine += text.slice(i);
+          if (curLine.length > LINE_CAP) {
+            curLong = true;
+            curLine = '';
+          }
+        }
+        return;
+      }
+      if (!curLong) fence = stepFence(fence, curLine + text.slice(i, nl));
+      curLine = '';
+      curLong = false;
+      i = nl + 1;
+    }
+  };
+  // buf 의 from 위치(줄 첫머리)가 코드 울타리 안인가
+  const fencedAt = (from) => {
+    let state = fence;
+    const lines = ((curLong ? 'x' : curLine) + buf.slice(0, from)).split('\n');
+    for (let i = 0; i < lines.length - 1; i++) state = stepFence(state, lines[i]);
+    return !!state;
+  };
+  // 생각이 끝난 자리는 새 줄의 첫머리로 본다
+  const newLine = () => {
+    lineStart = true;
+    curLine = '';
+    curLong = false;
+  };
   const outThinking = (text) => {
     if (text) emit({ content: '', thinking: text });
   };
@@ -103,6 +159,7 @@ function createSplitter(emit) {
     if (!text) return;
     if (/\S/.test(text)) answered = true;
     lineStart = /\n[ \t]*$/.test(text) || (lineStart && /^[ \t]*$/.test(text));
+    follow(text);
     sent += text;
     emit({ content: text, thinking: '' });
   };
@@ -110,6 +167,7 @@ function createSplitter(emit) {
     const text = sent.trim();
     sent = '';
     answered = false;
+    fence = null;
     emit({ content: '', thinking: text ? '\n\n' + text : '', retract: true });
   };
   // 끝에서 tag 의 앞부분과 겹치는 글자 수(태그가 조각 사이에 걸쳐 올 수 있다)
@@ -131,16 +189,17 @@ function createSplitter(emit) {
         buf = buf.slice(i + CLOSE.length);
         inThink = false;
         trimNext = true;
-        lineStart = true;
+        newLine();
         continue;
       }
       let tag = null;
       TAG_AT_LINE_START.lastIndex = 0;
       for (let m; (m = TAG_AT_LINE_START.exec(buf)); ) {
-        if (m[1] === '\n' || lineStart) {
-          tag = { from: m.index + m[1].length, to: TAG_AT_LINE_START.lastIndex, close: m[2] === '/' };
-          break;
-        }
+        if (m[1] !== '\n' && !lineStart) continue;
+        const from = m.index + m[1].length;
+        if (fencedAt(from)) continue; // 코드 블록 안에 적힌 것: 태그가 아니라 글이다
+        tag = { from, to: TAG_AT_LINE_START.lastIndex, close: m[2] === '/' };
+        break;
       }
       if (tag) {
         outContent(buf.slice(0, tag.from));
@@ -149,7 +208,7 @@ function createSplitter(emit) {
           // 여는 태그 없이 닫혔다: 지금까지의 본문은 생각이었다
           retract();
           trimNext = true;
-          lineStart = true;
+          newLine();
         } else {
           if (!answered) reopened = true;
           inThink = true;

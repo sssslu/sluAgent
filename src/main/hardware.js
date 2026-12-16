@@ -7,6 +7,7 @@
 const os = require('os');
 const fs = require('fs');
 const { execFile } = require('child_process');
+const { POWERSHELL, findExe } = require('./sysbin');
 
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
@@ -16,6 +17,8 @@ const MIN_ACCEL_BYTES = 1.9 * GiB; // 이보다 작으면 모델을 올릴 장�
 
 const SCRIPT = [
   "$ErrorActionPreference='SilentlyContinue'",
+  // 장치 이름에 한글 등이 섞여 있어도 깨지지 않게 UTF-8 로 내보낸다(기본값은 Windows 의 코드 페이지 — 한국어는 949)
+  '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8',
   '$c = Get-CimInstance Win32_Processor | Select-Object -First 1',
   "if ($c) { 'CPU|{0}|{1}|{2}' -f ([string]$c.Name).Trim(), $c.NumberOfCores, $c.NumberOfLogicalProcessors }",
   'foreach ($v in Get-CimInstance Win32_VideoController) {',
@@ -86,17 +89,20 @@ function budgetFor(p, variant) {
   return { mode: gpu ? 'gpu' : 'cpu', vramBytes: gpu ? gpu.vramBytes : 0, ramBytes: (p && p.ramBytes) || 0 };
 }
 
-function runPowerShell() {
+// 프로그램은 전체 경로로 부른다(이름만 주면 현재 폴더의 같은 이름 파일이 먼저 실행된다 — sysbin.js)
+function runPowerShell(timeout) {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') return resolve('');
-    execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', SCRIPT], { windowsHide: true, timeout: 20000, maxBuffer: 1 << 20 }, (err, stdout) => resolve(err ? '' : String(stdout || '')));
+    execFile(POWERSHELL, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', SCRIPT], { windowsHide: true, timeout, maxBuffer: 1 << 20 }, (err, stdout) => resolve(err ? '' : String(stdout || '')));
   });
 }
 
 // PowerShell 을 못 쓸 때(정책으로 막힌 PC): NVIDIA 만이라도 알아본다
 function nvidiaFallback() {
   return new Promise((resolve) => {
-    execFile('nvidia-smi', ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits'], { windowsHide: true, timeout: 8000 }, (err, stdout) => {
+    const smi = findExe('nvidia-smi.exe');
+    if (!smi) return resolve([]);
+    execFile(smi, ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits'], { windowsHide: true, timeout: 8000 }, (err, stdout) => {
       if (err || !stdout) return resolve([]);
       resolve(
         String(stdout)
@@ -113,7 +119,7 @@ function readFake() {
   const file = process.env.SLUAGENT_FAKE_HW;
   if (!file) return null;
   try {
-    const j = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+    const j = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
     return {
       cpu: j.cpu ? { name: String(j.cpu.name || ''), cores: Number(j.cpu.cores) || 0, threads: Number(j.cpu.threads) || Number(j.cpu.cores) || 0 } : null,
       ramBytes: (Number(j.ramMB) || 0) * MiB,
@@ -132,7 +138,11 @@ function detect() {
     memo = (async () => {
       const fake = readFake();
       if (fake) return profile(fake);
-      const raw = parse(await runPowerShell());
+      let text = await runPowerShell(20000);
+      // 아무것도 못 받았으면 한 번 더 넉넉히 기다려 본다. PC 를 켠 직후에는 20초 안에 답이 안 올 수 있고,
+      // 여기서 "그래픽카드 없음" 으로 정해지면 앱을 다시 켤 때까지 그대로 간다(엔진 종류도 CPU 용으로 고른다).
+      if (!text.trim()) text = await runPowerShell(45000);
+      const raw = parse(text);
       if (!raw.gpus.length) raw.gpus = await nvidiaFallback();
       return profile(raw);
     })();

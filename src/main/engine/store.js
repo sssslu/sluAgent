@@ -10,9 +10,12 @@ const crypto = require('crypto');
 const paths = require('./paths');
 const gguf = require('./gguf');
 const caps = require('./caps');
+const { writeFileAtomic } = require('../atomic');
+const { renameRetry } = require('./fetchfile');
 
 const MODEL_FILE = 'model.gguf';
-let cache = null; // Map<name, manifest>
+let cache = null; // Map<name, manifest> — 다 읽은 뒤에만 채워 넣는다
+let loading = null; // 읽는 중인 약속(읽는 도중에 온 요청은 같은 결과를 기다린다)
 
 function idOf(name) {
   const slug = String(name)
@@ -30,9 +33,8 @@ function fileOf(m) {
   return m.link === 'reference' ? m.path : path.join(dirOf(m.name), MODEL_FILE);
 }
 
-async function load() {
-  if (cache) return cache;
-  cache = new Map();
+async function readAll() {
+  const map = new Map();
   let dirs = [];
   try {
     dirs = await fsp.readdir(paths.storeDir(), { withFileTypes: true });
@@ -41,14 +43,32 @@ async function load() {
     if (!d.isDirectory()) continue;
     try {
       const m = JSON.parse(await fsp.readFile(path.join(paths.storeDir(), d.name, 'manifest.json'), 'utf8'));
-      if (m && m.name && idOf(m.name) === d.name) cache.set(m.name, m);
+      if (m && m.name && idOf(m.name) === d.name) map.set(m.name, m);
     } catch {}
   }
-  return cache;
+  return map;
+}
+
+// 설치된 모델 목록. 예전에는 빈 목록을 먼저 넣어 두고 읽으면서 채웠기 때문에, 읽는 도중에 온 요청이 덜 채워진 목록을 받았다
+// (앱을 켠 직후: 목록에 모델이 덜 보이거나, 있는 모델을 "설치되지 않은 모델"이라고 하거나, 이미 있는 모델을 다시 받으려 했다).
+function load() {
+  if (cache) return Promise.resolve(cache);
+  if (loading) return loading;
+  const p = readAll().then((map) => {
+    // 읽는 사이에 목록이 바뀌었으면(invalidate) 이 결과는 넣어 두지 않는다
+    if (loading === p) {
+      cache = map;
+      loading = null;
+    }
+    return map;
+  });
+  loading = p;
+  return p;
 }
 
 function invalidate() {
   cache = null;
+  loading = null;
 }
 
 // 화면이 쓰는 목록 모양(Ollama 의 /api/tags 와 같은 필드)
@@ -104,7 +124,8 @@ async function setToolsSupport(name, supported) {
   const changed = now.includes('tools') !== !!supported;
   m.meta.capabilities = supported ? [...new Set([...now, 'tools'])] : now.filter((c) => c !== 'tools');
   m.meta.toolsVerified = true;
-  await fsp.writeFile(path.join(dirOf(name), 'manifest.json'), JSON.stringify(m, null, 2), 'utf8');
+  // 이 기록이 깨지면 모델이 목록에서 사라진다(파일은 남는데 앱이 알아보지 못한다): 반쯤 쓰인 파일이 남지 않게 쓴다
+  await writeFileAtomic(path.join(dirOf(name), 'manifest.json'), JSON.stringify(m, null, 2));
   return changed;
 }
 
@@ -131,13 +152,21 @@ async function describeFile(file) {
 //   fallback: 하드링크가 안 될 때 쓸 방식 ('reference' | 'copy')
 async function add({ name, srcPath, mode = 'hardlink', fallback = 'reference', source = {}, sha256 = '', defaults = null, onProgress }) {
   if (!name) throw new Error('모델 이름이 없습니다.');
-  const meta = await describeFile(srcPath); // GGUF 가 아니거나 손상됐으면 여기서 멈춘다
+  let meta;
+  try {
+    meta = await describeFile(srcPath); // GGUF 가 아니거나 손상됐으면 여기서 멈춘다
+  } catch (e) {
+    // 파일을 열지 못한 것(잠김 · 권한 · 사라짐)과 모델 파일이 아닌 것을 구별한다: 앞의 것은 파일 내용에는 잘못이 없다
+    if (!/^E(PERM|BUSY|ACCES|NOENT|MFILE|NFILE|IO|AGAIN)$/.test(String(e.code || ''))) e.code = 'EBADMODEL';
+    throw e;
+  }
   const st = await fsp.stat(srcPath);
   const dir = dirOf(name);
   await fsp.rm(dir, { recursive: true, force: true });
   await fsp.mkdir(dir, { recursive: true });
   const dest = path.join(dir, MODEL_FILE);
   let link = mode;
+  let moved = false;
   try {
     if (mode === 'hardlink') {
       try {
@@ -154,15 +183,19 @@ async function add({ name, srcPath, mode = 'hardlink', fallback = 'reference', s
     } else if (mode === 'copy') {
       await copyWithProgress(srcPath, dest, st.size, onProgress);
     } else if (mode === 'move') {
-      await fsp.rename(srcPath, dest);
+      // 방금 다 받은 큰 파일은 백신이 잠깐 잡고 있을 수 있다: 몇 번 다시 해 본다
+      await renameRetry(srcPath, dest);
+      moved = true;
     }
     const manifest = { name, size: st.size, sha256, link, source, addedAt: Date.now(), meta };
     if (link === 'reference') manifest.path = srcPath;
     if (defaults) manifest.defaults = defaults;
-    await fsp.writeFile(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+    await writeFileAtomic(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
     invalidate();
     return manifest;
   } catch (e) {
+    // 옮겨 온 파일은 제자리로 돌려놓는다. 다 받아 확인까지 끝낸 파일이라, 폴더와 함께 지우면 수십 GB 를 다시 받아야 한다
+    if (moved) await fsp.rename(dest, srcPath).catch(() => {});
     await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
     throw e;
   }

@@ -1,6 +1,10 @@
 import { api, h, clear, toast, normName } from './util.js';
 import { mountHome } from './home.js';
 import { mountWorkspace } from './workspace.js';
+import { mountMediaHome } from './media-home.js';
+import { mountStudio } from './studio.js';
+import { mountStudioAudio } from './studio-audio.js';
+import { KINDS, engineOf } from './kinds.js';
 
 // 앱 전역 상태. 화면(view)들은 store.subscribe 로 변경을 받아 다시 그린다.
 export const store = {
@@ -10,10 +14,25 @@ export const store = {
   installed: [], // 설치된 모델
   installedLoaded: false,
   pulls: new Map(), // name -> 진행 상태
+  pullErrors: new Map(), // name -> 마지막 설치가 실패한 이유. 다시 설치하거나 알림을 닫을 때까지 화면에 남긴다
   recs: null,
   recsStatus: { loading: false, message: '', error: null },
   engineProgress: null, // 내장 엔진을 내려받는 중일 때의 진행 상태
   sessionCounts: {},
+  // 이미지 · 영상 · 소리 쪽 상태
+  media: {
+    engines: {}, // 엔진 id('sd' · 'audio') -> 설치 상태
+    enginesLoaded: false,
+    engineProgress: {}, // 엔진 id -> 내려받는 중일 때의 진행 상태
+    models: [], // 설치된 모델(모든 종류)
+    modelsLoaded: false,
+    catalog: null, // 설치할 수 있는 모델 목록 { fetchedAt, items }
+    catalogStatus: { loading: false, message: '', error: null },
+    pulls: new Map(), // 모델 id -> 받는 중인 상태
+    pullErrors: new Map(), // 모델 id -> 마지막 설치가 실패한 이유
+    job: null, // 지금(또는 마지막으로) 만든 작업
+    loras: null, // 가져온 LoRA 파일들(아직 안 읽었으면 null)
+  },
   listeners: new Set(),
   subscribe(fn) {
     this.listeners.add(fn);
@@ -55,20 +74,26 @@ export async function refreshBackend() {
   } catch {}
 }
 
+// 설치된 모델 목록을 다시 읽는다. 목록이 실제로 달라졌을 때만 화면에 알린다.
+// (창을 다시 누를 때마다 불린다. 그때마다 화면을 다시 그리면, 누르는 도중의 버튼이 새 것으로 바뀌어
+//  다른 창에 있다가 앱의 버튼을 바로 누른 첫 클릭이 먹히지 않는다.)
+let installedKey = null;
 export async function refreshInstalled() {
-  if (!store.backend.ready) {
-    store.installed = [];
-    store.installedLoaded = true;
-    store.emit('installed');
-    return;
-  }
-  try {
-    const list = await api.models.list();
+  let list = [];
+  if (store.backend.ready) {
+    try {
+      list = await api.models.list();
+    } catch {
+      return;
+    }
     list.sort((a, b) => Date.parse(b.modifiedAt || 0) - Date.parse(a.modifiedAt || 0));
-    store.installed = list;
-    store.installedLoaded = true;
-    store.emit('installed');
-  } catch {}
+  }
+  const key = JSON.stringify(list);
+  if (store.installedLoaded && key === installedKey) return;
+  installedKey = key;
+  store.installed = list;
+  store.installedLoaded = true;
+  store.emit('installed');
 }
 
 export async function refreshSessionCounts() {
@@ -76,6 +101,73 @@ export async function refreshSessionCounts() {
     store.sessionCounts = await api.sessions.counts();
     store.emit('sessions');
   } catch {}
+}
+
+// ---------- 이미지 · 영상 · 소리 ----------
+const mediaKey = { engines: '', models: '' };
+export async function refreshMediaStatus() {
+  try {
+    const st = await api.media.status();
+    const key = JSON.stringify(st.engines);
+    store.media.job = st.job || store.media.job;
+    if (store.media.enginesLoaded && key === mediaKey.engines) return;
+    mediaKey.engines = key;
+    store.media.engines = st.engines || {};
+    store.media.enginesLoaded = true;
+    store.emit('media:engines');
+  } catch {}
+}
+
+export async function refreshMediaModels() {
+  try {
+    const list = await api.media.models();
+    const key = JSON.stringify(list);
+    if (store.media.modelsLoaded && key === mediaKey.models) return;
+    mediaKey.models = key;
+    store.media.models = list;
+    store.media.modelsLoaded = true;
+    store.emit('media:models');
+  } catch {}
+}
+
+export async function refreshMediaLoras() {
+  try {
+    store.media.loras = await api.media.loras();
+    store.emit('media:loras');
+  } catch {}
+}
+
+export async function loadMediaCatalog() {
+  try {
+    const r = await api.media.catalog();
+    store.media.catalog = r.data;
+    store.emit('media:catalog');
+  } catch {}
+}
+
+export async function installMediaEngine(id) {
+  try {
+    await api.media.installEngine(id);
+    store.media.engineProgress[id] = store.media.engineProgress[id] || { id, phase: 'download', percent: 0, completed: 0, total: 0 };
+    store.emit('media:engines');
+  } catch (e) {
+    toast('엔진 설치를 시작하지 못했습니다: ' + e.message, 'error', 6000);
+  }
+}
+
+export async function installMediaModel(item, quant) {
+  try {
+    const st = await api.media.install(item, quant);
+    store.media.pullErrors.delete(st.id);
+    store.media.pulls.set(st.id, st);
+    store.emit('media:pulls');
+  } catch (e) {
+    toast('설치를 시작하지 못했습니다: ' + e.message, 'error', 6000);
+  }
+}
+
+export function dismissMediaPullError(id) {
+  if (store.media.pullErrors.delete(id)) store.emit('media:pulls');
 }
 
 // 엔진 파일 내려받기 시작(진행은 engine:progress 이벤트로 온다)
@@ -96,11 +188,17 @@ export async function installModel(name) {
   }
   try {
     const st = await api.models.pull(name);
+    store.pullErrors.delete(name);
     store.pulls.set(name, st);
     store.emit('pulls');
   } catch (e) {
     toast('설치를 시작하지 못했습니다: ' + e.message, 'error', 5000);
   }
+}
+
+// 설치 실패 알림 닫기
+export function dismissPullError(name) {
+  if (store.pullErrors.delete(name)) store.emit('pulls');
 }
 
 export async function cancelInstall(name) {
@@ -113,6 +211,15 @@ export async function cancelInstall(name) {
 const root = document.getElementById('app');
 let unmount = null;
 let current = { view: 'home', model: null };
+// 홈에서 보던 종류(대화 · 이미지 · 영상 · 소리)를 기억한다
+const savedKind = () => {
+  try {
+    const k = localStorage.getItem('homeKind');
+    return KINDS.some((x) => x.id === k) ? k : 'chat';
+  } catch {
+    return 'chat';
+  }
+};
 
 export function navigate(view, params = {}) {
   if (unmount) {
@@ -130,8 +237,14 @@ export function navigate(view, params = {}) {
   } catch {}
   if (view === 'workspace' && params.model) {
     unmount = mountWorkspace(root, params.model);
+  } else if (view === 'studio' && params.kind && engineOf(params.kind)) {
+    unmount = params.kind === 'audio' ? mountStudioAudio(root, { model: params.model || null }) : mountStudio(root, { kind: params.kind, model: params.model || null });
   } else {
-    unmount = mountHome(root);
+    const kind = params.kind || savedKind();
+    try {
+      localStorage.setItem('homeKind', kind);
+    } catch {}
+    unmount = kind !== 'chat' && engineOf(kind) ? mountMediaHome(root, kind) : mountHome(root);
   }
 }
 
@@ -161,6 +274,10 @@ api.on('pull:progress', (st) => {
 });
 api.on('pull:done', (r) => {
   store.pulls.delete(r.name);
+  // 실패한 이유는 화면에 남겨 둔다. 큰 모델은 자리를 비운 사이에 받는데, 예전에는 7초짜리 알림만 떴다가 사라져서
+  // 돌아와 보면 설치가 왜 없어졌는지 알 수 없었다.
+  if (!r.ok && !r.cancelled) store.pullErrors.set(r.name, String(r.error || '알 수 없는 오류'));
+  else store.pullErrors.delete(r.name);
   store.emit('pulls');
   if (r.ok) {
     toast(`${r.name} 설치 완료`, 'ok');
@@ -180,10 +297,61 @@ api.on('recs:data', (data) => {
   store.emit('recs');
 });
 api.on('sessions:changed', () => refreshSessionCounts());
+// ---------- 이미지 · 영상 · 소리 ----------
+api.on('media:engine', (p) => {
+  const m = store.media;
+  if (p.phase === 'done' || p.phase === 'error') {
+    if (p.phase === 'done') toast('엔진을 설치했습니다', 'ok');
+    else if (p.cancelled) toast('엔진 내려받기를 취소했습니다');
+    else toast('엔진 설치 실패: ' + p.error, 'error', 8000);
+    // 새 상태를 읽은 뒤에 진행 표시를 지운다(먼저 지우면 옛 상태가 잠깐 보여 띠가 깜박인다)
+    refreshMediaStatus().finally(() => {
+      delete m.engineProgress[p.id];
+      store.emit('media:engines');
+    });
+    return;
+  } else {
+    m.engineProgress[p.id] = p;
+  }
+  store.emit('media:engines');
+});
+api.on('media:pull', (st) => {
+  const m = store.media;
+  if (st.done) {
+    m.pulls.delete(st.id);
+    if (!st.ok && !st.cancelled) m.pullErrors.set(st.id, String(st.error || '알 수 없는 오류'));
+    else m.pullErrors.delete(st.id);
+    if (st.ok) toast(`${st.name} 설치 완료`, 'ok');
+    else if (st.cancelled) toast(`${st.name} 설치를 취소했습니다`);
+    else toast(`${st.name} 설치 실패: ${st.error}`, 'error', 7000);
+    refreshMediaModels();
+  } else {
+    m.pulls.set(st.id, st);
+  }
+  store.emit('media:pulls');
+});
+api.on('media:job', (j) => {
+  store.media.job = j;
+  store.emit('media:job');
+});
+api.on('media:changed', (c) => {
+  if (c && c.engines) refreshMediaStatus();
+  if (c && c.models) refreshMediaModels();
+  if (c && c.outputs) store.emit('media:outputs');
+  if (c && c.loras) refreshMediaLoras();
+});
+api.on('media:catalog', (st) => {
+  const m = store.media;
+  m.catalogStatus = { loading: !!st.loading, message: st.message || '', error: st.error || null };
+  if (st.data) m.catalog = st.data;
+  store.emit(st.data ? 'media:catalog' : 'media:catalogStatus');
+});
 
-async function boot() {
+function boot() {
   navigate('home');
-  await refreshBackend();
+  // 엔진 상태를 기다리지 않고 나머지(순위·사양·받는 중인 모델)도 함께 묻는다. 예전에는 엔진 상태가 올 때까지
+  // 저장해 둔 순위조차 요청하지 않아서, 앱을 켜면 한동안 "순위를 불러오는 중"만 보였다.
+  refreshBackend();
   api.hw
     .get()
     .then((hw) => {
@@ -206,6 +374,16 @@ async function boot() {
     })
     .catch(() => {});
   refreshSessionCounts();
+  refreshMediaStatus();
+  refreshMediaModels();
+  loadMediaCatalog();
+  api.media
+    .installs()
+    .then((list) => {
+      for (const p of list) store.media.pulls.set(p.id, p);
+      if (list.length) store.emit('media:pulls');
+    })
+    .catch(() => {});
   // 예전 이름(OllamaCover)으로 쓰던 대화를 가져왔으면 한 번 알린다
   api.notices()
     .then((list) => {
@@ -221,6 +399,8 @@ async function boot() {
   window.addEventListener('focus', () => {
     refreshBackend();
     refreshInstalled();
+    refreshMediaStatus();
+    refreshMediaModels();
   });
 }
 

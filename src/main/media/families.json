@@ -1,0 +1,554 @@
+[
+  {
+    "id": "z-image-turbo",
+    "kind": "image",
+    "name": "Z-Image Turbo",
+    "maker": "Alibaba · Tongyi-MAI",
+    "about": "8단계 만에 그리는 빠른 모델입니다. 사진 같은 그림과 글자 넣기에 강하고, 그래픽카드 메모리가 4GB 정도여도 돌아갑니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/leejet/Z-Image-Turbo-GGUF",
+    "recipe": "z-image-turbo",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "leejet/Z-Image-Turbo-GGUF",
+      "dir": "",
+      "match": "^z_image_turbo-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen3 4B)",
+        "category": "text_encoders",
+        "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+        "path": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE",
+        "category": "vae",
+        "repo": "Comfy-Org/Z-Image-Turbo",
+        "path": "split_files/vae/ae.safetensors"
+      }
+    ],
+    "params": {
+      "steps": 8
+    },
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_0",
+      "Q4_K",
+      "Q4_0",
+      "Q3_K"
+    ],
+    "checked": "docs",
+    "arena": [
+      "Z-Image-Turbo"
+    ]
+  },
+  {
+    "id": "flux2-klein-4b",
+    "kind": "image",
+    "name": "FLUX.2 Klein 4B",
+    "maker": "Black Forest Labs",
+    "about": "4단계 만에 그리는 작고 빠른 모델입니다. 그림을 넣어 고치는 것도 됩니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF",
+    "recipe": "flux2-klein-4b",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "leejet/FLUX.2-klein-4B-GGUF",
+      "dir": "",
+      "match": "^flux-2-klein-4b-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen3 4B)",
+        "category": "text_encoders",
+        "repo": "unsloth/Qwen3-4B-GGUF",
+        "path": "Qwen3-4B-Q4_K_M.gguf"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE",
+        "category": "vae",
+        "repo": "Comfy-Org/Flux-2-Klein-4B",
+        "path": "split_files/vae/flux2-vae.safetensors"
+      }
+    ],
+    "params": {},
+    "prefer": [
+      "Q8_0",
+      "Q4_0"
+    ],
+    "checked": "docs",
+    "arena": [
+      "FLUX.2 [klein] 4B"
+    ]
+  },
+  {
+    "id": "ernie-image-turbo",
+    "kind": "image",
+    "name": "ERNIE Image Turbo",
+    "maker": "Baidu",
+    "about": "8단계 만에 그리는 빠른 모델입니다. 그래픽카드 메모리가 4GB 정도여도 돌아갑니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/unsloth/ERNIE-Image-Turbo-GGUF",
+    "recipe": "ernie-image-turbo",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "unsloth/ERNIE-Image-Turbo-GGUF",
+      "dir": "",
+      "match": "^ernie-image-turbo-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Ministral 3 3B)",
+        "category": "text_encoders",
+        "repo": "unsloth/Ministral-3-3B-Instruct-2512-GGUF",
+        "path": "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE",
+        "category": "vae",
+        "repo": "Comfy-Org/ERNIE-Image",
+        "path": "vae/flux2-vae.safetensors"
+      }
+    ],
+    "params": {},
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_K_M",
+      "Q4_K_M",
+      "Q4_0",
+      "Q3_K_M"
+    ],
+    "checked": "docs"
+  },
+  {
+    "id": "qwen-image-21",
+    "kind": "image",
+    "name": "Qwen Image 2.1",
+    "maker": "Alibaba · Qwen",
+    "about": "긴 글과 한글 · 한자 같은 글자를 그림에 넣는 데 강한 큰 모델입니다. 20단계로 그려 느린 편이고, 연구용 라이선스입니다(상업적 이용 제한).",
+    "license": "qwen-research",
+    "url": "https://huggingface.co/leejet/Qwen-Image-2.1-GGUF",
+    "recipe": "qwen-image-21",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "leejet/Qwen-Image-2.1-GGUF",
+      "dir": "",
+      "match": "^qwen_image_2\\.1-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen3-VL 8B)",
+        "category": "text_encoders",
+        "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+        "path": "Qwen3VL-8B-Instruct-Q4_K_M.gguf"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE",
+        "category": "vae",
+        "repo": "Comfy-Org/Qwen-Image-2.1",
+        "path": "vae/qwen_image_2.1_vae_bf16.safetensors"
+      }
+    ],
+    "params": {
+      "cfg": 6
+    },
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_0",
+      "Q4_K",
+      "Q4_0",
+      "Q3_K"
+    ],
+    "checked": "docs",
+    "arena": [
+      "Qwen-Image-2.1"
+    ]
+  },
+  {
+    "id": "qwen-image-21-turbo",
+    "kind": "image",
+    "name": "Qwen Image 2.1 Turbo",
+    "maker": "Alibaba · Qwen",
+    "about": "Qwen Image 2.1 을 8단계로 줄인 빠른 판입니다. 연구용 라이선스입니다(상업적 이용 제한).",
+    "license": "qwen-research",
+    "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
+    "recipe": "qwen-image-21-turbo",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "Comfy-Org/Qwen-Image-2.1",
+      "dir": "diffusion_models",
+      "match": "^qwen_image_2\\.1_turbo_(int8)_convrot\\.safetensors$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen3-VL 8B)",
+        "category": "text_encoders",
+        "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+        "path": "Qwen3VL-8B-Instruct-Q4_K_M.gguf"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE",
+        "category": "vae",
+        "repo": "Comfy-Org/Qwen-Image-2.1",
+        "path": "vae/qwen_image_2.1_vae_bf16.safetensors"
+      }
+    ],
+    "params": {},
+    "prefer": [
+      "INT8"
+    ],
+    "checked": "docs"
+  },
+  {
+    "id": "sdxl",
+    "kind": "image",
+    "name": "SDXL base 1.0",
+    "maker": "Stability AI",
+    "about": "오래 쓰여 온 1024×1024 기본 모델입니다. 이 모델에 맞춘 LoRA 가 아주 많습니다.",
+    "license": "openrail++",
+    "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0",
+    "recipe": "sdxl-checkpoint",
+    "main": {
+      "slot": "model",
+      "category": "checkpoints",
+      "repo": "stabilityai/stable-diffusion-xl-base-1.0",
+      "dir": "",
+      "match": "^sd_xl_base_1\\.0\\.safetensors$",
+      "quant": "FP16"
+    },
+    "parts": [
+      {
+        "slot": "vae",
+        "label": "VAE (fp16 고침판)",
+        "category": "vae",
+        "repo": "madebyollin/sdxl-vae-fp16-fix",
+        "path": "sdxl_vae.safetensors"
+      }
+    ],
+    "params": {
+      "sampler": "euler_a"
+    },
+    "prefer": [
+      "FP16"
+    ],
+    "checked": "docs"
+  },
+  {
+    "id": "sd-turbo",
+    "kind": "image",
+    "name": "SD Turbo",
+    "maker": "Stability AI",
+    "about": "한 단계 만에 512×512 그림을 그리는 가장 빠른 모델입니다. 그래픽카드가 없어도 몇 초면 됩니다. 품질은 낮습니다.",
+    "license": "stabilityai-ai-community",
+    "url": "https://huggingface.co/Green-Sky/SD-Turbo-GGUF",
+    "recipe": "sd-turbo",
+    "main": {
+      "slot": "model",
+      "category": "checkpoints",
+      "repo": "Green-Sky/SD-Turbo-GGUF",
+      "dir": "",
+      "match": "^sd_turbo-(?:f16-)?(q8_0|f16)\\.gguf$"
+    },
+    "parts": [],
+    "params": {},
+    "prefer": [
+      "Q8_0",
+      "F16"
+    ],
+    "checked": "community"
+  },
+  {
+    "id": "sd15",
+    "kind": "image",
+    "name": "Stable Diffusion 1.5",
+    "maker": "Stability AI · Runway",
+    "about": "가장 가볍고 오래된 기본 모델입니다. 512×512 그림에 맞고, 그래픽카드가 없어도 돌아갑니다. 품질은 요즘 모델보다 낮습니다.",
+    "license": "creativeml-openrail-m",
+    "url": "https://huggingface.co/second-state/stable-diffusion-v1-5-GGUF",
+    "recipe": "sd1-checkpoint",
+    "main": {
+      "slot": "model",
+      "category": "checkpoints",
+      "repo": "second-state/stable-diffusion-v1-5-GGUF",
+      "dir": "",
+      "match": "^stable-diffusion-v1-5-pruned-emaonly-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [],
+    "params": {
+      "sampler": "euler_a"
+    },
+    "prefer": [
+      "Q8_0",
+      "Q5_1",
+      "Q4_1",
+      "Q4_0"
+    ],
+    "checked": "run"
+  },
+  {
+    "id": "wan22-ti2v-5b",
+    "kind": "video",
+    "name": "Wan 2.2 TI2V 5B",
+    "maker": "Alibaba · Wan",
+    "about": "글이나 그림 한 장으로 짧은 영상을 만듭니다. 영상 모델 가운데 작은 편이라 그래픽카드 메모리 8~12GB 로도 해 볼 만합니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF",
+    "recipe": "wan22-ti2v-5b",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "QuantStack/Wan2.2-TI2V-5B-GGUF",
+      "dir": "",
+      "match": "^Wan2\\.2-TI2V-5B-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "t5xxl",
+        "label": "글 인코더 (UMT5-XXL)",
+        "category": "text_encoders",
+        "repo": "city96/umt5-xxl-encoder-gguf",
+        "path": "umt5-xxl-encoder-Q5_K_M.gguf"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE (Wan 2.2)",
+        "category": "vae",
+        "repo": "Comfy-Org/Wan-2.2",
+        "path": "split_files/vae/wan2.2_vae.safetensors"
+      }
+    ],
+    "params": {},
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_K_M",
+      "Q4_K_M",
+      "Q4_0",
+      "Q3_K_M"
+    ],
+    "checked": "docs"
+  },
+  {
+    "id": "wan21-t2v-1.3b",
+    "kind": "video",
+    "name": "Wan 2.1 T2V 1.3B",
+    "maker": "Alibaba · Wan",
+    "about": "가장 작은 영상 모델입니다. 832×480 의 짧은 영상을 만들고, 그래픽카드 메모리가 적어도 돌아갑니다. 글로만 만듭니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/Comfy-Org/Wan-2.1",
+    "recipe": "wan21-t2v",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "Comfy-Org/Wan-2.1",
+      "dir": "split_files/diffusion_models",
+      "match": "^wan2\\.1_t2v_1\\.3B_(fp16)\\.safetensors$"
+    },
+    "parts": [
+      {
+        "slot": "t5xxl",
+        "label": "글 인코더 (UMT5-XXL)",
+        "category": "text_encoders",
+        "repo": "city96/umt5-xxl-encoder-gguf",
+        "path": "umt5-xxl-encoder-Q5_K_M.gguf"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE (Wan 2.1)",
+        "category": "vae",
+        "repo": "Comfy-Org/Wan-2.1",
+        "path": "split_files/vae/wan_2.1_vae.safetensors"
+      }
+    ],
+    "params": {
+      "width": 832,
+      "height": 480,
+      "cfg": 6,
+      "flowShift": 3
+    },
+    "prefer": [
+      "FP16"
+    ],
+    "checked": "docs"
+  },
+  {
+    "id": "wan22-t2v-a14b",
+    "kind": "video",
+    "name": "Wan 2.2 T2V A14B",
+    "maker": "Alibaba · Wan",
+    "about": "글로 영상을 만드는 큰 모델입니다. 생성 모델 파일이 둘(앞 단계용 · 뒤 단계용)이라 받는 양이 많고, 그래픽카드 메모리가 넉넉해야 합니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF",
+    "recipe": "wan22-t2v",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+      "dir": "LowNoise",
+      "match": "^Wan2\\.2-T2V-A14B-LowNoise-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "extra": [
+      {
+        "slot": "high_noise_diffusion_model",
+        "category": "diffusion_models",
+        "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+        "dir": "HighNoise",
+        "match": "^Wan2\\.2-T2V-A14B-HighNoise-(Q[0-9A-Z_]+)\\.gguf$"
+      }
+    ],
+    "parts": [
+      {
+        "slot": "t5xxl",
+        "label": "글 인코더 (UMT5-XXL)",
+        "category": "text_encoders",
+        "repo": "city96/umt5-xxl-encoder-gguf",
+        "path": "umt5-xxl-encoder-Q5_K_M.gguf"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE (Wan 2.1)",
+        "category": "vae",
+        "repo": "Comfy-Org/Wan-2.1",
+        "path": "split_files/vae/wan_2.1_vae.safetensors"
+      }
+    ],
+    "params": {},
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_K_M",
+      "Q4_K_M",
+      "Q4_K_S",
+      "Q3_K_M"
+    ],
+    "checked": "docs",
+    "arena": [
+      "Wan 2.2 A14B"
+    ]
+  },
+  {
+    "id": "wan22-i2v-a14b",
+    "kind": "video",
+    "name": "Wan 2.2 I2V A14B",
+    "maker": "Alibaba · Wan",
+    "about": "그림 한 장을 움직이는 영상으로 만드는 큰 모델입니다. 생성 모델 파일이 둘이라 받는 양이 많고, 그래픽카드 메모리가 넉넉해야 합니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF",
+    "recipe": "wan22-i2v",
+    "noText": true,
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+      "dir": "LowNoise",
+      "match": "^Wan2\\.2-I2V-A14B-LowNoise-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "extra": [
+      {
+        "slot": "high_noise_diffusion_model",
+        "category": "diffusion_models",
+        "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+        "dir": "HighNoise",
+        "match": "^Wan2\\.2-I2V-A14B-HighNoise-(Q[0-9A-Z_]+)\\.gguf$"
+      }
+    ],
+    "parts": [
+      {
+        "slot": "t5xxl",
+        "label": "글 인코더 (UMT5-XXL)",
+        "category": "text_encoders",
+        "repo": "city96/umt5-xxl-encoder-gguf",
+        "path": "umt5-xxl-encoder-Q5_K_M.gguf"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE (Wan 2.1)",
+        "category": "vae",
+        "repo": "Comfy-Org/Wan-2.1",
+        "path": "split_files/vae/wan_2.1_vae.safetensors"
+      }
+    ],
+    "params": {},
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_K_M",
+      "Q4_K_M",
+      "Q4_K_S",
+      "Q3_K_M"
+    ],
+    "checked": "docs",
+    "arena": [
+      "Wan 2.2 A14B"
+    ]
+  },
+  {
+    "id": "ltx23-distilled",
+    "kind": "video",
+    "name": "LTX 2.3 Distilled 1.1",
+    "maker": "Lightricks",
+    "about": "8단계 만에 5초쯤 되는 영상을 만드는 큰 모델입니다(글 · 그림 → 영상). 받는 양이 20GB 안팎이고 그래픽카드 메모리가 넉넉해야 합니다.",
+    "license": "ltx-2-community-license-agreement",
+    "url": "https://huggingface.co/unsloth/LTX-2.3-GGUF",
+    "recipe": "ltx23-distilled",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "unsloth/LTX-2.3-GGUF",
+      "dir": "distilled-1.1",
+      "match": "^ltx-2\\.3-22b-distilled-1\\.1-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Gemma 3 12B)",
+        "category": "text_encoders",
+        "repo": "unsloth/gemma-3-12b-it-qat-GGUF",
+        "path": "gemma-3-12b-it-qat-UD-Q4_K_XL.gguf"
+      },
+      {
+        "slot": "embeddings_connectors",
+        "label": "글 인코더 연결부",
+        "category": "text_encoders",
+        "repo": "unsloth/LTX-2.3-GGUF",
+        "path": "text_encoders/ltx-2.3-22b-distilled_embeddings_connectors.safetensors"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE (영상)",
+        "category": "vae",
+        "repo": "unsloth/LTX-2.3-GGUF",
+        "path": "vae/ltx-2.3-22b-distilled_video_vae.safetensors"
+      }
+    ],
+    "params": {},
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_K_M",
+      "Q4_K_M",
+      "Q4_0",
+      "Q3_K_M"
+    ],
+    "checked": "docs"
+  }
+]

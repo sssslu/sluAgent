@@ -75,6 +75,10 @@ async function applyHardware() {
   return h;
 }
 
+// 모델이 쓸 수 있는 메모리가 달라졌는지 견줄 때 쓰는 표시
+const hwKey = (h) => JSON.stringify([h.variant, h.accel, h.budget]);
+let hwListener = null; // main.js 가 건다: 앱을 켠 뒤 뒤늦게 달라진 것을 화면에 알린다
+
 function applyConfig(extra = {}) {
   const c = readConfig();
   // 시험용: SLUAGENT_ENGINE_ARGS="-t 4 --prio -1" 처럼 엔진 인자를 덧붙인다
@@ -87,16 +91,27 @@ function applyConfig(extra = {}) {
 function init() {
   if (!ready) {
     ready = (async () => {
-      // 엔진 업데이트로 받아 둔 빌드가 있으면 그것을 쓴다(없으면 앱에 고정해 둔 빌드)
-      runtime.useSpec(settings.get('engineBuild', null));
+      // 엔진 업데이트로 받아 둔 빌드가 있으면 그것을 쓴다(없으면 앱에 고정해 둔 빌드).
+      // 앱이 새 버전이 되어 고정해 둔 빌드가 더 새것이면 받아 둔 것은 쓰지 않으므로 기록도 지운다.
+      const stored = settings.get('engineBuild', null);
+      if (stored && !runtime.useSpec(stored)) settings.set('engineBuild', null);
       // 앱 설정에서 고른 엔진 종류(없으면 이 PC 의 그래픽카드에 맞춰 고른다)
       runtime.setPreferred(settings.get('engineVariant', 'auto'));
       applyConfig();
-      await applyHardware();
-      await runtime.cleanupStale().catch(() => {});
+      const first = hwKey(await applyHardware());
+      // 지난 실행이 남긴 엔진 프로세스를 먼저 끝낸다(그 폴더를 지우려면 실행 중이면 안 된다)
       await server.sweepOrphans().catch(() => {});
-      // 엔진이 그래픽카드를 실제로 찾는지 알아 둔다(처음 한 번, 그 뒤로는 적어 둔 것을 쓴다). 기다리지 않는다.
-      runtime.devices().catch(() => {});
+      await runtime.cleanupStale().catch(() => {});
+      await runtime.prune({ olderOnly: true }).catch(() => {});
+      // 엔진이 그래픽카드를 실제로 찾는지 알아 둔다(적어 둔 것이 있으면 그것을 쓴다). 기다리지 않는다.
+      // 적어 둔 것과 달라졌으면(드라이버를 고쳐 이제 찾는다 등) 메모리 계산을 다시 하고 화면에 알린다.
+      runtime
+        .devices()
+        .then(async () => {
+          const h = await applyHardware();
+          if (hwKey(h) !== first && hwListener) hwListener(h);
+        })
+        .catch(() => {});
     })();
   }
   return ready;
@@ -172,32 +187,49 @@ async function checkUpdate() {
   return info;
 }
 
-const busy = () => server.loaded().some((m) => m.busy || m.state === 'loading');
+// 모델을 쓰는 중인가(응답을 만드는 중 · 올리는 중 · 에이전트가 여러 단계로 일하는 중)
+const busy = () => server.inUse();
+const extraProcs = []; // 다른 엔진(media)이 알려 준 프로세스: { names, pids() }
+const BUSY = '모델을 쓰는 중에는 엔진을 바꿀 수 없습니다. 응답(에이전트 작업)이 끝난 뒤 다시 하세요.';
+
+// 엔진을 바꾼다: 올라가 있던 모델(옛 엔진의 것)을 내리고, change 가 끝날 때까지 새로 올리지 않는다.
+async function swap(change, busyMessage = BUSY) {
+  try {
+    await server.exclusive(async () => {
+      await change();
+      // 엔진이 달라지면 모델이 쓸 수 있는 메모리도 달라질 수 있다(GPU 용 ↔ CPU 용, 엔진이 그래픽카드를 찾는지)
+      await applyHardware();
+    });
+  } catch (e) {
+    if (e && e.code === 'busy') throw new Error(busyMessage);
+    throw e;
+  }
+  return runtime.status();
+}
 
 // 확인해 둔 새 빌드를 받아서 쓰기 시작한다. 고정해 둔 빌드는 지우지 않으므로 되돌릴 수 있다.
 async function update({ onProgress, signal } = {}) {
   await init();
   if (!offered) throw new Error('먼저 업데이트를 확인하세요.');
-  if (busy()) throw new Error('응답을 만드는 중에는 엔진을 바꿀 수 없습니다. 생성이 끝난 뒤 다시 하세요.');
+  if (busy()) throw new Error(BUSY);
   const target = offered;
   await runtime.install({ onProgress, signal, spec: target });
-  if (busy()) throw new Error('새 엔진을 받아 두었습니다. 지금 응답을 만드는 중이라 바꾸지 못했으니, 끝난 뒤 다시 [업데이트]를 누르세요(다시 받지 않습니다).');
-  await server.shutdown(); // 올라가 있던 모델은 옛 엔진의 것이다
-  settings.set('engineBuild', target);
-  runtime.useSpec(target);
-  offered = null;
-  await runtime.prune().catch(() => {});
-  return runtime.status();
+  return swap(async () => {
+    settings.set('engineBuild', target);
+    runtime.useSpec(target);
+    offered = null;
+    await runtime.prune().catch(() => {});
+  }, '새 엔진을 받아 두었습니다. 지금 모델을 쓰는 중이라 바꾸지 못했으니, 끝난 뒤 다시 [업데이트]를 누르세요(다시 받지 않습니다).');
 }
 
 // 앱에 고정해 둔(함께 시험한) 빌드로 되돌린다
 async function revert() {
   await init();
-  if (busy()) throw new Error('응답을 만드는 중에는 엔진을 바꿀 수 없습니다. 생성이 끝난 뒤 다시 하세요.');
-  await server.shutdown();
-  settings.set('engineBuild', null);
-  runtime.useSpec(null);
-  return runtime.status();
+  if (busy()) throw new Error(BUSY);
+  return swap(() => {
+    settings.set('engineBuild', null);
+    runtime.useSpec(null);
+  });
 }
 
 // 엔진 종류 바꾸기: 'auto'(이 PC 에 맞춤) | 'cuda12' | 'vulkan' | 'cpu'. 그 종류의 파일이 없으면 홈 화면에서 받게 된다.
@@ -205,12 +237,11 @@ async function setVariant(v) {
   await init();
   const next = v === 'auto' || runtime.VARIANT_IDS.includes(v) ? v : null;
   if (!next) throw new Error('알 수 없는 엔진 종류입니다: ' + v);
-  if (busy()) throw new Error('응답을 만드는 중에는 엔진을 바꿀 수 없습니다. 생성이 끝난 뒤 다시 하세요.');
-  await server.shutdown(); // 올라가 있던 모델은 옛 엔진의 것이다
-  settings.set('engineVariant', next);
-  runtime.setPreferred(next);
-  await applyHardware();
-  return runtime.status();
+  if (busy()) throw new Error(BUSY);
+  return swap(() => {
+    settings.set('engineVariant', next);
+    runtime.setPreferred(next);
+  });
 }
 
 module.exports = {
@@ -221,6 +252,14 @@ module.exports = {
   hw: async () => {
     await init();
     return hw();
+  },
+  // 엔진 파일이 달라진 뒤(설치 등): 모델이 쓸 수 있는 메모리를 다시 계산한다 → hw() 와 같은 모양
+  refreshHardware: async () => {
+    await init();
+    return applyHardware();
+  },
+  onHardware(fn) {
+    hwListener = fn;
   },
   status,
   start: () => status(),
@@ -233,7 +272,12 @@ module.exports = {
   hold: async (name) => server.hold(name),
   chat,
   shutdown: () => server.shutdown(),
-  procFilter: () => ({ names: ['llama-server*'], pids: () => server.pids() }),
+  // 리소스 표시가 볼 프로세스. 이미지 · 영상 · 소리 엔진은 addProcs 로 자기 것을 더한다
+  procFilter: () => ({ names: ['llama-server*', ...extraProcs.flatMap((p) => p.names || [])], pids: () => [...server.pids(), ...extraProcs.flatMap((p) => (p.pids ? p.pids() : []))] }),
+  addProcs(p) {
+    extraProcs.push(p);
+  },
+  busy,
   // 내장 엔진 전용(설정 화면, 엔진 설치, 가져오기)
   init,
   runtime,

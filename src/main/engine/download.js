@@ -37,26 +37,39 @@ async function pull(name, onProgress = () => {}, signal) {
 
   const dir = paths.ensure(paths.downloadsDir());
   const dest = path.join(dir, (f.sha256 || path.basename(f.file)).replace(/[^\w.-]/g, '_') + '.gguf');
-  let have = 0;
+  // 지난번에 다 받아 확인까지 끝냈는데 저장소로 옮기지 못한 파일이 있으면 그대로 쓴다
+  // (이 이름의 파일은 체크섬을 확인한 뒤에만 생긴다. 체크섬을 모르는 파일은 다시 받는다)
+  let ready = false;
   try {
-    have = (await fsp.stat(dest + '.part')).size;
+    ready = !!f.sha256 && (await fsp.stat(dest)).size === f.size;
   } catch {}
-  try {
-    const st = await fsp.statfs(dir);
-    const free = Number(st.bavail) * Number(st.bsize);
-    if (free < f.size - have + SPARE_BYTES) throw new Error(`디스크 공간이 부족합니다. 필요 ${gb(f.size - have)} + 여유 1GB, 남은 공간 ${gb(free)}.`);
-  } catch (e) {
-    if (/디스크 공간/.test(e.message)) throw e;
+  if (!ready) {
+    let have = 0;
+    try {
+      have = (await fsp.stat(dest + '.part')).size;
+    } catch {}
+    try {
+      const st = await fsp.statfs(dir);
+      const free = Number(st.bavail) * Number(st.bsize);
+      if (free < f.size - have + SPARE_BYTES) throw new Error(`디스크 공간이 부족합니다. 필요 ${gb(f.size - have)} + 여유 1GB, 남은 공간 ${gb(free)}.`);
+    } catch (e) {
+      if (/디스크 공간/.test(e.message)) throw e;
+    }
+    await fetchFile({ url: f.url, dest, size: f.size, sha256: f.sha256, signal, onProgress: (p) => tell(p.phase, p.completed, f.size) });
   }
-
-  await fetchFile({ url: f.url, dest, size: f.size, sha256: f.sha256, signal, onProgress: (p) => tell(p.phase, p.completed, f.size) });
   tell('finalize', f.size, f.size);
   try {
     // 저장소에 넣으면서 GGUF 머리말을 읽어 본다(모델 파일이 맞는지)
     await store.add({ name, srcPath: dest, mode: 'move', sha256: f.sha256, source });
   } catch (e) {
-    await fsp.rm(dest, { force: true }).catch(() => {});
-    throw new Error('받은 파일을 모델로 읽지 못했습니다: ' + e.message);
+    if (e.code === 'EBADMODEL') {
+      await fsp.rm(dest, { force: true }).catch(() => {});
+      throw new Error('받은 파일을 모델로 읽지 못했습니다: ' + e.message);
+    }
+    // 파일에는 잘못이 없다(다른 프로그램이 잡고 있거나, 폴더에 쓸 수 없거나, 디스크가 가득 참): 받은 파일을 남겨 둔다.
+    // 예전에는 이때도 받은 파일을 지워서, 잠깐의 잠금 때문에 수십 GB 를 처음부터 다시 받아야 했다.
+    const kept = fs.existsSync(dest);
+    throw new Error(`받은 파일을 모델 폴더로 옮기지 못했습니다: ${e.message}` + (kept ? ' — 받은 파일은 남겨 두었으니, 다시 [설치]를 누르면 받지 않고 이어서 합니다.' : ''));
   }
   return true;
 }

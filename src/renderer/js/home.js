@@ -1,43 +1,37 @@
 import { api, h, clear, icon, fmtBytes, fmtCount, fmtCtx, timeAgo, toast, confirmDialog, modal, normName } from './util.js';
-import { store, navigate, refreshInstalled, installModel, cancelInstall, installEngine } from './app.js';
+import { store, navigate, refreshInstalled, installModel, cancelInstall, installEngine, dismissPullError } from './app.js';
 import { openAppSettings, openImportDialog } from './appsettings.js';
 import { vramGB, ramGB, gpuShort, hwSummary } from './hw.js';
+import { kindTabs } from './kinds.js';
 
 const Fit = window.Fit; // shared/fit.js — 메인 프로세스와 같은 계산
+const Facets = window.Facets; // shared/facets.js — 순위표 필터의 규칙
 const GiB = 1024 ** 3;
 const ENGINE_PHASE = { download: '내려받는 중', verify: '받은 파일 확인 중', extract: '압축 푸는 중', check: '실행 확인 중' };
 
 // 고른 양자화 파일이 메모리에 어떻게 들어가는지(shared/fit.js 의 fitOf 결과)
 const FIT = {
   gpu: { label: 'GPU에 전부 올라감', cls: 'good', tip: '모델 전체가 VRAM에 들어가고 긴 컨텍스트를 쓸 여유도 있습니다.' },
-  tight: { label: 'GPU 탑재 · 빠듯', cls: 'warn', tip: 'VRAM에 들어가지만 여유가 적습니다. 긴 컨텍스트나 다른 GPU 작업과 함께 쓰면 일부가 CPU로 넘어갈 수 있습니다.' },
+  tight: { label: 'GPU에 올라감 · 빠듯', cls: 'warn', tip: 'VRAM에 들어가지만 여유가 적습니다. 긴 컨텍스트나 다른 GPU 작업과 함께 쓰면 일부가 CPU로 넘어갈 수 있습니다.' },
   partial: { label: '일부 CPU 사용 · 느림', cls: 'bad', tip: 'VRAM보다 커서 일부가 CPU/RAM에서 돕니다. 돌아가지만 속도가 크게 떨어집니다.' },
   heavy: { label: '대부분 CPU · 매우 느림', cls: 'bad', tip: 'VRAM보다 훨씬 커서 대부분이 CPU/RAM에서 돕니다. 돌아가기는 하지만 답이 아주 느리게 나옵니다.' },
   cpu: { label: 'CPU로 실행', cls: 'good', tip: '그래픽카드 없이 CPU와 RAM으로 돌립니다. 이 정도 크기는 CPU만으로도 쓸 만한 속도가 나옵니다.' },
   cpuslow: { label: 'CPU로 실행 · 매우 느림', cls: 'bad', tip: '그래픽카드 없이 돌리기에는 큰 모델입니다. 돌아가기는 하지만 답이 아주 느리게 나옵니다.' },
   no: { label: '못 돌림 · 메모리 부족', cls: 'no', tip: '' },
 };
-const BASIS = { arena: 'LMArena 평가 점수', estimated: '같은 계열 모델의 LMArena 점수에서 추정', inherited: '원본 모델의 LMArena 점수를 빌려 옴', none: '평가 기록이 없어 크기와 최신성으로 추정' };
+// 성능 점수의 근거(recommend.js 의 scoreParts.basis)
+const BASIS = {
+  arena: 'LMArena 종합 점수를 0~100으로 환산',
+  estimated: '같은 계열 모델의 LMArena 점수에서 크기 차이를 반영해 추정',
+  inherited: '원본 모델의 LMArena 점수를 빌려 와 조금 깎음',
+  none: '평가 기록이 없어 모델 크기와 나온 시기로 낮춰 잡음',
+};
 const CAPS = { tools: '도구 호출', vision: '이미지', thinking: '추론', audio: '오디오', video: '비디오' };
-// "VRAM ○GB 카드에 올라가는 것" 필터에 넣는 크기
-const VRAM_SIZES = [4, 6, 8, 12, 16, 24, 32, 48];
 // 이 PC 의 사양을 아직 모를 때(앱을 켠 직후 1~2초): 크기 제한 없이 고른다
 const NO_LIMIT = { mode: 'gpu', vramBytes: 4096 * GiB, ramBytes: 4096 * GiB };
 const pullNameOf = (it, quant) => `hf.co/${it.repo}:${quant}`;
-const SORTS = [
-  ['score', '종합 점수'],
-  ['arena', 'LMArena 종합'],
-  ['coding', 'LMArena 코딩'],
-  ['korean', 'LMArena 한국어'],
-  ['downloads', '인기(다운로드)'],
-  ['updated', '최신 갱신'],
-  ['size', '용량 작은 순'],
-];
-const FILTERS = [
-  ['tools', '도구 호출(에이전트)'],
-  ['vision', '이미지 입력'],
-  ['thinking', '추론'],
-];
+// 필터 묶음 이름 옆에 붙는 설명의 끝말(묶음 안에서 겹치는 방식)
+const KIND_HINT = { any: '여러 개를 고르면 그 가운데 하나라도 맞는 모델을 봅니다.', all: '여러 개를 고르면 모두 갖춘 모델만 봅니다.', one: '하나만 고릅니다. 다시 누르면 풀립니다.' };
 
 // 순위표 종류: 전체 / 검열 해제 개조판
 const LISTS = [
@@ -45,28 +39,29 @@ const LISTS = [
   ['unc', '미검열 모델'],
 ];
 
-// vram: 'all'(전부) | 'run'(이 PC 에서 돌아가는 것) | 'full'(이 PC 의 GPU 에 전부 올라가는 것) | 'v8'(VRAM 8GB 카드에 올라가는 것) …
+// 이름 검색어. 앱이 켜져 있는 동안만 기억한다 — 모델에 들어갔다 나와도 남아 있고, 앱을 다시 켜면 빈 칸이다.
+let lastQuery = '';
+const SEARCH_DELAY = 120; // 글자를 치는 동안 목록을 다시 그리기까지 기다리는 시간(ms)
+
+// sel: 고른 필터 조건과 이름 검색어(shared/facets.js 의 모양), open: 필터 판을 펴 두었는가
 function loadPrefs() {
   try {
-    const p = JSON.parse(localStorage.getItem('homePrefs') || '{}');
-    const filters = new Set(p.filters || []);
-    // 예전의 "GPU에 전부 올라가는 것만" 필터는 메모리 필터로 옮겼다
-    const vram = typeof p.vram === 'string' ? p.vram : filters.has('fit') ? 'full' : 'all';
-    filters.delete('fit');
-    return { sort: p.sort || 'score', filters, list: p.list === 'unc' ? 'unc' : 'rec', vram };
+    const p = JSON.parse(localStorage.getItem('homePrefs') || '{}') || {};
+    return { list: p.list === 'unc' ? 'unc' : 'rec', sel: { ...Facets.fromPrefs(p), q: lastQuery }, open: p.filterOpen !== false };
   } catch {
-    return { sort: 'score', filters: new Set(), list: 'rec', vram: 'all' };
+    return { list: 'rec', sel: { ...Facets.empty(), q: lastQuery }, open: true };
   }
 }
 
 export function mountHome(root) {
   const prefs = loadPrefs();
-  const savePrefs = () => localStorage.setItem('homePrefs', JSON.stringify({ sort: prefs.sort, filters: [...prefs.filters], list: prefs.list, vram: prefs.vram }));
+  const savePrefs = () => localStorage.setItem('homePrefs', JSON.stringify({ list: prefs.list, facets: { ...prefs.sel, q: '' }, filterOpen: prefs.open }));
 
   const statusBox = h('div', { class: 'status-chips' });
   const banner = h('div');
   const installedBox = h('div');
-  const recHead = h('div');
+  const recHead = h('div'); // 제목 줄과 갱신 상태(갱신 중에 자주 바뀐다: 한 번 만들어 두고 글자만 바꾼다)
+  const recControls = h('div'); // 목록 고르기와 필터
   const recList = h('div', { class: 'rec-list' });
   const progressEls = new Map(); // pull 진행 표시 DOM (이름별 여러 개)
   let pullKey = '';
@@ -80,9 +75,10 @@ export function mountHome(root) {
       'header',
       { class: 'topbar' },
       h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'sA'), h('div', null, h('div', { class: 'brand-name' }, 'sluAgent'), h('div', { class: 'brand-sub' }, '로컬 AI 모델 런처'))),
+      kindTabs('chat'),
       h('div', { class: 'topbar-right' }, statusBox, settingsBtn)
     ),
-    h('main', { class: 'home-main' }, banner, h('section', { class: 'sec' }, installedBox), h('section', { class: 'sec' }, recHead, recList))
+    h('main', { class: 'home-main' }, banner, h('section', { class: 'sec' }, installedBox), h('section', { class: 'sec' }, recHead, recControls, recList))
   );
   root.appendChild(view);
 
@@ -180,11 +176,17 @@ export function mountHome(root) {
     }
   }
 
+  // 달라졌을 때만 다시 그린다(창을 다시 누를 때마다 불리는데, 그때마다 안내 줄의 버튼을 새로 만들면 그 클릭이 먹히지 않는다)
+  let importKey = '';
   function refreshImportable() {
     api.imports
       .scan()
       .then((list) => {
-        importable = list.filter((x) => x.ok && !x.already);
+        const next = list.filter((x) => x.ok && !x.already);
+        const key = JSON.stringify(next.map((m) => [m.name, m.size]));
+        if (key === importKey) return;
+        importKey = key;
+        importable = next;
         renderBanner();
       })
       .catch(() => {});
@@ -197,18 +199,18 @@ export function mountHome(root) {
 
   // ---------- 이 PC 에서 돌아가는가 ----------
   const myBudget = () => (store.hw ? store.hw.budget : null);
-  // 표시 기준이 되는 메모리: 보통은 이 PC, "VRAM ○GB 카드" 필터를 고르면 그 크기의 그래픽카드(RAM 은 이 PC 와 같다고 본다)
-  function viewBudget() {
+  // 표시 기준이 되는 메모리: 보통은 이 PC, "VRAM ○GB 이하" 필터('v8' 등)를 고르면 그 크기의 그래픽카드(RAM 은 이 PC 와 같다고 본다)
+  function budgetFor(vram) {
     const mine = myBudget();
-    const m = /^v(\d+)$/.exec(prefs.vram);
+    const m = /^v(\d+)$/.exec(vram || '');
     if (m) return { mode: 'gpu', vramBytes: Number(m[1]) * GiB, ramBytes: mine ? mine.ramBytes : 16 * GiB, other: Number(m[1]) };
     return mine;
   }
+  const viewBudget = () => budgetFor(prefs.sel.vram);
 
   // 한 줄에 보여 줄 것: 어느 양자화 파일을 받을지와, 그것이 메모리에 어떻게 들어가는지
-  function rowOf(it) {
+  function rowOf(it, view = viewBudget()) {
     const mine = myBudget();
-    const view = viewBudget();
     const bpwOf = (v) => (it.paramsB > 0 ? Math.round(((v.sizeBytes * 8) / (it.paramsB * 1e9)) * 100) / 100 : 0);
     // 이미 설치했거나 받는 중인 양자화가 있으면 그것을 보여 준다
     const have = it.variants.find((v) => store.isInstalled(pullNameOf(it, v.quant)) || store.pulls.has(pullNameOf(it, v.quant)));
@@ -306,9 +308,12 @@ export function mountHome(root) {
         h('button', { class: 'btn ghost danger-text', title: '컴퓨터에서 제거', onClick: () => removeModel(m.name) }, icon('trash', 14), compact ? null : '제거')
       );
     }
+    // 지난 설치가 실패했으면 순위표의 그 줄에도 표시한다(이유는 마우스를 올리면, 그리고 "내 모델"의 알림에 나온다)
+    const err = row ? store.pullErrors.get(pullName) : null;
     return h(
       'div',
       { class: 'actions' },
+      err ? h('span', { class: 'pull-failed', title: err }, '설치 실패') : null,
       h('button', { class: 'btn', disabled: !store.backend.ready, title: store.backend.ready ? '' : '아직 준비 중입니다', onClick: () => (row ? installRow(row) : installModel(pullName)) }, icon('download', 14), '설치')
     );
   }
@@ -328,7 +333,9 @@ export function mountHome(root) {
     );
     // 설치 중인데 아직 목록에 없는 모델
     const pulling = [...store.pulls.keys()].filter((n) => !store.isInstalled(n));
-    if (!list.length && !pulling.length) {
+    // 설치하다 실패한 모델(다시 설치하거나 알림을 닫을 때까지 이유를 보여 준다)
+    const failed = [...store.pullErrors.keys()].filter((n) => !store.isInstalled(n) && !store.pulls.has(n));
+    if (!list.length && !pulling.length && !failed.length) {
       installedBox.appendChild(
         h(
           'div',
@@ -349,6 +356,18 @@ export function mountHome(root) {
     for (const name of pulling) {
       grid.appendChild(h('div', { class: 'model-card pulling' }, h('div', { class: 'mc-name', title: name }, name), h('div', { class: 'mc-meta' }, '설치 중'), progressNode(name)));
     }
+    for (const name of failed) {
+      grid.appendChild(
+        h(
+          'div',
+          { class: 'model-card failed' },
+          h('div', { class: 'mc-top' }, h('div', { class: 'mc-name', title: name }, name), h('button', { class: 'icon-btn', title: '이 알림 닫기', onClick: () => dismissPullError(name) }, icon('close', 14))),
+          h('div', { class: 'mc-meta bad' }, '설치 실패'),
+          h('div', { class: 'mc-error' }, store.pullErrors.get(name)),
+          actions(name)
+        )
+      );
+    }
     for (const m of list) {
       const sc = store.sessionCounts[m.name];
       const rank = rankOf.get(normName(m.name));
@@ -357,9 +376,16 @@ export function mountHome(root) {
         h(
           'div',
           { class: 'model-card' },
-          h('div', { class: 'mc-top' }, h('div', { class: 'mc-name', title: m.name }, m.name), rank ? h('span', { class: 'tag accent', title: '지금 순위표에서의 순위' }, `순위 #${rank}`) : null),
+          h(
+            'div',
+            { class: 'mc-top' },
+            h('div', { class: 'mc-name', title: m.name }, m.name),
+            m.missing ? h('span', { class: 'tag bad', title: '모델 파일이 있던 자리에 없습니다' }, '파일 없음') : rank ? h('span', { class: 'tag accent', title: '지금 순위표에서의 순위' }, `순위 #${rank}`) : null
+          ),
           h('div', { class: 'mc-meta' }, meta),
-          h('div', { class: 'mc-sub' }, sc ? `대화 ${sc.count}개 · 최근 ${timeAgo(sc.updatedAt)}` : '대화 없음'),
+          // 다른 곳의 파일을 가리키기만 하던 모델(다른 드라이브의 Ollama 폴더에서 가져온 것)은 그 파일을 지우면 이렇게 된다
+          m.missing ? h('div', { class: 'mc-error' }, '모델 파일을 찾을 수 없습니다. 가져온 원래 파일(Ollama 모델 폴더 등)을 지웠거나 옮긴 경우입니다. 제거한 뒤 다시 설치하세요.') : null,
+          h('div', { class: 'mc-sub', 'data-count': sc ? String(sc.count) : null, 'data-at': sc ? String(sc.updatedAt) : null }, sc ? `대화 ${sc.count}개 · 최근 ${timeAgo(sc.updatedAt)}` : '대화 없음'),
           actions(m.name)
         )
       );
@@ -368,24 +394,24 @@ export function mountHome(root) {
   }
 
   // ---------- 모델 순위 ----------
-  function sortedRows() {
-    let rows = viewItems(prefs.list === 'unc' ? store.recs?.uncensored : store.recs?.items).map(rowOf);
-    // 메모리 필터
-    if (prefs.vram === 'run') rows = rows.filter((r) => r.fitMine !== 'no');
-    else if (prefs.vram !== 'all') rows = rows.filter((r) => r.fit === 'gpu' || r.fit === 'tight');
-    for (const cap of ['tools', 'vision', 'thinking']) if (prefs.filters.has(cap)) rows = rows.filter((r) => r.it.capabilities.includes(cap));
-    const a = (r, k) => (r.it.arena && r.it.arena[k]) || 0;
-    const byScore = (x, y) => y.it.score - x.it.score;
-    const cmp = {
-      score: byScore,
-      arena: (x, y) => a(y, 'overall') - a(x, 'overall') || byScore(x, y),
-      coding: (x, y) => a(y, 'coding') - a(x, 'coding') || byScore(x, y),
-      korean: (x, y) => a(y, 'korean') - a(x, 'korean') || byScore(x, y),
-      downloads: (x, y) => (y.it.downloads || 0) - (x.it.downloads || 0),
-      updated: (x, y) => (y.it.updatedAt || 0) - (x.it.updatedAt || 0),
-      size: (x, y) => x.v.sizeBytes - y.v.sizeBytes,
-    }[prefs.sort];
-    return rows.sort(cmp || byScore);
+  // 순서는 언제나 성능 순위 그대로다(메인 프로세스가 매긴 rank). 화면에서는 조건으로 거르기만 한다.
+  // 지금 보는 목록과, 그 목록에 쓸 필터 묶음. rowsFor(vram): 그 크기의 그래픽카드 기준으로 만든 줄('' = 이 PC)
+  function facetState() {
+    const items = viewItems(prefs.list === 'unc' ? store.recs?.uncensored : store.recs?.items);
+    const { groups, ctx } = Facets.build(items);
+    const made = new Map();
+    const rowsFor = (vram) => {
+      const key = vram || '';
+      if (!made.has(key)) made.set(key, items.map((it) => rowOf(it, budgetFor(key))));
+      return made.get(key);
+    };
+    // 지금 목록에 없는 선택지(다른 목록에서 고른 "만든 곳" 등)는 버린다 — 보이지 않는 조건이 목록을 가리지 않게
+    if (items.length) prefs.sel = Facets.clean(prefs.sel, groups);
+    return { items, groups, ctx, rowsFor };
+  }
+
+  function filteredRows(fs = facetState()) {
+    return fs.rowsFor(prefs.sel.vram).filter((r) => Facets.passes(r, prefs.sel, fs.ctx));
   }
 
   function showScoreInfo() {
@@ -403,13 +429,15 @@ export function mountHome(root) {
           h('li', null, h('strong', null, 'Hugging Face GGUF'), ' — 인기·트렌딩 상위 모델과 잘 알려진 양자화 제공자의 모델. 파일 하나로 받을 수 있는 것만 싣습니다(파일 하나는 약 50GB까지라, 그보다 큰 모델은 빠집니다)'),
           h('li', null, h('strong', null, 'LMArena 리더보드'), ` — 사람 평가 기반 점수(종합·코딩·한국어)${r.arenaDate ? ', 기준일 ' + r.arenaDate : ''}`)
         ),
-        h('p', null, h('strong', null, '종합 점수'), ' = 품질 65% + 보조 지표 35%. 줄마다 점수 아래에 내역이 그대로 적혀 있습니다.'),
+        h('p', null, h('strong', null, '순위는 성능 점수 하나로만 매깁니다.'), ' 인기나 최근 갱신 여부, 내 PC에서 돌아가는지는 순위에 들어가지 않습니다. 그래서 위쪽에는 크고 좋은 모델이 오고, 내 PC로 돌릴 수 있는 모델은 한참 아래에 있을 수 있습니다.'),
         h(
           'ul',
           null,
-          h('li', null, '품질: LMArena 종합 점수를 0~100으로 환산. 평가가 없으면 같은 계열 점수에서 추정(≈ 표시)하거나 크기·최신성으로 보수적으로 추정'),
-          h('li', null, '보조 지표: 모델 크기 50% · 인기(다운로드·트렌딩) 30% · 최근 갱신 20%')
+          h('li', null, h('strong', null, 'LMArena 실측'), ' — 그 모델이 직접 평가받은 종합 점수를 0~100으로 환산(1100점 = 0, 공개 모델 1위 = 100)'),
+          h('li', null, h('strong', null, '추정'), ' — 같은 계열의 다른 크기 모델이 받은 점수에서 크기 차이를 반영해 추정하고 조금 깎음(≈ 표시)'),
+          h('li', null, h('strong', null, '평가 없음'), ' — 모델 크기와 나온 시기로 낮춰 잡음. 클수록, 새것일수록 높지만 평가받은 같은 급 모델보다는 아래에 둡니다(최고 63점)')
         ),
+        h('p', null, h('strong', null, '골라 보기'), '는 순위표 위의 이름 검색과 필터로 합니다. 조건을 여러 개 겹쳐 고를 수 있고, 걸러서 보더라도 순위 번호는 전체 순위 그대로입니다.'),
         h('p', null, h('strong', null, '이 PC에서 돌아가는지'), '는 순위와 따로, 파일 크기를 이 PC의 VRAM·RAM과 비교해 표시합니다.'),
         h(
           'ul',
@@ -425,146 +453,305 @@ export function mountHome(root) {
     });
   }
 
-  // 메모리 필터의 선택지(이 PC 의 사양에 따라 달라진다)
-  function vramOptions() {
-    const hw = store.hw;
-    const out = [
-      ['all', '전체 보기'],
-      ['run', '내 PC에서 돌릴 수 있는 것'],
-    ];
-    if (hw && hw.accel) out.push(['full', `내 그래픽카드(${vramGB(hw.accel.vramBytes)}GB)에 전부 올라가는 것`]);
-    for (const g of VRAM_SIZES) out.push(['v' + g, `VRAM ${g}GB 카드에 올라가는 것`]);
-    return out;
+  // 필터 영역에서 초점을 둘 수 있는 것마다 이름(data-fkey)을 붙여 둔다. 다시 그린 뒤 같은 이름을 찾아 초점을 돌려준다
+  // (키보드로 고르는 도중이나, 다른 창에 갔다 와서 목록이 새로 그려질 때 초점이 달아나지 않게).
+  const focusedKey = () => {
+    const a = document.activeElement;
+    return a && recControls.contains(a) ? a.dataset.fkey || '' : '';
+  };
+  function focusKey(key) {
+    if (!key) return false;
+    const el = [...recControls.querySelectorAll('[data-fkey]')].find((b) => b.dataset.fkey === key);
+    if (el) el.focus();
+    return !!el;
   }
 
+  // 고른 조건이 바뀌었을 때: 저장하고 필터와 목록을 다시 그린다. keys: 그린 뒤 초점을 둘 곳(앞에서부터 있는 것)
+  function applySel(next, ...keys) {
+    clearTimeout(searchTimer);
+    searchTimer = 0;
+    prefs.sel = next;
+    savePrefs();
+    renderRecControls();
+    renderRecList();
+    keys.some(focusKey);
+  }
+
+  // 목록 바꾸기(전체 순위 ↔ 미검열 모델). 고른 조건과 검색어는 그대로 둔다.
+  function switchList(key) {
+    if (prefs.list === key) return;
+    prefs.list = key;
+    savePrefs();
+    renderRecControls();
+    renderRecList();
+  }
+
+  // ---------- 이름으로 찾기 ----------
+  // 입력 칸은 한 번 만들어 그 자리에 둔다. 조건이 바뀔 때마다 필터 영역을 다시 그리는데, 그때 칸까지 새로 만들면
+  // 치는 도중에 초점과 한글 조합이 끊긴다.
+  let searchTimer = 0;
+  const hasQuery = () => Facets.queryWords(prefs.sel.q).length > 0;
+  // 검색어를 바꾼다(지우기 단추 · Esc · 요약의 꼬리표)
+  const setQuery = (text, ...keys) => applySel({ ...prefs.sel, q: text }, ...keys);
+  const redrawForQuery = () => {
+    clearTimeout(searchTimer);
+    searchTimer = 0;
+    renderRecControls();
+    renderRecList();
+  };
+  const nameInput = h('input', {
+    class: 'rec-search-input',
+    type: 'text',
+    placeholder: '이름으로 찾기',
+    'aria-label': '모델 이름으로 찾기',
+    'data-fkey': 'q',
+    maxlength: Facets.Q_MAX,
+    spellcheck: 'false',
+    autocomplete: 'off',
+    value: prefs.sel.q,
+    onInput: () => {
+      // 검색어는 곧바로 반영하고(그 사이에 다른 일로 화면이 다시 그려져도 친 글자가 지워지지 않게) 그리기만 조금 미룬다
+      prefs.sel = { ...prefs.sel, q: nameInput.value };
+      syncSearchBox();
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(redrawForQuery, SEARCH_DELAY);
+    },
+    onKeydown: (e) => {
+      if (e.isComposing) return; // 한글을 조합하는 중의 Enter·Esc 는 입력기가 쓴다
+      if (e.key === 'Enter') {
+        if (searchTimer) redrawForQuery();
+      } else if (e.key === 'Escape' && nameInput.value) {
+        e.preventDefault();
+        setQuery('', 'q');
+      }
+    },
+  });
+  const nameClear = h('button', { class: 'rec-search-clear', type: 'button', title: '검색어 지우기', 'aria-label': '검색어 지우기', hidden: true, onClick: () => setQuery('', 'q') }, icon('close', 12));
+  const nameBox = h(
+    'label',
+    { class: 'rec-search', title: '모델 이름 · 올린 곳 · 만든 곳으로 찾습니다. 띄어 쓰면 그 낱말이 모두 들어 있는 모델만 봅니다. (Ctrl+F)' },
+    icon('search', 14),
+    nameInput,
+    nameClear
+  );
+  // 칸의 글자와 지우기 단추를 지금 검색어에 맞춘다(모두 풀기처럼 칸 밖에서 검색어가 바뀌는 경우가 있다)
+  function syncSearchBox() {
+    lastQuery = prefs.sel.q;
+    if (nameInput.value !== prefs.sel.q) nameInput.value = prefs.sel.q;
+    nameClear.hidden = !prefs.sel.q;
+    nameBox.classList.toggle('on', hasQuery());
+  }
+  // Ctrl+F: 검색 칸으로 간다(확인 창이 떠 있을 때는 그 창이 키를 받는다)
+  const onFindKey = (e) => {
+    if (e.code !== 'KeyF' || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || document.querySelector('.overlay')) return;
+    e.preventDefault();
+    nameInput.focus();
+    nameInput.select();
+  };
+  document.addEventListener('keydown', onFindKey);
+
+  // 제목 줄과 갱신 상태. 한 번 만들어 두고 글자만 바꾼다 — 순위를 갱신하는 동안 진행 문구가 자주 바뀌는데,
+  // 그때마다 버튼을 새로 만들면 누르는 도중의 클릭이 먹히지 않는다.
+  const recSub = h('span', { class: 'sec-sub' });
+  const recLoadingText = h('span');
+  const recLoading = h('span', { class: 'loading-text', hidden: true }, h('span', { class: 'spinner' }), recLoadingText);
+  const recRefreshBtn = h(
+    'button',
+    { class: 'btn ghost', onClick: () => api.recs.refresh().catch((e) => toast('갱신 실패: ' + e.message, 'error', 6000)) },
+    icon('refresh', 14),
+    '새로고침'
+  );
+  const recNote = h('div');
+  recHead.append(
+    h(
+      'div',
+      { class: 'sec-head' },
+      h('h2', null, '모델 순위'),
+      recSub,
+      h('button', { class: 'icon-btn', title: '순위 산정 방식', onClick: showScoreInfo }, icon('info', 16)),
+      h('div', { class: 'spacer' }),
+      recLoading,
+      recRefreshBtn
+    ),
+    recNote
+  );
+  let recNoteText = null;
   function renderRecHead() {
-    clear(recHead);
     const r = store.recs;
     const st = store.recsStatus;
-    const hw = store.hw;
-    // 그래픽카드가 없는 PC 에서는 "내 그래픽카드에…" 선택지가 없다
-    if (prefs.vram === 'full' && hw && !hw.accel) prefs.vram = 'run';
-    const view = viewBudget();
-    const sub = [];
-    if (hw) sub.push(view && view.other ? `VRAM ${view.other}GB 그래픽카드 기준으로 표시 중` : hwSummary(hw) + ' 기준');
+    const sub = ['성능 점수가 높은 순'];
     if (r) sub.push(r.seed ? '기본 목록' : `${timeAgo(r.updatedAt)} 갱신`);
+    recSub.textContent = sub.join(' · ');
+    recLoading.hidden = !st.loading;
+    recLoadingText.textContent = st.message || '갱신 중…';
+    recRefreshBtn.disabled = !!st.loading;
     const failed =
       r && r.sources
         ? Object.entries(r.sources)
             .filter(([, v]) => !v.ok)
-            .map(([k, v]) => (({ hf: 'Hugging Face', arena: 'LMArena', uncensored: '미검열 목록' })[k] || k) + (v.usedPrevious ? '(이전 점수 사용)' : ''))
+            .map(([k, v]) => (({ hf: 'Hugging Face', arena: 'LMArena', uncensored: '미검열 목록' })[k] || k) + (v.usedPrevious ? (k === 'arena' ? '(지난번 점수 사용)' : '(지난번 목록 사용)') : ''))
         : [];
+    const note = st.error
+      ? ['bad', '순위를 갱신하지 못했습니다: ' + st.error + (r ? ' (이전 목록을 표시합니다)' : '')]
+      : failed.length
+      ? ['warn', '일부 소스를 불러오지 못했습니다: ' + failed.join(', ')]
+      : null;
+    const text = note ? note.join('|') : '';
+    if (text !== recNoteText) {
+      recNoteText = text;
+      clear(recNote);
+      if (note) recNote.appendChild(h('div', { class: 'note ' + note[0] }, note[1]));
+    }
+  }
 
-    const select = h(
-      'select',
-      {
-        class: 'select',
-        onChange: (e) => {
-          prefs.sort = e.target.value;
-          savePrefs();
-          renderRecList();
-        },
-      },
-      SORTS.map(([v, l]) => h('option', { value: v, selected: prefs.sort === v }, l))
-    );
-    const vramSelect = h(
-      'select',
-      {
-        class: 'select vram-select' + (prefs.vram !== 'all' ? ' on' : ''),
-        title: '메모리 크기로 거르기',
-        onChange: (e) => {
-          prefs.vram = e.target.value;
-          savePrefs();
-          renderRecHead();
-          renderRecList();
-        },
-      },
-      vramOptions().map(([v, l]) => h('option', { value: v, selected: prefs.vram === v }, l))
-    );
-    recHead.appendChild(
-      h(
-        'div',
-        { class: 'sec-head' },
-        h('h2', null, '모델 순위'),
-        h('span', { class: 'sec-sub' }, sub.join(' · ')),
-        h('button', { class: 'icon-btn', title: '순위 산정 방식', onClick: showScoreInfo }, icon('info', 16)),
-        h('div', { class: 'spacer' }),
-        st.loading ? h('span', { class: 'loading-text' }, h('span', { class: 'spinner' }), st.message || '갱신 중…') : null,
+  // 목록 고르기(전체 / 미검열) · 이름 검색 · 필터 판. 맨 윗줄의 뼈대는 한 번 만들어 두고 안쪽만 다시 그린다(검색 칸을 그 자리에 두려고).
+  const ctlTabs = h('div', { class: 'seg', role: 'tablist' });
+  const ctlBasis = h('span', { class: 'rec-basis', hidden: true });
+  const ctlToggle = h('span', { class: 'slot' });
+  const ctlPanel = h('div'); // 필터 판 · 고른 조건 요약 · 안내 줄
+  recControls.append(h('div', { class: 'rec-controls' }, ctlTabs, ctlBasis, h('div', { class: 'rec-tools' }, nameBox, ctlToggle)), ctlPanel);
+
+  // 필터 판은 조건 묶음마다 한 줄이고, 선택지 옆 숫자는 그것을 골랐을 때 보이는 모델 수다(검색한 이름 안에서 센다).
+  function renderRecControls() {
+    const hadFocus = focusedKey();
+    const r = store.recs;
+    const hw = store.hw;
+    const fs = facetState();
+    const view = viewBudget();
+    const on = Facets.active(prefs.sel, fs.groups);
+    const named = hasQuery();
+    syncSearchBox();
+    clear(ctlTabs).append(
+      ...LISTS.map(([key, label]) =>
         h(
           'button',
           {
-            class: 'btn ghost',
-            disabled: st.loading,
-            onClick: () => api.recs.refresh().catch((e) => toast('갱신 실패: ' + e.message, 'error', 6000)),
+            class: 'seg-btn' + (prefs.list === key ? ' on' : ''),
+            role: 'tab',
+            'aria-selected': prefs.list === key ? 'true' : 'false',
+            'data-fkey': 'list:' + key,
+            onClick: () => switchList(key),
           },
-          icon('refresh', 14),
-          '새로고침'
+          label,
+          key === 'unc' && r?.uncensored?.length ? h('span', { class: 'seg-count' }, String(r.uncensored.length)) : null
         )
       )
     );
-    recHead.appendChild(
+    ctlBasis.hidden = !hw;
+    ctlBasis.textContent = !hw ? '' : view && view.other ? `VRAM ${view.other}GB 그래픽카드 기준으로 표시 중` : `${hwSummary(hw)} 기준으로 표시`;
+    // 창이 좁아 글자가 줄어들었을 때도 마우스를 올리면 전부 보인다
+    ctlBasis.title = `${ctlBasis.textContent} — 모델이 돌아가는지(빠르게 · 느리게 · 못 돌림)를 표시하는 기준입니다. 순위와는 상관없습니다.`;
+    clear(ctlToggle).appendChild(
       h(
-        'div',
-        { class: 'rec-controls' },
+        'button',
+        {
+          class: 'btn ghost filter-toggle' + (on.length ? ' on' : ''),
+          'aria-expanded': prefs.open ? 'true' : 'false',
+          'data-fkey': 'toggle',
+          title: prefs.open ? '필터 접기' : '필터 펴기',
+          onClick: () => {
+            prefs.open = !prefs.open;
+            savePrefs();
+            renderRecControls();
+            focusKey('toggle');
+          },
+        },
+        icon('filter', 14),
+        '필터',
+        on.length ? h('span', { class: 'seg-count' }, String(on.length)) : null,
+        icon(prefs.open ? 'up' : 'down', 14)
+      )
+    );
+    clear(ctlPanel);
+    if (prefs.open && fs.items.length) {
+      const counts = Facets.counts(prefs.sel, fs.groups, fs.ctx, fs.rowsFor);
+      ctlPanel.appendChild(
         h(
           'div',
-          { class: 'seg', role: 'tablist' },
-          LISTS.map(([key, label]) =>
+          { class: 'facets' },
+          fs.groups.map((g) => {
+            const picked = g.kind === 'one' ? (prefs.sel[g.key] ? [prefs.sel[g.key]] : []) : prefs.sel[g.key];
+            const tip = [g.key === 'pc' && hw ? `${hwSummary(hw)} 기준입니다.` : g.tip, KIND_HINT[g.kind]].filter(Boolean).join(' ');
+            return h(
+              'div',
+              { class: 'facet' },
+              h('div', { class: 'facet-label', title: tip }, g.label),
+              h(
+                'div',
+                { class: 'facet-opts', role: 'group', 'aria-label': g.label },
+                g.options.map(([value, label, optTip]) => {
+                  const isOn = picked.includes(value);
+                  const n = (counts[g.key] && counts[g.key][value]) || 0;
+                  const key = g.key + ':' + value;
+                  return h(
+                    'button',
+                    {
+                      class: 'chip toggle fopt' + (isOn ? ' on' : '') + (!n && !isOn ? ' zero' : ''),
+                      'aria-pressed': isOn ? 'true' : 'false',
+                      'data-facet': key,
+                      'data-fkey': key,
+                      title: optTip || null,
+                      onClick: () => applySel(Facets.toggle(prefs.sel, g, value), key),
+                    },
+                    label,
+                    h('span', { class: 'fcount' }, String(n))
+                  );
+                })
+              )
+            );
+          })
+        )
+      );
+    }
+    // 고른 조건 요약: 필터 판을 접어 두어도 무엇이 걸려 있는지 보인다. 검색어도 조건 하나로 적는다.
+    if (on.length || named) {
+      ctlPanel.appendChild(
+        h(
+          'div',
+          { class: 'facet-summary' },
+          h('span', { class: 'facet-total' }, h('strong', null, `${filteredRows(fs).length}개`), ` / 전체 ${fs.items.length}개`),
+          named
+            ? h(
+                'button',
+                { class: 'chip toggle on fsel', title: '이름 검색 풀기', 'data-fkey': 'sel:q', onClick: () => setQuery('', 'sel:0', 'q') },
+                h('span', { class: 'fsel-text' }, `이름 · ${prefs.sel.q.trim()}`),
+                icon('close', 12)
+              )
+            : null,
+          // 조건 하나를 풀면 그 자리에 온 다음 조건(없으면 앞의 것, 그것도 없으면 필터 단추)에 초점을 둔다
+          on.map((a, i) =>
             h(
               'button',
               {
-                class: 'seg-btn' + (prefs.list === key ? ' on' : ''),
-                role: 'tab',
-                'aria-selected': prefs.list === key ? 'true' : 'false',
-                onClick: () => {
-                  if (prefs.list === key) return;
-                  prefs.list = key;
-                  savePrefs();
-                  renderRecHead();
-                  renderRecList();
-                },
+                class: 'chip toggle on fsel',
+                title: '이 조건 풀기',
+                'data-fkey': 'sel:' + i,
+                onClick: () => applySel(Facets.toggle(prefs.sel, a.group, a.value), 'sel:' + i, 'sel:' + (i - 1), 'sel:q', 'toggle'),
               },
-              label,
-              key === 'unc' && r?.uncensored?.length ? h('span', { class: 'seg-count' }, String(r.uncensored.length)) : null
+              `${a.group.label} · ${a.label}`,
+              icon('close', 12)
             )
-          )
-        ),
-        h('label', { class: 'sort-label' }, '메모리', vramSelect),
-        FILTERS.map(([key, label]) =>
-          h(
-            'button',
-            {
-              class: 'chip toggle' + (prefs.filters.has(key) ? ' on' : ''),
-              onClick: () => {
-                prefs.filters.has(key) ? prefs.filters.delete(key) : prefs.filters.add(key);
-                savePrefs();
-                renderRecHead();
-                renderRecList();
-              },
-            },
-            label
-          )
-        ),
-        h('div', { class: 'spacer' }),
-        h('label', { class: 'sort-label' }, '정렬', select)
-      )
-    );
+          ),
+          h('button', { class: 'btn ghost small', 'data-fkey': 'clear', onClick: () => applySel(Facets.empty(), 'toggle') }, '조건 모두 풀기')
+        )
+      );
+    }
     if (view && view.other) {
-      recHead.appendChild(
+      ctlPanel.appendChild(
         h('div', { class: 'note info' }, `VRAM ${view.other}GB 그래픽카드에 전부 올라가는 모델만, 그 크기에 맞는 양자화 파일로 보여 줍니다. 이 PC에서 못 돌리는 것은 따로 표시합니다.`)
       );
     }
     if (prefs.list === 'unc') {
-      recHead.appendChild(
+      ctlPanel.appendChild(
         h('div', { class: 'note info' }, '거부 응답을 제거한 개조판입니다. 개조판은 따로 평가받지 않아 점수는 원본 모델 기준 추정치이고, 원본보다 품질이 조금 떨어질 수 있습니다.')
       );
     }
-    if (st.error) recHead.appendChild(h('div', { class: 'note bad' }, '순위를 갱신하지 못했습니다: ' + st.error + (r ? ' (이전 목록을 표시합니다)' : '')));
-    else if (failed.length) recHead.appendChild(h('div', { class: 'note warn' }, '일부 소스를 불러오지 못했습니다: ' + failed.join(', ')));
+    // 초점이 이 영역에 있었으면 같은 자리에 돌려준다(사라진 선택지였다면 필터 단추로)
+    if (hadFocus && !focusKey(hadFocus)) focusKey('toggle');
   }
 
   function arenaNode(it) {
-    if (!it.arena) return h('div', { class: 'arena none', title: 'LMArena에 평가 기록이 없어 크기·최신성으로 추정했습니다.' }, '평가 없음');
+    if (!it.arena) return h('div', { class: 'arena none', title: 'LMArena에 평가 기록이 없어, 모델 크기와 나온 시기로 낮춰 잡은 점수입니다.' }, '평가 없음 · 크기로 추정');
     const a = it.arena;
     const pre = a.estimated ? '≈' : '';
     const extra = [a.coding ? `코딩 ${pre}${a.coding}` : null, a.korean ? `한국어 ${pre}${a.korean}` : null].filter(Boolean).join(' · ');
@@ -605,7 +792,61 @@ export function mountHome(root) {
     return out;
   }
 
+  // 목록을 다시 그린다. 조건을 걸어 목록이 짧아지면 화면 전체가 짧아져 스크롤이 위로 튀는데(방금 누른 필터가
+  // 눈앞에서 달아난다), 그럴 때는 보던 자리가 유지되도록 목록 아래에 그만큼 빈 자리를 둔다.
   function renderRecList() {
+    const scroller = recList.closest('.home-main');
+    const top = scroller ? scroller.scrollTop : 0;
+    recList.style.minHeight = '';
+    drawRecList();
+    if (!scroller || top <= 0) return;
+    const max = scroller.scrollHeight - scroller.clientHeight;
+    if (max < top) recList.style.minHeight = Math.ceil(recList.offsetHeight + top - max) + 'px';
+    if (scroller.scrollTop !== top) scroller.scrollTop = top;
+  }
+
+  // 보여 줄 모델이 하나도 없을 때의 안내. 이름으로 찾다가 비었으면 왜 없는지와 다음에 할 일을 알려 준다.
+  function emptyList(r, fs) {
+    if (prefs.list === 'unc' && !(r.uncensored || []).length) return h('div', { class: 'empty' }, '미검열 모델 목록을 아직 받아오지 못했습니다. 위의 새로고침을 눌러 보세요.');
+    const filtered = Facets.active(prefs.sel, fs.groups).length > 0;
+    if (!hasQuery()) {
+      return h(
+        'div',
+        { class: 'empty' },
+        filtered ? '고른 조건을 모두 만족하는 모델이 없습니다. ' : '목록이 비어 있습니다. 위의 새로고침을 눌러 보세요.',
+        filtered ? h('button', { class: 'btn small', onClick: () => applySel(Facets.empty()) }, '조건 모두 풀기') : null
+      );
+    }
+    const q = prefs.sel.q.trim();
+    const byName = (list) => viewItems(list).filter((it) => Facets.matchesName(it, q)).length;
+    const here = fs.items.filter((it) => Facets.matchesName(it, q)).length;
+    // 이름은 맞는데 함께 고른 다른 조건에 걸린 경우
+    if (here) {
+      return h(
+        'div',
+        { class: 'empty' },
+        `검색어 "${q}"에 맞는 모델은 ${here}개 있지만, 함께 고른 조건에는 맞지 않습니다. `,
+        h('button', { class: 'btn small', onClick: () => applySel({ ...Facets.empty(), q: prefs.sel.q }, 'q') }, '다른 조건 풀기')
+      );
+    }
+    // 이 목록에는 없다: 다른 목록(전체 순위 ↔ 미검열 모델)에 있으면 그리로 보낸다
+    const [otherKey, otherLabel] = LISTS.find(([key]) => key !== prefs.list);
+    const there = byName(otherKey === 'unc' ? r.uncensored : r.items);
+    return h(
+      'div',
+      { class: 'empty' },
+      h(
+        'div',
+        { class: 'empty-row' },
+        `검색어 "${q}"에 맞는 모델이 이 목록에 없습니다.`,
+        there ? h('button', { class: 'btn small primary', onClick: () => switchList(otherKey) }, `${otherLabel}에서 ${there}개 보기`) : null,
+        h('button', { class: 'btn small', onClick: () => setQuery('', 'q') }, '검색어 지우기')
+      ),
+      there ? null : h('div', { class: 'empty-hint' }, '순위표에는 Hugging Face에서 많이 쓰이는 대화 모델(LLM)만 실립니다. 순위에 들지 못한 모델과, 이미지나 영상을 만드는 모델은 여기에 없습니다.')
+    );
+  }
+
+  function drawRecList() {
     clear(recList);
     for (const set of progressEls.values()) set.clear();
     progressEls.clear();
@@ -616,32 +857,37 @@ export function mountHome(root) {
       recList.appendChild(h('div', { class: 'empty' }, h('span', { class: 'spinner' }), ' 순위를 불러오는 중…'));
       return;
     }
-    const rows = sortedRows();
+    const fs = facetState();
+    const rows = filteredRows(fs);
     if (!rows.length) {
-      const noData = prefs.list === 'unc' && !(r.uncensored || []).length;
-      recList.appendChild(h('div', { class: 'empty' }, noData ? '미검열 모델 목록을 아직 받아오지 못했습니다. 위의 새로고침을 눌러 보세요.' : '조건에 맞는 모델이 없습니다.'));
+      recList.appendChild(emptyList(r, fs));
       return;
     }
+    const day = (ts) => new Date(ts).toLocaleDateString('ko-KR');
     rows.forEach((row, i) => {
       const { it, v } = row;
-      // 종합 점수 순일 때는 걸러서 보더라도 원래 순위를 그대로 적는다
-      const rank = prefs.sort === 'score' ? it.rank || i + 1 : i + 1;
+      // 걸러서 보더라도 순위 번호는 전체 순위 그대로 적는다
+      const rank = it.rank || i + 1;
       const others = it.variants.map((x) => `${x.quant} ${fmtBytes(x.sizeBytes)}`).join(', ');
+      // 나온 때: 이 GGUF 가 처음 올라온 날("출시" 필터와 같은 기준). 그 날짜가 없는 예전 목록에서는 마지막 수정일
+      const released = Facets.releasedAt(it);
       const meta = [
         it.paramsB ? h('span', null, `${it.paramsB}B`) : null,
         h('span', { class: 'quant', title: `받을 수 있는 양자화 파일: ${others}` }, v.quant),
         h('span', null, fmtBytes(v.sizeBytes)),
         it.ctx ? h('span', null, `컨텍스트 ${fmtCtx(it.ctx)}`) : null,
-        it.downloads ? h('span', null, `↓ ${fmtCount(it.downloads)}`) : null,
-        it.updatedAt ? h('span', null, timeAgo(it.updatedAt)) : null,
+        it.downloads ? h('span', { title: 'Hugging Face에서 받아 간 횟수' }, `↓ ${fmtCount(it.downloads)}`) : null,
+        released
+          ? h(
+              'span',
+              { title: it.createdAt ? `Hugging Face에 처음 올라온 날 ${day(it.createdAt)}` + (it.updatedAt ? ` · 마지막 수정 ${day(it.updatedAt)}` : '') : `마지막 수정 ${day(released)}` },
+              timeAgo(released) + (it.createdAt ? ' 출시' : ' 수정')
+            )
+          : null,
       ].filter(Boolean);
       const unfit = row.fit === 'no' || (row.other && row.fitMine === 'no');
       const sp = it.scoreParts || {};
-      const partsTip = [
-        `종합 점수 ${it.score.toFixed(1)} = 품질 ${sp.quality} × 65% + 보조 지표 × 35%`,
-        `보조 지표 = 크기 ${sp.size} × 50% + 인기 ${sp.popularity} × 30% + 최신 ${sp.recency} × 20%`,
-        `품질 근거: ${BASIS[sp.basis] || BASIS.none}`,
-      ].join('\n');
+      const partsTip = [`성능 점수 ${it.score.toFixed(1)}점 (100점 만점)`, `근거: ${BASIS[sp.basis] || BASIS.none}`, '순위는 이 점수 하나로만 매깁니다.'].join('\n');
       recList.appendChild(
         h(
           'div',
@@ -671,7 +917,7 @@ export function mountHome(root) {
             { class: 'rec-score', title: partsTip },
             h('div', { class: 'score-num' }, it.score.toFixed(1)),
             h('div', { class: 'score-bar' }, h('div', { class: 'score-fill', style: { width: Math.min(100, it.score) + '%' } })),
-            sp.quality != null ? h('div', { class: 'score-parts' }, `품질 ${sp.quality} · 크기 ${sp.size} · 인기 ${sp.popularity} · 최신 ${sp.recency}`) : null,
+            h('div', { class: 'score-parts' }, '성능 점수'),
             arenaNode(it)
           ),
           h('div', { class: 'rec-actions' }, actions(row.pullName, { compact: true, row }))
@@ -680,10 +926,14 @@ export function mountHome(root) {
     });
   }
 
+  // 받는 중인 것과 실패 알림의 구성. 이것이 달라질 때만 목록을 다시 그린다(진행률은 그 자리에서 글자만 바꾼다)
+  const pullsKey = () => [...store.pulls.keys()].sort().join('|') + '#' + [...store.pullErrors.keys()].sort().join('|');
   function onPulls() {
-    const key = [...store.pulls.keys()].sort().join('|');
+    const key = pullsKey();
     if (key !== pullKey) {
       pullKey = key;
+      // 받기 시작한 양자화 파일이 그 줄에 표시되므로(돌아가는지 표시가 달라질 수 있다) 필터 옆의 개수도 다시 센다
+      renderRecControls();
       renderRecList();
       return;
     }
@@ -703,9 +953,10 @@ export function mountHome(root) {
       renderBanner();
     } else if (what === 'hw') {
       renderStatus();
-      renderRecHead();
+      renderRecControls();
       renderRecList();
     } else if (what === 'installed') {
+      renderRecControls();
       renderRecList();
       refreshImportable();
     }
@@ -713,6 +964,7 @@ export function mountHome(root) {
     else if (what === 'pulls') onPulls();
     else if (what === 'recs') {
       renderRecHead();
+      renderRecControls();
       renderRecList();
     } else if (what === 'recsStatus') renderRecHead();
   });
@@ -721,12 +973,22 @@ export function mountHome(root) {
   renderBanner();
   refreshImportable();
   renderRecHead();
-  pullKey = [...store.pulls.keys()].sort().join('|');
+  renderRecControls();
+  pullKey = pullsKey();
   renderRecList();
-  const tick = setInterval(renderRecHead, 60000);
+  // "N분 전" 글자는 1분마다 그 자리에서 고친다(버튼을 새로 만들지 않는다)
+  const tick = setInterval(() => {
+    renderRecHead();
+    for (const el of installedBox.querySelectorAll('.mc-sub[data-at]')) el.textContent = `대화 ${el.dataset.count}개 · 최근 ${timeAgo(Number(el.dataset.at))}`;
+  }, 60000);
+  // 다른 창에 다녀온 사이에 Ollama 쪽 모델이 늘거나 줄었을 수 있다
+  window.addEventListener('focus', refreshImportable);
 
   return () => {
     unsub();
     clearInterval(tick);
+    clearTimeout(searchTimer);
+    window.removeEventListener('focus', refreshImportable);
+    document.removeEventListener('keydown', onFindKey);
   };
 }

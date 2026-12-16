@@ -1,6 +1,6 @@
 // 앱 설정 창(엔진 정보·업데이트·설정)과 "Ollama 모델 가져오기" 창
-import { api, h, icon, fmtBytes, toast, modal } from './util.js';
-import { refreshBackend, refreshInstalled } from './app.js';
+import { api, h, icon, fmtBytes, toast, modal, confirmDialog } from './util.js';
+import { refreshBackend, refreshInstalled, refreshMediaStatus, installMediaEngine } from './app.js';
 import { hwDetail } from './hw.js';
 
 const IDLE_OPTIONS = [
@@ -25,8 +25,23 @@ const KV_OPTIONS = [
 
 const select = (options, value) => h('select', { class: 'select wide' }, options.map(([v, l]) => h('option', { value: String(v), selected: String(v) === String(value) }, l)));
 
+// 창을 여는 데 잠깐 걸린다(먼저 메인 프로세스에 물어본다). 그 사이에 버튼을 한 번 더 누르면 같은 창이 두 장 겹쳐 떴다.
+let busy = false;
+const once = (fn) => async () => {
+  if (busy) return;
+  busy = true;
+  try {
+    await fn();
+  } finally {
+    busy = false;
+  }
+};
+
 // 이 PC 의 Ollama 저장소에 있는 모델을 앱으로 가져온다(복사 없이 연결)
-export async function openImportDialog() {
+export const openImportDialog = once(showImportDialog);
+export const openAppSettings = once(showAppSettings);
+
+async function showImportDialog() {
   let list;
   try {
     list = await api.imports.scan();
@@ -52,7 +67,12 @@ export async function openImportDialog() {
     body: h(
       'div',
       null,
-      h('div', { class: 'info-body' }, h('p', null, '파일을 복사하지 않고 같은 파일을 가리키게만 합니다(하드링크). 디스크를 더 쓰지 않고, 나중에 Ollama 를 지워도 모델은 남습니다. 기존 대화도 그대로 이어집니다.')),
+      h(
+        'div',
+        { class: 'info-body' },
+        h('p', null, '파일을 복사하지 않고 같은 파일을 가리키게만 합니다(하드링크). 디스크를 더 쓰지 않고, 나중에 Ollama 를 지워도 모델은 남습니다. 기존 대화도 그대로 이어집니다.'),
+        h('p', { class: 'muted' }, 'Ollama 모델 폴더가 이 앱과 다른 드라이브에 있으면 그렇게 연결할 수 없어, 그 자리의 파일을 그대로 씁니다. 그런 모델은 Ollama 모델 폴더를 지우면 함께 사라집니다 — 해당하는 모델이 있으면 가져온 뒤에 알려 드립니다.')
+      ),
       h('div', { class: 'import-list' }, rows)
     ),
     actions: [
@@ -67,19 +87,37 @@ export async function openImportDialog() {
     const results = await api.imports.run(names);
     const done = results.filter((r) => r.ok);
     const failed = results.filter((r) => !r.ok);
-    const copied = done.filter((r) => r.link !== 'hardlink');
-    if (done.length) toast(`${done.length}개 모델을 가져왔습니다` + (copied.length ? ` (${copied.length}개는 연결 대신 원래 위치를 참조)` : ''), 'ok', 5000);
+    // 하드링크로 연결하지 못한 모델(다른 드라이브): Ollama 폴더의 파일을 그대로 가리킨다
+    const linked = done.filter((r) => r.link === 'reference');
+    if (done.length) toast(`${done.length}개 모델을 가져왔습니다`, 'ok', 5000);
     for (const f of failed) toast(`${f.name} 가져오기 실패: ${f.error}`, 'error', 8000);
+    refreshInstalled();
+    // 몇 초 뒤 사라지는 알림으로는 부족하다: 이 모델들은 Ollama 를 지우면 같이 없어진다
+    if (linked.length) {
+      await modal({
+        title: 'Ollama 모델 폴더를 지우면 안 되는 모델이 있습니다',
+        width: 560,
+        body: h(
+          'div',
+          { class: 'info-body' },
+          h('p', null, `아래 ${linked.length}개 모델은 Ollama 모델 폴더가 다른 드라이브에 있어 연결하지 못했습니다. 대신 그 자리의 파일을 그대로 씁니다.`),
+          h('ul', null, linked.map((r) => h('li', null, h('code', null, r.name)))),
+          h('p', null, h('strong', null, 'Ollama 프로그램은 지워도 되지만, Ollama 모델 폴더(.ollama)를 지우면 이 모델들도 함께 사라집니다.'), ' 폴더까지 지우려면 먼저 이 모델들을 이 앱의 순위표에서 다시 설치하세요.')
+        ),
+        actions: [{ label: '확인', value: true, kind: 'primary' }],
+      });
+    }
+    return;
   } catch (e) {
     toast('가져오기 실패: ' + e.message, 'error', 8000);
   }
   refreshInstalled();
 }
 
-export async function openAppSettings() {
-  let cfg, est, hw;
+async function showAppSettings() {
+  let cfg, est, hw, mst;
   try {
-    [cfg, est, hw] = await Promise.all([api.engine.config(), api.engine.status(), api.hw.get()]);
+    [cfg, est, hw, mst] = await Promise.all([api.engine.config(), api.engine.status(), api.hw.get(), api.media.status().catch(() => null)]);
   } catch (e) {
     toast('설정을 불러오지 못했습니다: ' + e.message, 'error', 6000);
     return;
@@ -124,9 +162,12 @@ export async function openAppSettings() {
   const checkBtn = h('button', { class: 'btn small', type: 'button' }, '업데이트 확인');
   const revertBtn = h('button', { class: 'btn small', type: 'button', hidden: !est.updated }, `시험한 버전(${est.pinnedBuild})으로 되돌리기`);
   updBox.append(checkBtn, revertBtn);
+  let goBtn = null; // [업데이트] 단추. 확인을 여러 번 눌러도 하나만 둔다(예전에는 누를 때마다 하나씩 늘었다)
   checkBtn.addEventListener('click', async () => {
     checkBtn.disabled = true;
     updNote.textContent = '확인하는 중…';
+    if (goBtn) goBtn.remove();
+    goBtn = null;
     try {
       const u = await api.engine.checkUpdate();
       // 안정 릴리스 이름(v1.1.0)과 그것이 가리키는 빌드(b12774)
@@ -135,19 +176,20 @@ export async function openAppSettings() {
       else if (!u.installable) updNote.textContent = `새 버전 ${name} 이(가) 있지만 ${u.reason}`;
       else {
         updNote.textContent = `새 버전 ${name} · ${String(u.publishedAt).slice(0, 10)} · ${u.label} · 내려받기 ${fmtBytes(u.downloadBytes, 0)}. 이 버전은 앱과 함께 시험한 것이 아니므로, 문제가 생기면 여기서 되돌릴 수 있습니다.`;
-        const goBtn = h('button', { class: 'btn small primary', type: 'button' }, `${u.latest} 으로 업데이트`);
-        goBtn.addEventListener('click', async () => {
-          goBtn.disabled = true;
+        const btn = h('button', { class: 'btn small primary', type: 'button' }, `${u.latest} 으로 업데이트`);
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
           try {
             await api.engine.update();
             closeDialog();
             toast('새 엔진을 내려받습니다. 진행 상태는 모델 목록 화면 위쪽에 나옵니다.', 'ok', 6000);
           } catch (e) {
             toast('업데이트를 시작하지 못했습니다: ' + e.message, 'error', 7000);
-            goBtn.disabled = false;
+            btn.disabled = false;
           }
         });
-        updBox.append(goBtn);
+        goBtn = btn;
+        updBox.append(btn);
       }
     } catch (e) {
       updNote.textContent = e.message;
@@ -166,6 +208,56 @@ export async function openAppSettings() {
       revertBtn.disabled = false;
     }
   });
+
+  // 이미지 · 영상 · 소리 엔진: 상태 · 설치 · 다시 설치 · 로그, 그리고 폴더 열기
+  const STATE = { ready: '설치됨', missing: '설치 안 됨', installing: '설치 중', error: '설치 실패' };
+  const WHAT = { sd: '이미지 · 영상', audio: '소리' };
+  const mediaLog = h('pre', { class: 'tool-pre', hidden: true, 'data-media-log': '' });
+  const mediaRows = Object.values((mst && mst.engines) || {}).map((e) => {
+    const custom = e.build === 'custom';
+    const act = h('button', { class: 'btn small', type: 'button', 'data-act': 'media-engine-install', 'data-engine': e.id, hidden: custom || e.state === 'installing' }, e.state === 'ready' ? '다시 설치' : `설치 (${fmtBytes(e.downloadBytes || 0, 0)})`);
+    act.addEventListener('click', async () => {
+      if (e.state === 'ready') {
+        const ok = await confirmDialog({ title: '엔진 다시 설치', message: `${e.name} 엔진을 지우고 다시 내려받습니다. 받아 둔 모델과 만든 결과는 그대로 둡니다.`, confirmLabel: '다시 설치' });
+        if (!ok) return;
+      }
+      act.disabled = true;
+      try {
+        if (e.state === 'ready') await api.media.reinstallEngine(e.id);
+        else await installMediaEngine(e.id);
+        refreshMediaStatus();
+        toast(`${e.name} 엔진을 내려받는 중입니다. 진행은 ${WHAT[e.id] || ''} 화면 위쪽에 나옵니다.`, 'ok', 6000);
+      } catch (err) {
+        toast('시작하지 못했습니다: ' + err.message, 'error', 7000);
+        act.disabled = false;
+      }
+    });
+    const log = h('button', { class: 'btn small', type: 'button', 'data-act': 'media-engine-log', 'data-engine': e.id }, '엔진 로그');
+    log.addEventListener('click', async () => {
+      const text = await api.media.engineLog(e.id).catch((err) => '로그를 읽지 못했습니다: ' + err.message);
+      mediaLog.textContent = text || '이 엔진을 아직 쓴 적이 없어 로그가 없습니다.';
+      mediaLog.hidden = false;
+    });
+    return [
+      h('div', { class: 'form-row', 'data-media-engine': e.id }, h('span', null, `${WHAT[e.id] || e.what || ''} — ${e.name} ${custom ? '' : e.build + ' · '}${e.label} · ${STATE[e.state] || e.state}`), act, log),
+      e.state === 'error' && e.error ? h('span', { class: 'hint bad' }, String(e.error)) : null,
+      e.gpuMissing ? h('span', { class: 'hint bad' }, '이 엔진이 그래픽카드를 찾지 못해 CPU로만 돌아갑니다. 그래픽 드라이버를 최신으로 올려 보세요.') : null,
+    ];
+  });
+  const folderBtn = (which, label) => {
+    const b = h('button', { class: 'btn small', type: 'button', 'data-act': 'media-folder', 'data-folder': which }, icon('folder', 13), label);
+    b.addEventListener('click', () => api.media.openFolder(which).catch((err) => toast('폴더를 열지 못했습니다: ' + err.message, 'error', 6000)));
+    return b;
+  };
+  const mediaSection = mst
+    ? [
+        h('div', { class: 'form-sep' }, '이미지 · 영상 · 소리 엔진'),
+        ...mediaRows.flat(),
+        mediaLog,
+        h('div', { class: 'form-row' }, folderBtn('outputs', '만든 결과'), folderBtn('models', '모델 파일'), folderBtn('loras', 'LoRA'), folderBtn('logs', '로그')),
+        h('span', { class: 'hint' }, '대화 · 이미지(영상) · 소리 엔진은 그래픽카드 메모리를 한 번에 하나만 씁니다 — 다른 것을 시작하면 쓰던 것을 먼저 내립니다. 쓰지 않을 때 내리는 시간은 위의 설정을 같이 씁니다. 소리 엔진(audio.cpp)은 이 PC 안(127.0.0.1)에서만 열립니다.'),
+      ]
+    : [];
 
   const body = h(
     'div',
@@ -188,9 +280,10 @@ export async function openAppSettings() {
     h('label', null, '쓰지 않을 때 모델을 내리는 시간', idle, h('span', { class: 'hint' }, '이 시간 동안 대화가 없으면 엔진 프로세스를 끝내 메모리를 비웁니다. 앱을 닫으면 항상 바로 끝냅니다.')),
     h('label', null, '기본 컨텍스트 길이', ctx, h('span', { class: 'hint' }, '대화 설정에서 따로 정하지 않았을 때 쓰는 값입니다. 길수록 메모리(VRAM 또는 RAM)를 더 씁니다.')),
     h('label', null, 'KV 캐시 형식', kv),
+    ...mediaSection,
     h('div', { class: 'form-sep' }, 'Ollama 에서 옮겨 오기'),
     h('div', { class: 'form-row' }, importBtn),
-    h('span', { class: 'hint' }, '예전에 Ollama 로 받아 둔 모델을 다시 내려받지 않고 가져옵니다. 가져온 뒤에는 Ollama 를 지워도 됩니다.')
+    h('span', { class: 'hint' }, '예전에 Ollama 로 받아 둔 모델을 다시 내려받지 않고 가져옵니다. 가져온 뒤에는 Ollama 프로그램을 지워도 됩니다(모델 폴더까지 지워도 되는지는 가져올 때 알려 드립니다).')
   );
   const pending = modal({
     title: '앱 설정',
@@ -206,7 +299,7 @@ export async function openAppSettings() {
     closeDialog(); // 설정 창을 닫고 가져오기 창을 연다
   });
   const save = await pending;
-  if (wantImport) return openImportDialog();
+  if (wantImport) return showImportDialog();
   if (save !== true) return;
   try {
     await api.engine.setConfig({ idleMinutes: Number(idle.value), defaultCtx: Number(ctx.value), kvType: kv.value });

@@ -8,6 +8,12 @@ const crypto = require('crypto');
 // 일부 템플릿은 도구 호출 id 가 짧은 영숫자여야 한다. 대화 파일의 id(UUID)를 한결같이 줄여서 쓴다.
 const shortId = (id) => 'c' + crypto.createHash('sha1').update(String(id || '')).digest('hex').slice(0, 8);
 
+// 반쪽짜리 글자(짝이 없는 서로게이트)를 '�' 로 바꾼다. 긴 글을 글자 수로 자르면 이모지 같은 글자의 가운데가 잘릴 수 있는데
+// (도구 결과 줄이기, 웹 글 자르기 등), 그런 글이 하나라도 섞인 요청은 엔진이 통째로 거절한다 — 그 대화는 무엇을 보내도 계속 실패했다.
+// (b12774 에 직접 보내 확인: HTTP 400 "json.exception.parse_error … surrogate U+D800..U+DBFF must be followed by U+DC00..U+DFFF")
+const wellFormed = (v) => (typeof v === 'string' && typeof v.toWellFormed === 'function' ? v.toWellFormed() : v);
+const cleanJson = (value) => JSON.stringify(value, (k, v) => wellFormed(v));
+
 // 백엔드 중립 메시지 → OpenAI 형식
 function toOpenAI(messages) {
   const out = [];
@@ -15,13 +21,13 @@ function toOpenAI(messages) {
     if (m.role === 'assistant') {
       const calls = m.toolCalls || [];
       if (!m.content && !calls.length) continue;
-      const o = { role: 'assistant', content: m.content || (calls.length ? null : '') };
-      if (calls.length) o.tool_calls = calls.map((c) => ({ id: shortId(c.id), type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args || {}) } }));
+      const o = { role: 'assistant', content: wellFormed(m.content) || (calls.length ? null : '') };
+      if (calls.length) o.tool_calls = calls.map((c) => ({ id: shortId(c.id), type: 'function', function: { name: c.name, arguments: cleanJson(c.args || {}) } }));
       out.push(o);
     } else if (m.role === 'tool') {
-      out.push({ role: 'tool', tool_call_id: shortId(m.callId), content: String(m.content ?? '') });
+      out.push({ role: 'tool', tool_call_id: shortId(m.callId), content: wellFormed(String(m.content ?? '')) });
     } else {
-      out.push({ role: m.role, content: m.content });
+      out.push({ role: m.role, content: wellFormed(m.content) });
     }
   }
   return out;
@@ -128,7 +134,7 @@ function createParser(onChunk) {
 
 // 글의 토큰 수(엔진의 /tokenize). server = { port, key }
 function countTokens(server, text) {
-  const data = Buffer.from(JSON.stringify({ content: String(text || '') }));
+  const data = Buffer.from(JSON.stringify({ content: wellFormed(String(text || '')) }));
   return new Promise((resolve, reject) => {
     const req = http.request(
       { host: '127.0.0.1', port: server.port, method: 'POST', path: '/tokenize', headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Authorization: 'Bearer ' + server.key } },
@@ -181,6 +187,10 @@ function chat(server, { messages, tools, think, thinkingToggle, sampling, reason
       { host: '127.0.0.1', port: server.port, method: 'POST', path: '/v1/chat/completions', headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Authorization: 'Bearer ' + server.key } },
       (res) => {
         res.setEncoding('utf8');
+        // 응답을 받는 도중에 엔진이 죽으면 'end' 가 오지 않는다. 어느 쪽이든 끝은 내야 한다(그대로 두면 화면이 영영 기다린다)
+        const cutOff = (e) => finish(reject, signal && signal.aborted ? abort() : new Error('엔진과의 연결이 끊겼습니다' + (e && e.message ? ': ' + e.message : '. 엔진이 중간에 멈췄을 수 있습니다(메모리 부족 등).')));
+        res.on('error', cutOff);
+        res.on('close', () => cutOff());
         if (res.statusCode !== 200) {
           let text = '';
           res.on('data', (d) => (text += d));
@@ -194,7 +204,6 @@ function chat(server, { messages, tools, think, thinkingToggle, sampling, reason
           if (!r.done && !r.finish) return finish(reject, new Error('엔진과의 연결이 중간에 끊겼습니다.'));
           finish(resolve, { stats: r.stats, toolCalls: r.toolCalls });
         });
-        res.on('error', (e) => finish(reject, signal && signal.aborted ? abort() : new Error('엔진과의 연결이 끊겼습니다: ' + e.message)));
       }
     );
     const onAbort = () => {

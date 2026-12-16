@@ -41,7 +41,9 @@ const GiB = 1024 ** 3;
       String(it.score).padStart(5),
       it.repo.padEnd(52).slice(0, 52),
       (it.paramsB + 'B').padStart(7),
-      `q${it.scoreParts.quality} s${it.scoreParts.size} p${it.scoreParts.popularity} r${it.scoreParts.recency}`.padEnd(18),
+      it.scoreParts.basis.padEnd(10),
+      (it.createdAt ? Math.round((Date.now() - it.createdAt) / 86400000) + '일' : '?').padStart(6),
+      String(it.maker || '').padEnd(14).slice(0, 14),
       cells.join('| '),
       it.arena ? `arena ${it.arena.estimated ? '≈' : ''}${it.arena.overall}` : '-',
       `(${it.variants.length}개 파일)`

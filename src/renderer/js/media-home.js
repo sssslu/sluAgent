@@ -1,0 +1,701 @@
+// 이미지 · 영상(· 소리) 홈: 엔진 설치 안내, 설치한 모델, 설치할 수 있는 모델 목록.
+// 대화 홈(home.js)과 같은 모양을 쓴다 — 위쪽의 종류 전환으로 오간다.
+import { api, h, clear, icon, fmtBytes, fmtCount, timeAgo, toast, confirmDialog } from './util.js';
+import { store, navigate, refreshMediaStatus, refreshMediaModels, installMediaEngine, installMediaModel, dismissMediaPullError } from './app.js';
+import { openAppSettings } from './appsettings.js';
+import { vramGB, ramGB, gpuShort, hwSummary } from './hw.js';
+import { kindTabs, kindOf, ENGINE_NAME, AUDIO_TASKS } from './kinds.js';
+
+const MediaFit = window.MediaFit; // shared/mediafit.js
+const MF = window.MediaFacets; // shared/mediafacets.js — 줄 세우기 · 이름 검색 · 필터의 규칙
+const SEARCH_DELAY = 120;
+const KIND_HINT = { any: '여러 개를 고르면 그 가운데 하나라도 맞는 모델을 보여 줍니다.', one: '하나만 고릅니다. 다시 누르면 풀립니다.' };
+const ENGINE_PHASE = { download: '내려받는 중', verify: '받은 파일 확인 중', extract: '압축 푸는 중', check: '실행 확인 중' };
+// 이 PC 에서 어떻게 도는가(파일 크기로 셈한 어림)
+export const MEDIA_FIT = {
+  gpu: { label: 'GPU에 전부 올라감', cls: 'good', tip: '모델 파일이 모두 그래픽카드 메모리에 들어갑니다.' },
+  tight: { label: 'GPU에 올라감 · 빠듯', cls: 'warn', tip: '그리는 모델은 그래픽카드에 올라가고, 글을 읽는 모델은 번갈아 올리거나 RAM에서 돕니다. 큰 그림이나 긴 영상은 느려질 수 있습니다.' },
+  partial: { label: '일부 CPU 사용 · 느림', cls: 'bad', tip: '그래픽카드 메모리보다 커서 일부가 RAM에서 돕니다. 돌아가지만 많이 느립니다.' },
+  cpu: { label: 'CPU로 실행', cls: 'good', tip: '그래픽카드 없이 CPU와 RAM으로 돌립니다. 이 정도 크기는 CPU만으로도 기다릴 만합니다.' },
+  cpuslow: { label: 'CPU로 실행 · 매우 느림', cls: 'bad', tip: '그래픽카드 없이 돌리기에는 큰 모델입니다. 한 장에 몇 분에서 몇십 분이 걸릴 수 있습니다.' },
+  no: { label: '못 돌림 · 메모리 부족', cls: 'no', tip: '이 PC의 메모리에 들어가지 않을 것으로 보입니다.' },
+};
+const TASKS = MF.TASK_LABEL;
+// 소리 모델은 파일이 하나라서 설명이 다르다
+const AUDIO_FIT_TIP = {
+  gpu: '모델 파일이 그래픽카드 메모리에 들어갑니다.',
+  tight: '그래픽카드 메모리에 빠듯하게 들어갑니다. 긴 소리는 느려질 수 있습니다.',
+  partial: '그래픽카드 메모리보다 커서 일부가 RAM에서 돕니다. 돌아가지만 많이 느립니다.',
+  cpu: '그래픽카드 없이 CPU와 RAM으로 돌립니다. 이 정도 크기는 CPU만으로도 기다릴 만합니다.',
+  cpuslow: '그래픽카드 없이 돌리기에는 큰 모델입니다. 짧은 소리 하나에도 오래 걸릴 수 있습니다.',
+  no: '이 PC의 메모리에 들어가지 않을 것으로 보입니다.',
+};
+const CHECKED = {
+  docs: '엔진 문서가 안내하는 파일이지만, 이 앱에서 실제로 돌려 확인하지는 못했습니다.',
+  community: '엔진 문서에 없는 변환 파일입니다. 이 앱에서 실제로 돌려 확인하지 못했습니다.',
+};
+const LICENSE = {
+  'apache-2.0': ['Apache 2.0', '상업적 이용을 포함해 자유롭게 쓸 수 있는 라이선스입니다.'],
+  mit: ['MIT', '상업적 이용을 포함해 자유롭게 쓸 수 있는 라이선스입니다.'],
+  'openrail++': ['OpenRAIL++', '쓰는 데 제한이 거의 없지만, 금지된 용도 목록이 있는 라이선스입니다.'],
+  'creativeml-openrail-m': ['OpenRAIL-M', '쓰는 데 제한이 거의 없지만, 금지된 용도 목록이 있는 라이선스입니다.'],
+  'qwen-research': ['연구용 라이선스', 'Qwen Research License — 연구 · 개인 용도로 쓰는 라이선스입니다. 상업적 이용은 따로 허락을 받아야 합니다.'],
+  'stabilityai-ai-community': ['Stability 커뮤니티', 'Stability AI Community License — 개인과 작은 규모의 사업은 무료로 쓸 수 있고, 큰 규모의 상업적 이용은 따로 계약해야 합니다.'],
+  'ltx-2-community-license-agreement': ['LTX 커뮤니티', 'LTX-2 Community License — 개인과 작은 규모의 사업은 무료로 쓸 수 있고, 큰 규모의 상업적 이용은 따로 계약해야 합니다.'],
+  'gpl-3.0': ['GPL 3.0', '자유롭게 쓸 수 있지만, 이 모델을 고쳐서 배포하면 같은 라이선스로 공개해야 합니다.'],
+};
+const baseOf = (p) => p.slice(p.lastIndexOf('/') + 1);
+// 모델 파일이 놓이는 자리(main 쪽 install.js 의 sdRel 과 같은 규칙)
+const relOf = (f) => `${f.category}/${f.repo.replace('/', '__')}/${baseOf(f.path)}`;
+export const modelIdOf = (item, quant) => `${item.engine || 'sd'}/${item.id}/${quant}`;
+
+export function mountMediaHome(root, kind) {
+  const K = kindOf(kind);
+  const engineId = K.engine;
+  const M = store.media;
+  const choice = new Map(); // 목록 항목 id -> 사용자가 고른 양자화
+  const isAudio = kind === 'audio';
+
+  const statusBox = h('div', { class: 'status-chips' });
+  const banner = h('div');
+  const installedBox = h('div');
+  const listHead = h('div');
+  const listBox = h('div', { class: 'rec-list' });
+  const progressEls = new Map(); // 모델 id -> 진행 표시를 고치는 함수들
+  let pullKey = '';
+  const settingsBtn = h('button', { class: 'icon-btn', title: '앱 설정', onClick: () => openAppSettings() }, icon('settings', 17));
+
+  const view = h(
+    'div',
+    { class: 'home media-home' },
+    h(
+      'header',
+      { class: 'topbar' },
+      h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'sA'), h('div', null, h('div', { class: 'brand-name' }, 'sluAgent'), h('div', { class: 'brand-sub' }, '로컬 AI 모델 런처'))),
+      kindTabs(kind),
+      h('div', { class: 'topbar-right' }, statusBox, settingsBtn)
+    ),
+    h('main', { class: 'home-main' }, banner, h('section', { class: 'sec' }, installedBox), h('section', { class: 'sec' }, listHead, listBox))
+  );
+  root.appendChild(view);
+
+  const engine = () => M.engines[engineId] || null;
+  const engineBusy = () => M.engineProgress[engineId] || (engine() && engine().state === 'installing' ? engine() : null);
+  const myModels = () => M.models.filter((m) => m.kind === kind);
+  const items = () => ((M.catalog && M.catalog.items) || []).filter((i) => i.kind === kind);
+  const budget = () => (store.hw ? store.hw.budget : null);
+  const installedById = (id) => M.models.find((m) => m.id === id) || null;
+
+  // ---------- 상단 상태 ----------
+  function renderStatus() {
+    clear(statusBox);
+    const e = engine();
+    const p = engineBusy();
+    const cls = !M.enginesLoaded || p ? 'idle' : e && e.state === 'ready' ? 'good' : 'bad';
+    const text = !M.enginesLoaded
+      ? '엔진 확인 중…'
+      : p
+      ? `엔진 내려받는 중 ${Math.round(p.percent || 0)}%`
+      : e && e.state === 'ready'
+      ? `엔진 · ${ENGINE_NAME[engineId] || engineId} ${e.version || ''}`.trim()
+      : e && e.state === 'error'
+      ? '엔진 설치 실패'
+      : '엔진 설치 필요';
+    statusBox.appendChild(h('div', { class: 'chip status ' + cls, title: e && e.state === 'ready' ? `${e.label || ''} · 빌드 ${e.build || ''}` : '' }, h('span', { class: 'dot' }), text));
+    const hw = store.hw;
+    if (hw) {
+      const t = hw.accel ? `${gpuShort(hw.accel.name)} · ${vramGB(hw.accel.vramBytes)}GB` : `CPU로 실행 · RAM ${ramGB(hw.ramBytes)}GB`;
+      statusBox.appendChild(h('div', { class: 'chip', title: '모델을 올리는 장치입니다. 앱 설정에서 엔진 종류를 바꿀 수 있습니다.' }, icon('cpu', 14), t));
+    }
+  }
+
+  // ---------- 엔진 설치 안내 ----------
+  function renderBanner() {
+    clear(banner);
+    if (!M.enginesLoaded) return;
+    const e = engine() || {};
+    const p = engineBusy();
+    if (p) {
+      const pct = Math.max(0, Math.min(100, p.percent || 0));
+      banner.appendChild(
+        h(
+          'div',
+          { class: 'banner info' },
+          h(
+            'div',
+            { class: 'banner-grow' },
+            h('div', null, h('strong', null, '엔진을 설치하는 중입니다. '), `${ENGINE_PHASE[p.phase] || '준비 중'} · ${pct.toFixed(0)}%` + (p.total ? ` · ${fmtBytes(p.completed)} / ${fmtBytes(p.total)}` : '')),
+            h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: pct + '%' } }))
+          ),
+          h('button', { class: 'btn', onClick: () => api.media.cancelEngine(engineId).catch(() => {}) }, '취소')
+        )
+      );
+      return;
+    }
+    if (e.state !== 'ready') {
+      const bad = e.state === 'error';
+      banner.appendChild(
+        h(
+          'div',
+          { class: 'banner ' + (bad ? 'bad' : 'warn') },
+          h(
+            'div',
+            null,
+            h('strong', null, bad ? '엔진 설치에 실패했습니다. ' : `${K.engineWhat}이 아직 없습니다. `),
+            bad ? String(e.error || '') + ' ' : '',
+            `${ENGINE_NAME[engineId] || engineId} 엔진(${e.label || ''}, 약 ${fmtBytes(e.downloadBytes || 0, 0)})을 한 번 내려받으면 됩니다. 받다가 끊겨도 이어서 받습니다. 모델은 엔진보다 먼저 받아 두어도 됩니다.`
+          ),
+          h('button', { class: 'btn primary', 'data-act': 'install-engine', onClick: () => installMediaEngine(engineId) }, icon('download', 14), bad ? '다시 시도' : '엔진 내려받기')
+        )
+      );
+      return;
+    }
+    if (e.gpuMissing) {
+      banner.appendChild(
+        h('div', { class: 'banner warn' }, h('div', null, h('strong', null, '엔진이 그래픽카드를 찾지 못했습니다. '), '그래픽카드 드라이버를 최신으로 올리거나, 앱 설정에서 엔진 종류를 바꿔 보세요. 지금은 CPU로 돌아가 많이 느립니다.'))
+      );
+    }
+  }
+
+  // ---------- 설치 진행 표시 ----------
+  function progressNode(id) {
+    const bar = h('div', { class: 'bar-fill' });
+    const label = h('span', { class: 'pull-text' });
+    const node = h(
+      'div',
+      { class: 'pull' },
+      h('div', { class: 'pull-row' }, label, h('button', { class: 'icon-btn', title: '설치 취소', onClick: () => api.media.cancelInstall(id).catch(() => {}) }, icon('close', 14))),
+      h('div', { class: 'bar' }, bar)
+    );
+    const update = (st) => {
+      const pct = Math.max(0, Math.min(100, st.percent || 0));
+      bar.style.width = pct + '%';
+      let text;
+      if (st.waiting) text = '같은 파일을 받는 다른 설치를 기다리는 중…';
+      else if (st.phase === 'verify') text = '무결성 확인 중…';
+      else if (st.phase === 'finalize') text = '마무리 중…';
+      else if (st.total > 0 && pct < 100) text = `${pct.toFixed(pct < 10 ? 1 : 0)}% · ${fmtBytes(st.completed)} / ${fmtBytes(st.total)}` + (st.count > 1 ? ` · 파일 ${Math.max(1, st.index)}/${st.count}` : '');
+      else if (st.total > 0) text = '마무리 중…';
+      else text = '준비 중…';
+      label.textContent = text;
+    };
+    update(M.pulls.get(id) || {});
+    if (!progressEls.has(id)) progressEls.set(id, new Set());
+    progressEls.get(id).add(update);
+    return node;
+  }
+
+  async function removeModel(m) {
+    const ok = await confirmDialog({
+      title: '모델 제거',
+      message: h(
+        'div',
+        null,
+        h('p', null, h('code', null, `${m.name} · ${m.quant}`), ` (${fmtBytes(m.bytes)}) 을(를) 이 컴퓨터에서 삭제합니다.`),
+        h('p', { class: 'muted' }, isAudio ? '만든 결과는 지워지지 않습니다.' : '다른 모델과 같이 쓰는 파일(글 인코더 · VAE)은 그 모델이 남아 있는 동안 지우지 않습니다. 만든 결과는 지워지지 않습니다.')
+      ),
+      confirmLabel: '제거',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const r = await api.media.remove(m.id);
+      toast(`${m.name} 제거됨` + (r && r.freed ? ` · ${fmtBytes(r.freed)} 비움` : ''), 'ok');
+      refreshMediaModels();
+    } catch (e) {
+      toast('제거 실패: ' + e.message, 'error', 6000);
+    }
+  }
+
+  // ---------- 내 모델 ----------
+  function renderInstalled() {
+    clear(installedBox);
+    const list = myModels();
+    const total = list.reduce((s, m) => s + (m.bytes || 0), 0);
+    installedBox.appendChild(h('div', { class: 'sec-head' }, h('h2', null, `내 ${K.label} 모델`), h('span', { class: 'sec-sub' }, M.modelsLoaded ? `${list.length}개 설치됨${list.length ? ' · 디스크 ' + fmtBytes(total) : ''}` : '')));
+    const pulling = [...M.pulls.values()].filter((p) => p.kind === kind && !installedById(p.id));
+    const failed = [...M.pullErrors.keys()].filter((id) => !installedById(id) && !M.pulls.has(id) && itemOfId(id));
+    if (!list.length && !pulling.length && !failed.length) {
+      installedBox.appendChild(h('div', { class: 'empty' }, M.modelsLoaded ? `아직 설치된 ${K.label} 모델이 없습니다. 아래 목록에서 [설치]를 눌러 시작하세요.` : '불러오는 중…'));
+      return;
+    }
+    const grid = h('div', { class: 'model-grid' });
+    for (const p of pulling) {
+      grid.appendChild(h('div', { class: 'model-card pulling' }, h('div', { class: 'mc-name', title: p.id }, `${p.name} · ${p.quant}`), h('div', { class: 'mc-meta' }, '설치 중'), progressNode(p.id)));
+    }
+    for (const id of failed) {
+      const it = itemOfId(id);
+      const quant = id.split('/')[2];
+      grid.appendChild(
+        h(
+          'div',
+          { class: 'model-card failed' },
+          h('div', { class: 'mc-top' }, h('div', { class: 'mc-name', title: id }, `${it.name} · ${quant}`), h('button', { class: 'icon-btn', title: '이 알림 닫기', onClick: () => dismissMediaPullError(id) }, icon('close', 14))),
+          h('div', { class: 'mc-meta bad' }, '설치 실패'),
+          h('div', { class: 'mc-error' }, M.pullErrors.get(id)),
+          h('div', { class: 'actions' }, h('button', { class: 'btn', onClick: () => installMediaModel(it.id, quant) }, icon('download', 14), '다시 설치'))
+        )
+      );
+    }
+    for (const m of list) {
+      grid.appendChild(
+        h(
+          'div',
+          { class: 'model-card', 'data-model': m.id },
+          h('div', { class: 'mc-top' }, h('div', { class: 'mc-name', title: m.id }, m.name), m.broken ? h('span', { class: 'tag bad', title: '모델 파일이 있던 자리에 없습니다' }, '파일 없음') : h('span', { class: 'tag' }, m.quant)),
+          h('div', { class: 'mc-meta' }, isAudio ? [fmtBytes(m.bytes), ...(m.modes || []).map((x) => AUDIO_TASKS[x.mode]).filter(Boolean)].join(' · ') : [fmtBytes(m.bytes), `파일 ${m.files.length}개`].join(' · ')),
+          m.broken ? h('div', { class: 'mc-error' }, '모델 파일 일부가 없습니다. 제거한 뒤 다시 설치하세요.') : null,
+          h('div', { class: 'mc-sub' }, m.installedAt ? `설치 ${timeAgo(m.installedAt)}` : ''),
+          h(
+            'div',
+            { class: 'actions' },
+            m.broken ? null : h('button', { class: 'btn primary', 'data-act': 'open', onClick: () => navigate('studio', { kind, model: m.id }) }, K.make, icon('enter', 14)),
+            h('button', { class: 'btn ghost danger-text', title: '컴퓨터에서 제거', onClick: () => removeModel(m) }, icon('trash', 14), m.broken ? '제거' : null)
+          )
+        )
+      );
+    }
+    installedBox.appendChild(grid);
+  }
+
+  const itemOfId = (id) => items().find((i) => i.id === String(id).split('/')[1]) || null;
+
+  // ---------- 모델 목록 ----------
+  // 이미 받아 둔 파일(다른 모델과 같이 쓰는 글 인코더 · VAE)
+  function haveRels() {
+    const set = new Set();
+    for (const m of M.models) if (!m.broken) for (const f of m.files || []) set.add(f.rel);
+    return set;
+  }
+
+  // 한 줄에 보여 줄 것: 어느 양자화를 받을지, 얼마나 받는지, 이 PC 에서 도는지
+  function rowOf(it, have) {
+    const b = budget();
+    const mine = it.variants.find((v) => installedById(modelIdOf(it, v.quant)) || M.pulls.has(modelIdOf(it, v.quant)));
+    const picked = it.variants.find((v) => v.quant === choice.get(it.id));
+    const v = picked || mine || (b ? MediaFit.pick(it, b) : it.variants[Math.floor(it.variants.length / 2)]) || null;
+    if (!v) return { it, v: null };
+    const id = modelIdOf(it, v.quant);
+    const partsNeed = it.parts.filter((p) => !have.has(relOf(p)));
+    const download = v.bytes + partsNeed.reduce((n, p) => n + p.size, 0);
+    return { it, v, id, download, partsHave: it.parts.length - partsNeed.length, fit: b ? MediaFit.fitOf(it, v, b) : null, installed: !!installedById(id), pulling: M.pulls.has(id) };
+  }
+
+  async function installRow(row) {
+    const { it, v } = row;
+    if (row.fit === 'no') {
+      const ok = await confirmDialog({
+        title: '이 PC에서는 돌리기 어렵습니다',
+        message: h(
+          'div',
+          null,
+          h('p', null, h('code', null, `${it.name} · ${v.quant}`), ` (받는 양 ${fmtBytes(row.download)}) 은(는) 이 PC의 메모리에 들어가지 않을 것으로 보입니다.`),
+          h('p', { class: 'muted' }, `${hwSummary(store.hw)}. 받아 둘 수는 있지만 만들다가 메모리 부족으로 실패할 가능성이 큽니다. (파일 크기로 셈한 어림입니다)`)
+        ),
+        confirmLabel: '그래도 받기',
+      });
+      if (!ok) return;
+    }
+    installMediaModel(it.id, v.quant);
+  }
+
+  function actionsOf(row) {
+    const { it, v, id } = row;
+    if (it.unavailable || !v) return h('div', { class: 'actions' }, h('span', { class: 'pull-failed', title: it.unavailable || '' }, '받을 수 없음'));
+    if (row.pulling) return progressNode(id);
+    if (row.installed) {
+      const m = installedById(id);
+      return h(
+        'div',
+        { class: 'actions' },
+        h('button', { class: 'btn primary', onClick: () => navigate('studio', { kind, model: id }) }, K.make, icon('enter', 14)),
+        h('button', { class: 'btn ghost danger-text', title: '컴퓨터에서 제거', onClick: () => removeModel(m) }, icon('trash', 14))
+      );
+    }
+    const err = M.pullErrors.get(id);
+    return h('div', { class: 'actions' }, err ? h('span', { class: 'pull-failed', title: err }, '설치 실패') : null, h('button', { class: 'btn', 'data-act': 'install', onClick: () => installRow(row) }, icon('download', 14), '설치'));
+  }
+
+  // ---------- 목록: 줄 세우기 · 이름 검색 · 필터 ----------
+  // 고른 조건은 종류마다 따로 기억한다(검색어는 기억하지 않는다)
+  const prefsKey = 'mediaPrefs:' + kind;
+  let open = false;
+  let sel = MF.empty();
+  try {
+    const p = JSON.parse(localStorage.getItem(prefsKey) || 'null');
+    if (p && typeof p === 'object') {
+      open = !!p.open;
+      sel = { ...MF.shape(p.sel), q: '' };
+      if (!MF.TASKS[kind].some(([id]) => id === sel.task)) sel.task = '';
+    }
+  } catch {}
+  const savePrefs = () => {
+    try {
+      localStorage.setItem(prefsKey, JSON.stringify({ open, sel: { ...sel, q: '' } }));
+    } catch {}
+  };
+  const groupsNow = () => MF.groups(kind, { hasHw: !!budget() });
+  const hasQuery = () => MF.queryWords(sel.q).length > 0;
+
+  // 뼈대는 한 번만 만든다(검색 칸에 글자를 치는 동안 칸이 다시 만들어지면 안 된다)
+  const headRow = h('div');
+  const taskBox = h('div', { class: 'chips task-chips', role: 'group', 'aria-label': '하는 일로 고르기' });
+  const toggleSlot = h('span', { class: 'slot' });
+  const panel = h('div');
+  const notes = h('div');
+  let searchTimer = 0;
+  const redrawForQuery = () => {
+    clearTimeout(searchTimer);
+    searchTimer = 0;
+    renderControls();
+    renderList();
+  };
+  const setQuery = (q) => {
+    sel = { ...sel, q };
+    redrawForQuery();
+    searchInput.focus();
+  };
+  const searchInput = h('input', {
+    class: 'rec-search-input',
+    type: 'text',
+    placeholder: '이름으로 찾기',
+    'aria-label': '모델 이름으로 찾기',
+    maxlength: MF.Q_MAX,
+    spellcheck: 'false',
+    autocomplete: 'off',
+    onInput: () => {
+      sel = { ...sel, q: searchInput.value };
+      syncSearchBox();
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(redrawForQuery, SEARCH_DELAY);
+    },
+    onKeydown: (e) => {
+      if (e.isComposing) return; // 한글을 조합하는 중의 Enter · Esc 는 입력기가 쓴다
+      if (e.key === 'Enter') {
+        if (searchTimer) redrawForQuery();
+      } else if (e.key === 'Escape' && searchInput.value) {
+        e.preventDefault();
+        setQuery('');
+      }
+    },
+  });
+  const searchClear = h('button', { class: 'rec-search-clear', type: 'button', title: '검색어 지우기', 'aria-label': '검색어 지우기', hidden: true, onClick: () => setQuery('') }, icon('close', 12));
+  const searchBox = h('label', { class: 'rec-search', title: '모델 이름 · 만든 곳 · 하는 일로 찾습니다. 띄어 쓰면 그 낱말이 모두 들어 있는 모델만 봅니다. (Ctrl+F)' }, icon('search', 14), searchInput, searchClear);
+  function syncSearchBox() {
+    if (searchInput.value !== sel.q) searchInput.value = sel.q;
+    searchClear.hidden = !sel.q;
+    searchBox.classList.toggle('on', hasQuery());
+  }
+  const onFindKey = (e) => {
+    if (e.code !== 'KeyF' || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || document.querySelector('.overlay')) return;
+    e.preventDefault();
+    searchInput.focus();
+    searchInput.select();
+  };
+  document.addEventListener('keydown', onFindKey);
+  listHead.append(headRow, h('div', { class: 'rec-controls media-controls' }, taskBox, h('div', { class: 'rec-tools' }, searchBox, toggleSlot)), panel, notes);
+
+  // 점수순으로 세운 줄 전부(거르기 전). rank 는 점수가 있는 모델만 매긴다.
+  function allRows() {
+    const have = haveRels();
+    return MF.sortByScore(items()).map(({ it, rank }) => ({ ...rowOf(it, have), rank }));
+  }
+  const applySel = (next) => {
+    sel = next;
+    savePrefs();
+    renderControls();
+    renderList();
+  };
+
+  // 순위 자료가 어느 판의 언제 것인지
+  function scoreBasis() {
+    const a = (M.catalog && M.catalog.arena) || null;
+    const boards = kind === 'image' ? ['t2i'] : ['t2v', 'i2v'];
+    const dates = boards.map((bd) => a && a.dates && a.dates[bd]).filter(Boolean);
+    const when = dates.length ? ' · ' + [...new Set(dates)].sort().pop() + ' 발표' : '';
+    return { text: 'LMArena 점수가 높은 순', tip: 'LMArena(사람들이 두 결과 가운데 더 나은 쪽을 고르는 공개 평가)의 ' + boards.map((bd) => MF.BOARD_LABEL[bd]).join(' · ') + ' 판 점수' + when + '.\n점수가 없는 모델은 순위를 매기지 않고 뒤에 둡니다. 이 PC 의 사양은 순서에 쓰지 않습니다.' };
+  }
+
+  function renderListHead() {
+    clear(headRow);
+    clear(notes);
+    const c = M.catalog;
+    const st = M.catalogStatus;
+    const n = items().length;
+    const basis = isAudio ? null : scoreBasis();
+    headRow.appendChild(
+      h(
+        'div',
+        { class: 'sec-head' },
+        h('h2', null, isAudio ? '소리 모델 목록' : K.label + ' 모델 순위'),
+        h('span', { class: 'sec-sub', title: basis ? basis.tip : '' }, c ? [basis ? basis.text : '', n + '개', c.fetchedAt && !isAudio ? timeAgo(c.fetchedAt) + ' 확인' : ''].filter(Boolean).join(' · ') : ''),
+        st.loading ? h('span', { class: 'loading-text' }, h('span', { class: 'spinner' }), st.message || '목록을 확인하는 중…') : null,
+        h(
+          'button',
+          {
+            class: 'icon-btn',
+            style: { marginLeft: 'auto' },
+            title: '목록 새로 고침 (Hugging Face 에서 파일 크기와 순위 자료를 다시 확인합니다)',
+            disabled: st.loading,
+            hidden: isAudio, // 소리 목록은 엔진 버전과 함께 앱에 들어 있다
+            onClick: () => api.media.refreshCatalog().catch((e) => toast('목록을 새로 받지 못했습니다: ' + e.message, 'error', 6000)),
+          },
+          icon('refresh', 16)
+        )
+      )
+    );
+    // 소리는 엔진 문서대로 만들었고 실제 엔진으로는 아직 돌려 보지 못했다 — 쓰는 사람이 알 수 있게 적는다
+    if (isAudio) notes.appendChild(h('div', { class: 'note info', 'data-note': 'audio-trial', style: { marginBottom: '12px' } }, '소리 기능은 시험 단계입니다. 엔진(audio.cpp)의 문서대로 만들었지만 실제 엔진으로는 아직 확인하지 못했습니다. 안 되는 것이 있으면 알려 주세요.'));
+    if (isAudio) notes.appendChild(h('div', { class: 'note info', style: { marginBottom: '12px' } }, '소리 모델은 하는 일이 서로 달라 한 줄로 세운 성능 순위가 없습니다. 아래 순서는 순위가 아니라 하는 일별로 묶은 것입니다.'));
+    else if (c && c.arena && c.arena.ok === false && c.arena.error) notes.appendChild(h('div', { class: 'note info', style: { marginBottom: '12px' } }, '순위 자료(LMArena)를 새로 받지 못해 지난번 점수로 줄을 세웠습니다. — ' + c.arena.error));
+    if (st.error && !st.loading) notes.appendChild(h('div', { class: 'note info', style: { marginBottom: '12px' } }, '목록을 새로 확인하지 못했습니다(인터넷 연결을 확인하세요). 예전에 받아 둔 목록을 보여 줍니다. — ' + st.error));
+  }
+
+  // 하는 일 칩 · 필터 단추 · 필터 판 · 고른 조건 요약
+  function renderControls() {
+    syncSearchBox();
+    const groups = groupsNow();
+    const rows = allRows();
+    const counts = MF.counts(rows, sel, groups, kind);
+    const on = MF.active(sel, groups);
+    const named = hasQuery();
+    const taskChip = (id, label) =>
+      h(
+        'button',
+        {
+          class: 'chip toggle' + (sel.task === id ? ' on' : '') + (!counts.task[id] && sel.task !== id ? ' zero' : ''),
+          type: 'button',
+          'aria-pressed': sel.task === id ? 'true' : 'false',
+          'data-task': id || 'all',
+          onClick: () => applySel({ ...sel, task: id }),
+        },
+        label,
+        h('span', { class: 'fcount' }, String(counts.task[id] || 0))
+      );
+    const haveTasks = new Set(items().flatMap((i) => i.tasks || []));
+    clear(taskBox).append(taskChip('', '전체'), ...MF.TASKS[kind].filter(([id]) => haveTasks.has(id)).map(([id, label]) => taskChip(id, label)));
+    clear(toggleSlot).appendChild(
+      h(
+        'button',
+        {
+          class: 'btn ghost filter-toggle' + (on.length ? ' on' : ''),
+          'aria-expanded': open ? 'true' : 'false',
+          'data-act': 'filter-toggle',
+          title: open ? '필터 접기' : '필터 펴기',
+          onClick: () => {
+            open = !open;
+            savePrefs();
+            renderControls();
+          },
+        },
+        icon('filter', 14),
+        '필터',
+        on.length ? h('span', { class: 'seg-count' }, String(on.length)) : null,
+        icon(open ? 'up' : 'down', 14)
+      )
+    );
+    clear(panel);
+    if (open && rows.length) {
+      panel.appendChild(
+        h(
+          'div',
+          { class: 'facets' },
+          groups.map((g) => {
+            const picked = g.kind === 'one' ? (sel[g.key] ? [sel[g.key]] : []) : sel[g.key];
+            const tip = [g.key === 'pc' && store.hw ? hwSummary(store.hw) + ' 기준입니다.' : '', g.tip, KIND_HINT[g.kind]].filter(Boolean).join(' ');
+            return h(
+              'div',
+              { class: 'facet' },
+              h('div', { class: 'facet-label', title: tip }, g.label),
+              h(
+                'div',
+                { class: 'facet-opts', role: 'group', 'aria-label': g.label },
+                g.options.map(([value, label, optTip]) => {
+                  const isOn = picked.includes(value);
+                  const n = (counts[g.key] && counts[g.key][value]) || 0;
+                  return h('button', { class: 'chip toggle fopt' + (isOn ? ' on' : '') + (!n && !isOn ? ' zero' : ''), type: 'button', 'aria-pressed': isOn ? 'true' : 'false', 'data-facet': g.key + ':' + value, title: optTip || null, onClick: () => applySel(MF.toggle(sel, g, value)) }, label, h('span', { class: 'fcount' }, String(n)));
+                })
+              )
+            );
+          })
+        )
+      );
+    }
+    if (on.length || named) {
+      const shown = rows.filter((r) => MF.passes(r, sel, groups)).length;
+      panel.appendChild(
+        h(
+          'div',
+          { class: 'facet-summary' },
+          h('span', { class: 'facet-total' }, h('strong', null, shown + '개'), ' / 전체 ' + rows.length + '개'),
+          named ? h('button', { class: 'chip toggle on fsel', type: 'button', title: '이름 검색 풀기', 'data-sel': 'q', onClick: () => setQuery('') }, h('span', { class: 'fsel-text' }, '이름 · ' + sel.q.trim()), icon('close', 12)) : null,
+          on.map((x) => h('button', { class: 'chip toggle on fsel', type: 'button', title: '이 조건 풀기', 'data-sel': x.group.key + ':' + x.value, onClick: () => applySel(MF.toggle(sel, x.group, x.value)) }, x.group.label + ' · ' + x.label, icon('close', 12))),
+          h('button', { class: 'btn ghost small', type: 'button', 'data-act': 'clear-filters', onClick: () => applySel({ ...MF.empty(), task: sel.task }) }, '조건 모두 풀기')
+        )
+      );
+    }
+  }
+
+  // 점수 꼬리표: 어느 판의 몇 점인지, 점수가 없으면 없다고 적는다
+  function scoreNode(it) {
+    const s = it.score;
+    if (!s) return h('span', { class: 'tag mini score-none', title: 'LMArena 에 이 모델의 점수가 없습니다. 그래서 순위를 매기지 않고 점수가 있는 모델 뒤에 둡니다.\n(이름이 비슷한 다른 모델의 점수를 끌어다 쓰지 않습니다)' }, '평가 없음');
+    const more = Object.values(it.scores || {})
+      .filter((x) => x.board !== s.board)
+      .map((x) => '\n' + MF.BOARD_LABEL[x.board] + ' 판 ' + x.rating + '점');
+    return h(
+      'span',
+      { class: 'tag accent score-tag', title: 'LMArena ' + MF.BOARD_LABEL[s.board] + ' 판 "' + s.name + '" ' + s.rating + '점' + (s.rank ? ' · 비공개 모델까지 합친 전체 ' + s.rank + '위' : '') + (s.votes ? ' · 투표 ' + fmtCount(s.votes) + '번' : '') + (s.date ? ' · ' + s.date + ' 발표' : '') + more.join('') },
+      'LMArena ',
+      h('strong', null, String(s.rating)),
+      kind === 'video' ? h('span', { class: 'score-board' }, MF.BOARD_LABEL[s.board]) : null
+    );
+  }
+
+  function renderList() {
+    clear(listBox);
+    for (const set of progressEls.values()) set.clear();
+    progressEls.clear();
+    renderInstalled();
+    if (!M.catalog) {
+      listBox.appendChild(h('div', { class: 'empty' }, h('span', { class: 'spinner' }), ' 목록을 불러오는 중…'));
+      return;
+    }
+    const groups = groupsNow();
+    const rows = allRows();
+    const list = rows.filter((r) => MF.passes(r, sel, groups));
+    if (!rows.length) {
+      listBox.appendChild(h('div', { class: 'empty' }, '목록이 비어 있습니다.'));
+      return;
+    }
+    if (!list.length) {
+      const filtered = !!sel.task || MF.active(sel, groups).length > 0;
+      listBox.appendChild(
+        h(
+          'div',
+          { class: 'empty' },
+          hasQuery() ? '"' + sel.q.trim() + '" 에 맞는 ' + K.label + ' 모델이 없습니다.' + (filtered ? ' (고른 조건 안에서 찾았습니다)' : '') : '조건에 맞는 모델이 없습니다.',
+          h('div', { style: { marginTop: '12px' } }, h('button', { class: 'btn', 'data-act': 'clear-all', onClick: () => applySel(MF.empty()) }, '검색 · 조건 모두 풀기'))
+        )
+      );
+      return;
+    }
+    const have = haveRels();
+    list.forEach((row) => {
+      const { it, v } = row;
+      const fit = row.fit ? (isAudio ? { ...MEDIA_FIT[row.fit], tip: AUDIO_FIT_TIP[row.fit] } : MEDIA_FIT[row.fit]) : null;
+      const lic = LICENSE[it.license] || (it.license ? [it.license, '라이선스: ' + it.license] : null);
+      const d = it.defaults || {};
+      const quantNode =
+        v && it.variants.length > 1 && !row.pulling
+          ? h(
+              'select',
+              {
+                class: 'select quant-select',
+                title: '받을 파일의 양자화(숫자가 클수록 품질이 좋고 큽니다). 이 PC에 맞는 것을 미리 골라 두었습니다.',
+                onChange: (e) => {
+                  choice.set(it.id, e.target.value);
+                  renderControls();
+                  renderList();
+                },
+              },
+              it.variants.map((x) => h('option', { value: x.quant, selected: x.quant === v.quant }, x.quant + ' · ' + fmtBytes(x.bytes) + (installedById(modelIdOf(it, x.quant)) ? ' · 설치됨' : '')))
+            )
+          : v
+          ? h('span', { class: 'quant' }, v.quant)
+          : null;
+      const sizeTip = v
+        ? ['받는 양 ' + fmtBytes(row.download), '· ' + (isAudio ? '모델 파일' : '생성 모델') + ' ' + v.quant + ': ' + fmtBytes(v.bytes) + (v.more && v.more.length ? ' (파일 ' + (v.more.length + 1) + '개)' : ''), ...it.parts.map((p) => '· ' + p.label + ': ' + fmtBytes(p.size) + (have.has(relOf(p)) ? ' (이미 있음)' : ''))].join('\n')
+        : '';
+      listBox.appendChild(
+        h(
+          'div',
+          { class: 'rec media-rec' + (isAudio ? ' no-rank' : '') + (row.installed ? ' installed' : '') + (row.fit === 'no' || it.unavailable ? ' unfit' : ''), 'data-item': it.id },
+          isAudio ? null : h('div', { class: 'rec-rank' + (row.rank ? '' : ' none'), title: row.rank ? 'LMArena 점수로 매긴 순위(이 목록 안에서)' : '점수가 없어 순위를 매기지 않았습니다' }, row.rank ? String(row.rank) : '–'),
+          h(
+            'div',
+            { class: 'rec-body' },
+            h(
+              'div',
+              { class: 'rec-title' },
+              h('button', { class: 'rec-name link', title: '모델 페이지 열기', onClick: () => it.url && api.openExternal(it.url) }, it.name),
+              it.maker ? h('span', { class: 'rec-maker' }, it.maker) : null,
+              isAudio ? null : scoreNode(it),
+              fit && !it.unavailable ? h('span', { class: 'tag ' + fit.cls, title: fit.tip + '\n(파일 크기로 셈한 어림입니다. 실제로 재 본 값이 아닙니다)' }, fit.label) : null,
+              row.installed ? h('span', { class: 'tag accent' }, icon('check', 12), '설치됨') : null,
+              it.checked && it.checked !== 'run' ? h('span', { class: 'tag mini', title: CHECKED[it.checked] || '' }, '돌려 보지 못함') : null
+            ),
+            it.unavailable ? h('div', { class: 'rec-desc bad-text' }, it.unavailable) : it.about ? h('div', { class: 'rec-desc' }, it.about) : null,
+            h(
+              'div',
+              { class: 'rec-meta' },
+              quantNode,
+              (it.tasks || []).map((x) => (TASKS[x] ? h('span', { class: 'cap' }, TASKS[x]) : null)),
+              d.width ? h('span', { title: '이 모델의 기본 설정' }, d.width + '×' + d.height + ' · ' + d.steps + '단계' + (d.frames ? ' · ' + d.frames + '프레임' : '')) : null,
+              lic ? h('span', { title: lic[1] }, lic[0]) : null,
+              it.downloads ? h('span', { title: 'Hugging Face에서 받아 간 횟수' }, '↓ ' + fmtCount(it.downloads)) : null
+            )
+          ),
+          h(
+            'div',
+            { class: 'rec-score media-size', title: sizeTip },
+            v ? h('div', { class: 'score-num' }, fmtBytes(row.download)) : null,
+            v ? h('div', { class: 'score-parts' }, row.partsHave ? '받는 양 · 딸린 파일 ' + row.partsHave + '개는 이미 있음' : it.parts.length ? '받는 양 · 딸린 파일 ' + it.parts.length + '개 포함' : '받는 양') : null
+          ),
+          h('div', { class: 'rec-actions' }, actionsOf(row))
+        )
+      );
+    });
+  }
+
+  const pullsKey = () => [...M.pulls.keys()].sort().join('|') + '#' + [...M.pullErrors.keys()].sort().join('|');
+  function onPulls() {
+    const key = pullsKey();
+    if (key !== pullKey) {
+      pullKey = key;
+      renderControls();
+      renderList();
+      return;
+    }
+    for (const [id, st] of M.pulls) {
+      const set = progressEls.get(id);
+      if (set) for (const update of set) update(st);
+    }
+  }
+
+  const unsub = store.subscribe((what) => {
+    if (what === 'media:engines') {
+      renderStatus();
+      renderBanner();
+    } else if (what === 'hw') {
+      renderStatus();
+      renderControls();
+      renderList();
+    } else if (what === 'media:models') {
+      renderControls();
+      renderList();
+    } else if (what === 'media:pulls') onPulls();
+    else if (what === 'media:catalog') {
+      renderListHead();
+      renderControls();
+      renderList();
+    } else if (what === 'media:catalogStatus') renderListHead();
+  });
+
+  renderStatus();
+  renderBanner();
+  renderListHead();
+  renderControls();
+  pullKey = pullsKey();
+  renderList();
+  refreshMediaStatus();
+  refreshMediaModels();
+  const tick = setInterval(renderListHead, 60000);
+
+  return () => {
+    unsub();
+    clearInterval(tick);
+    clearTimeout(searchTimer);
+    document.removeEventListener('keydown', onFindKey);
+  };
+}

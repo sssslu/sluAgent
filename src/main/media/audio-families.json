@@ -1,0 +1,411 @@
+[
+  {
+    "id": "qwen3-tts-custom-0.6b",
+    "name": "Qwen3-TTS 0.6B (정해진 목소리)",
+    "maker": "Alibaba · Qwen",
+    "about": "글을 읽어 주는 작은 모델입니다. 정해진 목소리 9개 가운데 고르고(한국어 목소리 Sohee 포함), 말투를 글로 주문할 수 있습니다. 한국어를 포함한 10개 언어.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+    "family": "qwen3_tts",
+    "packages": {
+      "Q8_0": "qwen3_tts_0_6b_customvoice_q8_0",
+      "BF16": "qwen3_tts_0_6b_customvoice_bf16"
+    },
+    "modes": [
+      {
+        "mode": "tts",
+        "route": "tts"
+      }
+    ],
+    "voices": {
+      "field": "voice_id",
+      "from": "option",
+      "default": "sohee",
+      "labels": {
+        "sohee": "Sohee · 한국어 여성",
+        "vivian": "Vivian · 중국어 여성",
+        "serena": "Serena · 중국어 여성",
+        "uncle_fu": "Uncle Fu · 중국어 남성",
+        "dylan": "Dylan · 중국어(베이징) 남성",
+        "eric": "Eric · 중국어(쓰촨) 남성",
+        "ryan": "Ryan · 영어 남성",
+        "aiden": "Aiden · 영어 남성",
+        "ono_anna": "Ono Anna · 일본어 여성"
+      }
+    },
+    "langs": "spec",
+    "langAuto": "auto",
+    "instruct": "optional",
+    "checked": "docs"
+  },
+  {
+    "id": "qwen3-tts-custom-1.7b",
+    "name": "Qwen3-TTS 1.7B (정해진 목소리)",
+    "maker": "Alibaba · Qwen",
+    "about": "위 모델의 큰 판입니다. 더 자연스럽지만 메모리를 더 씁니다. 정해진 목소리 9개(한국어 Sohee 포함)와 말투 주문.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+    "family": "qwen3_tts",
+    "packages": {
+      "Q8_0": "qwen3_tts_1_7b_customvoice_q8_0",
+      "BF16": "qwen3_tts_1_7b_customvoice_bf16"
+    },
+    "modes": [
+      {
+        "mode": "tts",
+        "route": "tts"
+      }
+    ],
+    "voices": {
+      "field": "voice_id",
+      "from": "option",
+      "default": "sohee",
+      "labels": {
+        "sohee": "Sohee · 한국어 여성",
+        "vivian": "Vivian · 중국어 여성",
+        "serena": "Serena · 중국어 여성",
+        "uncle_fu": "Uncle Fu · 중국어 남성",
+        "dylan": "Dylan · 중국어(베이징) 남성",
+        "eric": "Eric · 중국어(쓰촨) 남성",
+        "ryan": "Ryan · 영어 남성",
+        "aiden": "Aiden · 영어 남성",
+        "ono_anna": "Ono Anna · 일본어 여성"
+      }
+    },
+    "langs": "spec",
+    "langAuto": "auto",
+    "instruct": "optional",
+    "checked": "docs"
+  },
+  {
+    "id": "kokoro",
+    "name": "Kokoro 82M",
+    "maker": "hexgrad",
+    "about": "아주 작고 빠른 읽어 주기 모델입니다. 그래픽카드가 없어도 됩니다. 정해진 목소리 54개(영어 · 일본어 · 중국어 · 스페인어 등). 한국어는 지원하지 않습니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/hexgrad/Kokoro-82M",
+    "family": "kokoro_tts",
+    "packages": {
+      "Q8_0": "kokoro_82m_q8_0",
+      "BF16": "kokoro_82m_bf16"
+    },
+    "modes": [
+      {
+        "mode": "tts",
+        "route": "tts"
+      }
+    ],
+    "voices": {
+      "field": "voice_id",
+      "from": "builtin",
+      "default": "af_heart",
+      "style": "kokoro"
+    },
+    "speed": true,
+    "checked": "docs"
+  },
+  {
+    "id": "qwen3-tts-base-0.6b",
+    "name": "Qwen3-TTS 0.6B (목소리 복제)",
+    "maker": "Alibaba · Qwen",
+    "about": "몇 초짜리 목소리 녹음을 들려주면 그 목소리로 글을 읽어 줍니다. 녹음에서 말한 내용을 글로 같이 적어 줘야 합니다. 한국어를 포함한 10개 언어.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+    "family": "qwen3_tts",
+    "packages": {
+      "Q8_0": "qwen3_tts_0_6b_base_q8_0",
+      "BF16": "qwen3_tts_0_6b_base_bf16"
+    },
+    "modes": [
+      {
+        "mode": "clone",
+        "route": "tts"
+      }
+    ],
+    "langs": "spec",
+    "langAuto": "auto",
+    "refText": "required",
+    "ref": {
+      "rate": 24000,
+      "channels": 1,
+      "maxSec": 30
+    },
+    "checked": "docs"
+  },
+  {
+    "id": "qwen3-tts-base-1.7b",
+    "name": "Qwen3-TTS 1.7B (목소리 복제)",
+    "maker": "Alibaba · Qwen",
+    "about": "목소리 복제의 큰 판입니다. 더 닮게 나오지만 메모리를 더 씁니다. 녹음에서 말한 내용을 글로 같이 적어 줘야 합니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+    "family": "qwen3_tts",
+    "packages": {
+      "Q8_0": "qwen3_tts_1_7b_base_q8_0",
+      "BF16": "qwen3_tts_1_7b_base_bf16"
+    },
+    "modes": [
+      {
+        "mode": "clone",
+        "route": "tts"
+      }
+    ],
+    "langs": "spec",
+    "langAuto": "auto",
+    "refText": "required",
+    "ref": {
+      "rate": 24000,
+      "channels": 1,
+      "maxSec": 30
+    },
+    "checked": "docs"
+  },
+  {
+    "id": "chatterbox",
+    "name": "Chatterbox",
+    "maker": "Resemble AI",
+    "about": "목소리 녹음 하나로 그 목소리를 복제해 글을 읽거나(21개 언어, 한국어 포함), 다른 사람의 말소리를 그 목소리로 바꿉니다(목소리 → 목소리).",
+    "license": "mit",
+    "url": "https://huggingface.co/ResembleAI/chatterbox",
+    "family": "chatterbox",
+    "packages": {
+      "Q8_0": "chatterbox_q8_0",
+      "F16": "chatterbox_f16"
+    },
+    "modes": [
+      {
+        "mode": "clone",
+        "route": "clon"
+      },
+      {
+        "mode": "vc",
+        "route": "vc"
+      }
+    ],
+    "langs": "spec",
+    "ref": {
+      "rate": 24000,
+      "channels": 1,
+      "maxSec": 30
+    },
+    "input": {
+      "rate": 24000,
+      "channels": 1,
+      "maxSec": 120
+    },
+    "checked": "docs"
+  },
+  {
+    "id": "qwen3-tts-design-1.7b",
+    "name": "Qwen3-TTS 1.7B (목소리 설계)",
+    "maker": "Alibaba · Qwen",
+    "about": "녹음 없이, \"차분한 중년 남성 해설자\"처럼 목소리를 글로 설명하면 그런 목소리를 만들어 읽어 줍니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+    "family": "qwen3_tts",
+    "packages": {
+      "Q8_0": "qwen3_tts_1_7b_voicedesign_q8_0",
+      "BF16": "qwen3_tts_1_7b_voicedesign_bf16"
+    },
+    "modes": [
+      {
+        "mode": "design",
+        "route": "vdes"
+      }
+    ],
+    "langs": "spec",
+    "langAuto": "auto",
+    "instruct": "required",
+    "checked": "docs"
+  },
+  {
+    "id": "seed-vc",
+    "name": "Seed-VC",
+    "maker": "Plachta",
+    "about": "말소리를 다른 사람의 목소리로 바꿉니다(목소리 → 목소리). 바꿀 말소리와, 닮게 할 목소리 녹음을 넣습니다. 어느 언어든 됩니다.",
+    "license": "gpl-3.0",
+    "url": "https://huggingface.co/Plachta/Seed-VC",
+    "family": "seed_vc",
+    "packages": {
+      "Q8_0": "seed_vc_mlx_q8_0",
+      "F16": "seed_vc_mlx_f16"
+    },
+    "modes": [
+      {
+        "mode": "vc",
+        "route": "vc",
+        "taskRoute": "v2_vc"
+      }
+    ],
+    "ref": {
+      "rate": 24000,
+      "channels": 1,
+      "maxSec": 30
+    },
+    "input": {
+      "rate": 24000,
+      "channels": 1,
+      "maxSec": 120
+    },
+    "checked": "docs"
+  },
+  {
+    "id": "qwen3-asr-0.6b",
+    "name": "Qwen3-ASR 0.6B",
+    "maker": "Alibaba · Qwen",
+    "about": "말소리를 글로 받아 적는 작은 모델입니다. 한국어를 포함한 여러 언어를 알아듣고, 언어를 스스로 알아냅니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B",
+    "family": "qwen3_asr",
+    "packages": {
+      "Q8_0": "qwen3_asr_0_6b_q8_0",
+      "F16": "qwen3_asr_0_6b_f16"
+    },
+    "modes": [
+      {
+        "mode": "asr",
+        "route": "asr"
+      }
+    ],
+    "langs": "spec",
+    "langAuto": "",
+    "input": {
+      "rate": 16000,
+      "channels": 1,
+      "maxSec": 1800
+    },
+    "checked": "docs"
+  },
+  {
+    "id": "qwen3-asr-1.7b",
+    "name": "Qwen3-ASR 1.7B",
+    "maker": "Alibaba · Qwen",
+    "about": "받아 적기의 큰 판입니다. 더 정확하지만 메모리를 더 씁니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf",
+    "family": "qwen3_asr",
+    "packages": {
+      "Q8_0": "qwen3_asr_1_7b_q8_0",
+      "F16": "qwen3_asr_1_7b_f16"
+    },
+    "modes": [
+      {
+        "mode": "asr",
+        "route": "asr"
+      }
+    ],
+    "langs": "spec",
+    "langAuto": "",
+    "input": {
+      "rate": 16000,
+      "channels": 1,
+      "maxSec": 1800
+    },
+    "checked": "docs"
+  },
+  {
+    "id": "ace-step-turbo",
+    "name": "ACE-Step 1.5 Turbo",
+    "maker": "ACE Studio · StepFun",
+    "about": "곡의 분위기를 글로 적고 가사를 넣으면 노래를 만듭니다(가사 없이 연주곡도 됩니다). 8단계로 빠르게 만듭니다.",
+    "license": "mit",
+    "url": "https://huggingface.co/ACE-Step/Ace-Step1.5",
+    "family": "ace_step",
+    "packages": {
+      "Q8_0": "ace_step_turbo_q8_0",
+      "BF16": "ace_step_turbo_bf16"
+    },
+    "modes": [
+      {
+        "mode": "music",
+        "route": "gen",
+        "taskRoute": "text2music"
+      }
+    ],
+    "lyrics": true,
+    "seconds": {
+      "field": "duration_sec",
+      "def": 60,
+      "min": 10,
+      "max": 240
+    },
+    "checked": "docs"
+  },
+  {
+    "id": "stable-audio-3-medium",
+    "name": "Stable Audio 3 Medium",
+    "maker": "Stability AI",
+    "about": "글로 적은 분위기의 연주 음악이나 효과음을 만듭니다(영어로 적어야 합니다). 매출이 큰 회사의 상업적 이용에는 따로 라이선스가 필요합니다.",
+    "license": "stabilityai-ai-community",
+    "url": "https://huggingface.co/stabilityai/stable-audio-3-medium",
+    "family": "stable_audio",
+    "packages": {
+      "Q8_0": "stable_audio_3_medium_q8_0",
+      "F16": "stable_audio_3_medium_f16"
+    },
+    "modes": [
+      {
+        "mode": "music",
+        "route": "gen"
+      }
+    ],
+    "seconds": {
+      "field": "duration_sec",
+      "def": 30,
+      "min": 1,
+      "max": 190
+    },
+    "checked": "docs"
+  },
+  {
+    "id": "stable-audio-3-small-sfx",
+    "name": "Stable Audio 3 Small SFX",
+    "maker": "Stability AI",
+    "about": "\"자갈길을 걷는 발소리\" 같은 효과음을 글로 적어 만듭니다(영어로 적어야 합니다). 작아서 가볍게 돌아갑니다.",
+    "license": "stabilityai-ai-community",
+    "url": "https://huggingface.co/stabilityai/stable-audio-3-small-sfx",
+    "family": "stable_audio",
+    "packages": {
+      "Q8_0": "stable_audio_3_small_sfx_q8_0",
+      "F16": "stable_audio_3_small_sfx_f16"
+    },
+    "modes": [
+      {
+        "mode": "sfx",
+        "route": "gen"
+      }
+    ],
+    "seconds": {
+      "field": "duration_sec",
+      "def": 8,
+      "min": 1,
+      "max": 30
+    },
+    "checked": "docs"
+  },
+  {
+    "id": "htdemucs",
+    "name": "HTDemucs",
+    "maker": "Meta",
+    "about": "노래 파일을 보컬 · 드럼 · 베이스 · 나머지 소리로 나눕니다.",
+    "license": "mit",
+    "url": "https://github.com/facebookresearch/demucs",
+    "family": "htdemucs",
+    "packages": {
+      "Q8_0": "htdemucs_q8_0",
+      "F16": "htdemucs_f16"
+    },
+    "modes": [
+      {
+        "mode": "sep",
+        "route": "sep"
+      }
+    ],
+    "input": {
+      "rate": 44100,
+      "channels": 2,
+      "maxSec": 600
+    },
+    "checked": "docs"
+  }
+]

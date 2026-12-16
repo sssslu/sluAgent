@@ -1,0 +1,34 @@
+#!/bin/bash
+# 화면 시험용으로 앱을 띄운다(실제 앱 데이터 · 실제 프로필과 섞이지 않는다).
+#   bash scripts/dev/launch-ui.sh <cdp 포트> <fake|real> <이름표>
+#   데이터는 $LOCALAPPDATA/sluAgent-dev/ui/home-<이름표>, 프로필은 profile-<이름표>. 이름표를 바꾸면 빈 상태에서 시작한다.
+#   fake: 이미지 · 영상 · 소리 엔진을 모두 가짜(node 스크립트)로, 마이크도 가짜 장치로.
+#   real: 진짜 CPU 엔진(가짜 릴리스 서버 11994 에서 받는다 — media-mock.js --sd-zip).
+# 시험 창이 다른 창에 가려져도 타이머가 느려지지 않게 띄운다(느려지면 흐름 시험이 진행 표시를 놓치고 몇 배 오래 걸린다).
+# 먼저 가짜 서버를 띄워 둔다: node scripts/dev/media-mock.js --slow 30
+# 끝낼 때: node scripts/dev/cdp.js <포트> eval "window.close()"  (이름으로 프로세스를 끝내지 않는다)
+cd "$(dirname "$0")/../.." || exit 1
+DEV="$LOCALAPPDATA/sluAgent-dev"
+TAG="${3:-a}"
+mkdir -p "$DEV/ui"
+NODEW=$(cygpath -w "$(which node)")
+FAKE=$(cygpath -w "$(pwd)/scripts/dev/fake-sd.js")
+FAKEA=$(cygpath -w "$(pwd)/scripts/dev/fake-audio.js")
+export SLUAGENT_HOME="$(cygpath -w "$DEV/ui/home-$TAG")"
+PROFW="$(cygpath -w "$DEV/ui/profile-$TAG")"
+export SLUAGENT_HF_BASE=http://127.0.0.1:11995
+export OLLAMA_CONTEXT_LENGTH= OLLAMA_KV_CACHE_TYPE=
+export OLLAMA_MODELS="$SLUAGENT_HOME\\none"
+if [ "$2" = "real" ]; then
+  export SLUAGENT_ENGINE_VARIANT=cpu SLUAGENT_MEDIA_BASE=http://127.0.0.1:11994
+else
+  export SLUAGENT_MEDIA_EXE_SD="$NODEW"
+  export SLUAGENT_MEDIA_PREARGS_SD="$(node -e "console.log(JSON.stringify([process.argv[1]]))" "$FAKE")"
+  export FAKE_SD_STEP_MS="${FAKE_SD_STEP_MS:-250}"
+  export FAKE_SD_VIDEO="$(cygpath -w "$(pwd)/scripts/dev/fixtures/tiny-vp8.webm")"
+  export SLUAGENT_MEDIA_EXE_AUDIO="$NODEW"
+  export SLUAGENT_MEDIA_PREARGS_AUDIO="$(node -e "console.log(JSON.stringify([process.argv[1]]))" "$FAKEA")"
+  export FAKE_AUDIO_MS="${FAKE_AUDIO_MS:-1500}"
+  export FAKE_AUDIO_LOG="$(cygpath -w "$DEV/ui/fake-audio-$TAG.log")"
+fi
+( node_modules/electron/dist/electron.exe . --remote-debugging-port=$1 --user-data-dir="$PROFW" --no-focus --disable-gpu --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > "$DEV/ui/app-$TAG.log" 2>&1 & )

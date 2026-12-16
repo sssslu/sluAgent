@@ -125,6 +125,64 @@ export function createMonitor({ model }) {
     if (cur) diskBox.append(row('이 모델', fmtBytes(cur.size)));
   }
 
+  // 메모리에 올라온 모델: 줄을 한 번 만들어 두고 글자만 바꾼다. 2초마다 통째로 새로 만들면,
+  // 누르는 도중에 [내리기] 버튼이 새 것으로 바뀌어 그 클릭이 먹히지 않을 때가 있다.
+  const loadedRows = new Map(); // 이름 → { el, sub }
+  const loadedEmpty = h('div', { class: 'mon-empty' }, '없음 — 메시지를 보내면 모델이 올라옵니다');
+  loadedBox.appendChild(loadedEmpty);
+  function renderLoaded(list) {
+    const names = new Set(list.map((m) => m.name));
+    for (const [name, r] of loadedRows) {
+      if (names.has(name)) continue;
+      r.el.remove();
+      loadedRows.delete(name);
+    }
+    loadedEmpty.hidden = list.length > 0;
+    for (const m of list) {
+      let r = loadedRows.get(m.name);
+      if (!r) {
+        const sub = h('div', { class: 'loaded-sub' });
+        const el = h(
+          'div',
+          { class: 'loaded' + (m.name === model ? ' current' : '') },
+          h(
+            'div',
+            { class: 'loaded-top' },
+            h('span', { class: 'loaded-name', title: m.name }, m.name),
+            h(
+              'button',
+              {
+                class: 'icon-btn',
+                title: '메모리에서 내리기',
+                onClick: () =>
+                  api.models
+                    .unload(m.name)
+                    .then(() => toast(`${m.name} 을(를) 메모리에서 내렸습니다`, 'ok'))
+                    .catch((e) => toast('내리지 못했습니다: ' + e.message, 'error')),
+              },
+              icon('eject', 14)
+            )
+          ),
+          sub
+        );
+        r = { el, sub };
+        loadedRows.set(m.name, r);
+        loadedBox.appendChild(el);
+      }
+      // 어디에 올라가 있는지. 엔진이 VRAM/RAM 을 따로 알려 주므로 그대로 보여 주고, 층 단위로 CPU 에 넘어간 것이 있을 때만 "일부 CPU"라고 한다.
+      let place;
+      if (m.state === 'loading') place = ['올리는 중…'];
+      else {
+        place = [
+          m.sizeVram ? `VRAM ${fmtMem(m.sizeVram)} + RAM ${fmtMem(m.sizeHost || 0)}` : `RAM ${fmtMem(m.size)}`,
+          !m.sizeVram ? 'CPU로 실행' : m.partial && m.gpuLayers ? `일부 CPU (${m.gpuLayers.cpu}/${m.gpuLayers.total}층)` : m.gpuLayers ? 'GPU에 전부' : null,
+        ];
+      }
+      const text = [...place, m.contextLength ? `ctx ${fmtCtx(m.contextLength)}` : null, m.busy ? '사용 중' : expiresText(m.expiresAt)].filter(Boolean).join(' · ');
+      if (r.sub.textContent !== text) r.sub.textContent = text;
+    }
+  }
+
   function expiresText(iso) {
     if (!iso) return '';
     const ms = Date.parse(iso) - Date.now();
@@ -139,14 +197,14 @@ export function createMonitor({ model }) {
     // CPU
     cpuVal.textContent = pct(d.total.cpu);
     cpuSpark.push(d.total.cpu, '#7c9cff', 25);
-    clear(cpuRows).append(row('앱 화면 (Electron)', pct(d.app.cpu)), row(`${engineLabel()}${d.engine.count ? '' : ' (꺼짐)'}`, pct(d.engine.cpu)), row('논리 코어', d.cores + '개', 'dim'));
+    clear(cpuRows).append(row('이 프로그램(화면)', pct(d.app.cpu)), row(`${engineLabel()}${d.engine.count ? '' : ' (꺼짐)'}`, pct(d.engine.cpu)), row('논리 코어', d.cores + '개', 'dim'));
 
     // RAM
     ramVal.textContent = fmtMem(d.total.mem);
     ramBar.set(d.total.mem / d.system.memTotal);
     ramSpark.push(d.total.mem / 1073741824, '#4cc38a', 2);
     clear(ramRows).append(
-      row('앱 화면 (Electron)', fmtMem(d.app.mem)),
+      row('이 프로그램(화면)', fmtMem(d.app.mem)),
       row(engineLabel(), fmtMem(d.engine.mem)),
       row('시스템 전체', `${fmtMem(d.system.memTotal - d.system.memFree)} / ${fmtMem(d.system.memTotal)}`, 'dim')
     );
@@ -179,57 +237,7 @@ export function createMonitor({ model }) {
       if (d.gpu.powerW != null) gpuRows.append(row('전력', Math.round(d.gpu.powerW) + 'W'));
     }
 
-    // 로드된 모델
-    clear(loadedBox);
-    if (!d.loaded.length) {
-      loadedBox.appendChild(h('div', { class: 'mon-empty' }, '없음 — 메시지를 보내면 모델이 올라옵니다'));
-    }
-    for (const m of d.loaded) {
-      // 어디에 올라가 있는지. 엔진이 VRAM/RAM 을 따로 알려 주므로 그대로 보여 주고, 층 단위로 CPU 에 넘어간 것이 있을 때만 "일부 CPU"라고 한다.
-      let place;
-      if (m.state === 'loading') place = ['올리는 중…'];
-      else {
-        place = [
-          m.sizeVram ? `VRAM ${fmtMem(m.sizeVram)} + RAM ${fmtMem(m.sizeHost || 0)}` : `RAM ${fmtMem(m.size)}`,
-          !m.sizeVram ? 'CPU로 실행' : m.partial && m.gpuLayers ? `일부 CPU (${m.gpuLayers.cpu}/${m.gpuLayers.total}층)` : m.gpuLayers ? 'GPU에 전부' : null,
-        ];
-      }
-      loadedBox.appendChild(
-        h(
-          'div',
-          { class: 'loaded' + (m.name === model ? ' current' : '') },
-          h(
-            'div',
-            { class: 'loaded-top' },
-            h('span', { class: 'loaded-name', title: m.name }, m.name),
-            h(
-              'button',
-              {
-                class: 'icon-btn',
-                title: '메모리에서 내리기',
-                onClick: () =>
-                  api.models
-                    .unload(m.name)
-                    .then(() => toast(`${m.name} 을(를) 메모리에서 내렸습니다`, 'ok'))
-                    .catch((e) => toast('내리지 못했습니다: ' + e.message, 'error')),
-              },
-              icon('eject', 14)
-            )
-          ),
-          h(
-            'div',
-            { class: 'loaded-sub' },
-            [
-              ...place,
-              m.contextLength ? `ctx ${fmtCtx(m.contextLength)}` : null,
-              m.busy ? '사용 중' : expiresText(m.expiresAt),
-            ]
-              .filter(Boolean)
-              .join(' · ')
-          )
-        )
-      );
-    }
+    renderLoaded(d.loaded || []);
     renderDisk();
   }
 

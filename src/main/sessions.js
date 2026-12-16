@@ -3,14 +3,19 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
+const { writeFileAtomic } = require('./atomic');
 
 let dir = null;
-let index = null; // Map<id, meta>
-const writeQueue = new Map();
+let index = null; // Map<id, meta> — 다 읽은 뒤에만 채워 넣는다
+let loading = null;
+const chains = new Map(); // id → 그 대화에 대한 마지막 작업. 읽고-고치고-쓰기를 한 줄로 세운다
+const gone = new Set(); // 지운 대화. 지우는 것과 거의 동시에 끝난 저장이 파일을 되살리지 않게 한다
 
 function init(baseDir) {
   dir = path.join(baseDir, 'sessions');
   fs.mkdirSync(dir, { recursive: true });
+  index = null;
+  loading = null;
 }
 
 function fileOf(id) {
@@ -40,24 +45,32 @@ function metaOf(s) {
   };
 }
 
-async function loadIndex() {
-  if (index) return index;
-  index = new Map();
-  let files = [];
-  try {
-    files = await fsp.readdir(dir);
-  } catch {}
-  await Promise.all(
-    files
-      .filter((f) => f.endsWith('.json'))
-      .map(async (f) => {
-        try {
-          const s = JSON.parse(await fsp.readFile(path.join(dir, f), 'utf8'));
-          if (s && s.id) index.set(s.id, metaOf(s));
-        } catch {}
-      })
-  );
-  return index;
+// 저장된 대화를 모두 읽어 목록을 만든다. 읽는 도중에 온 요청은 같은 결과를 기다린다
+// (예전에는 빈 목록을 먼저 내놓고 채워서, 그 사이에 목록을 받은 화면이 "없는 대화" 로 알고 열린 탭을 지웠다).
+function loadIndex() {
+  if (index) return Promise.resolve(index);
+  if (!loading) {
+    loading = (async () => {
+      const map = new Map();
+      let files = [];
+      try {
+        files = await fsp.readdir(dir);
+      } catch {}
+      await Promise.all(
+        files
+          .filter((f) => f.endsWith('.json'))
+          .map(async (f) => {
+            try {
+              const s = JSON.parse(await fsp.readFile(path.join(dir, f), 'utf8'));
+              if (s && s.id && !gone.has(s.id)) map.set(s.id, metaOf(s));
+            } catch {}
+          })
+      );
+      index = map;
+      return map;
+    })();
+  }
+  return loading;
 }
 
 async function list(model) {
@@ -84,24 +97,50 @@ async function get(id) {
   return s;
 }
 
-async function save(s) {
+// 같은 대화에 대한 작업을 온 순서대로 하나씩 한다
+function locked(id, job) {
+  const prev = chains.get(id) || Promise.resolve();
+  const next = prev.catch(() => {}).then(job);
+  chains.set(id, next);
+  const clear = () => {
+    if (chains.get(id) === next) chains.delete(id);
+  };
+  next.then(clear, clear);
+  return next;
+}
+
+function assertAlive(id) {
+  if (!gone.has(id)) return;
+  const e = new Error('지운 대화입니다.');
+  e.code = 'EGONE';
+  throw e;
+}
+
+// 파일에 쓴다(잠금 안에서만 부른다)
+async function write(s) {
   await loadIndex();
+  assertAlive(s.id);
   s.updatedAt = s.updatedAt || Date.now();
-  index.set(s.id, metaOf(s));
-  const file = fileOf(s.id);
-  const data = JSON.stringify(s);
-  // 같은 세션에 대한 쓰기는 순서대로
-  const prev = writeQueue.get(s.id) || Promise.resolve();
-  const next = prev
-    .catch(() => {})
-    .then(async () => {
-      const tmp = file + '.tmp';
-      await fsp.writeFile(tmp, data, 'utf8');
-      await fsp.rename(tmp, file);
-    });
-  writeQueue.set(s.id, next);
-  await next;
-  return metaOf(s);
+  await writeFileAtomic(fileOf(s.id), JSON.stringify(s));
+  const meta = metaOf(s);
+  index.set(s.id, meta);
+  return meta;
+}
+
+// 대화 전체를 저장한다 → meta
+const save = (s) => locked(s.id, () => write(s));
+
+// 읽고 → 고치고(fn) → 쓴다 → 고친 대화. 같은 대화에 대한 다른 저장과 겹치지 않는다.
+// 예전에는 읽기와 쓰기 사이에 다른 저장이 끼어들 수 있었다: 답을 받는 중에 제목을 바꾸면 제목이나 메시지 중 하나가 사라졌고,
+// 답을 받는 중에 지운 대화는 뒤늦은 저장이 다시 만들어 냈다.
+function edit(id, fn) {
+  return locked(id, async () => {
+    assertAlive(id);
+    const s = await get(id);
+    await fn(s);
+    await write(s);
+    return s;
+  });
 }
 
 // 도구 설정: { enabled(파일·명령 도구), cwd(작업 폴더), web(웹 검색 도구) }
@@ -129,23 +168,29 @@ async function create(model, init) {
 }
 
 async function update(id, patch) {
-  const s = await get(id);
-  for (const k of ['title', 'system', 'numCtx', 'think']) {
-    if (patch[k] !== undefined) s[k] = patch[k];
-  }
-  if (patch.agent !== undefined) s.agent = cleanAgent(patch.agent);
-  if (patch.title !== undefined) s.titleLocked = true;
-  await save(s);
+  const s = await edit(id, (cur) => {
+    for (const k of ['title', 'system', 'numCtx', 'think']) {
+      if (patch[k] !== undefined) cur[k] = patch[k];
+    }
+    if (patch.agent !== undefined) cur.agent = cleanAgent(patch.agent);
+    if (patch.title !== undefined) cur.titleLocked = true;
+  });
   return metaOf(s);
 }
 
-async function remove(id) {
-  await loadIndex();
-  index.delete(id);
-  try {
-    await fsp.unlink(fileOf(id));
-  } catch {}
-  return true;
+function remove(id) {
+  const file = fileOf(id);
+  gone.add(id); // 지금부터 이 대화에 대한 저장은 거절된다(줄 서 있던 것 포함)
+  return locked(id, async () => {
+    await loadIndex();
+    index.delete(id);
+    try {
+      await fsp.unlink(file);
+    } catch {}
+    return true;
+  });
 }
 
-module.exports = { init, list, counts, get, save, create, update, remove, metaOf };
+const isGone = (id) => gone.has(id);
+
+module.exports = { init, list, counts, get, save, edit, create, update, remove, isGone, metaOf };

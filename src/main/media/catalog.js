@@ -1,0 +1,259 @@
+// 설치할 수 있는 미디어 모델 목록.
+//   이미지 · 영상: families.json(계열표) + 엔진의 레시피(assets/sd-recipes.json) + Hugging Face 의 파일 목록(크기 · sha256)
+//   소리: audio.cpp 의 모델 명세를 구워 둔 assets/audio-catalog.json  (audiocatalog.js)
+// 이미지 · 영상 모델은 파일이 여러 개(생성 모델 + 글 인코더 + VAE)이고 엔진에 "레시피"를 알려 줘야 해서, 계열표에 적어 둔 것만 설치할 수 있다.
+// 목록은 userData\media-catalog.json 에 하루 동안 기억하고, 처음에는 앱에 넣어 둔 assets/media-seed.json 을 보여 준다.
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const hf = require('../engine/hf');
+const families = require('./families.json');
+const arena = require('./arena');
+const { writeFileAtomic } = require('../atomic');
+
+const RECIPES = require('../../../assets/sd-recipes.json').recipes;
+const SEED_FILE = path.join(__dirname, '..', '..', '..', 'assets', 'media-seed.json');
+const VERSION = 2; // 2: 항목에 순위 점수(score · scores), 목록에 arena(순위 자료를 받은 때 · 발표 날짜)
+const TTL_MS = 24 * 3600 * 1000;
+
+let cacheFile = null;
+let memo = null; // { version, fetchedAt, items }
+let refreshing = null;
+
+function init(userData) {
+  cacheFile = path.join(userData, 'media-catalog.json');
+  memo = null;
+}
+
+const recipeOf = (id) => RECIPES[id] || null;
+
+// 한 폴더의 파일 목록(크기 · sha256). 폴더 하나만 보므로 파일이 아주 많은 저장소에서도 한 번에 끝난다.
+async function listDir(repo, revision, dir) {
+  const sub = dir ? '/' + dir.split('/').map(encodeURIComponent).join('/') : '';
+  const tree = await hf.getJson(`${hf.base()}/api/models/${repo}/tree/${revision}${sub}`, repo);
+  return (Array.isArray(tree) ? tree : [])
+    .filter((f) => f.type === 'file')
+    .map((f) => ({ path: f.path, size: (f.lfs && f.lfs.size) || f.size || 0, sha256: (f.lfs && f.lfs.oid) || '' }));
+}
+
+// 저장소 하나의 정보를 한 번만 묻는다(같은 저장소를 여러 계열이 같이 쓴다)
+function lookup() {
+  const repos = new Map();
+  const dirs = new Map();
+  return {
+    async repo(name) {
+      if (!repos.has(name)) repos.set(name, hf.getJson(`${hf.base()}/api/models/${name}`, name).then((i) => ({ revision: i.sha || 'main', gated: !!i.gated, downloads: i.downloads || 0, updatedAt: i.lastModified || '' })));
+      return repos.get(name);
+    },
+    async dir(name, dir) {
+      const key = name + '|' + (dir || '');
+      if (!dirs.has(key)) dirs.set(key, this.repo(name).then((r) => listDir(name, r.revision, dir || '')));
+      return dirs.get(key);
+    },
+  };
+}
+
+const dirOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+const baseOf = (p) => p.slice(p.lastIndexOf('/') + 1);
+const quantRank = (q) => {
+  const m = /(\d+)/.exec(q || '');
+  return m ? Number(m[1]) : 99;
+};
+
+// 레시피의 기본값을 화면이 쓰는 이름으로
+function defaultsOf(recipe, params = {}) {
+  const d = (recipe && recipe.defaults) || {};
+  const v = (recipe && recipe.video) || {};
+  const out = {
+    width: d.width || 1024,
+    height: d.height || 1024,
+    steps: d.steps || 20,
+    cfg: d.cfg_scale === undefined ? 7 : d.cfg_scale,
+    sampler: d.sampling_method || '',
+    scheduler: d.scheduler || '',
+    flowShift: d.flow_shift === undefined ? null : d.flow_shift,
+  };
+  if (d.video_frames) {
+    out.frames = d.video_frames;
+    out.fps = v.fixed_fps || d.fps || 16;
+  }
+  return { ...out, ...params };
+}
+
+// 계열 하나 → 목록 항목. 파일을 못 찾으면 unavailable 에 까닭을 적는다(목록에서는 설치 단추를 막는다).
+async function buildItem(f, look) {
+  const recipe = recipeOf(f.recipe);
+  const feats = new Set((recipe && recipe.features) || []);
+  const item = {
+    id: f.id,
+    kind: f.kind,
+    engine: 'sd',
+    name: f.name,
+    maker: f.maker || '',
+    about: f.about || '',
+    license: f.license || '',
+    url: f.url || (recipe && recipe.url) || '',
+    recipe: f.recipe,
+    checked: f.checked || '', // 'run' = 이 엔진으로 실제 돌려 봄, 'docs' = 엔진 문서가 가리키는 파일, 'community' = 문서에 없는 변환본
+    arena: f.arena || [],
+    prefer: f.prefer || [],
+    tasks: f.kind === 'video' ? [...(f.noText ? [] : ['t2v']), ...(feats.has('init_image') ? ['i2v'] : [])] : ['t2i', ...(feats.has('img2img') ? ['i2i'] : [])],
+    features: [...feats],
+    defaults: defaultsOf(recipe, f.params),
+    limits: {
+      sizeMultiple: (recipe && recipe.sizeMultiple) || 8,
+      frameStep: (recipe && recipe.video && recipe.video.frame_step) || 1,
+      frameOffset: (recipe && recipe.video && recipe.video.frame_offset) || 0,
+      fixedFps: (recipe && recipe.video && recipe.video.fixed_fps) || 0,
+    },
+    variants: [],
+    parts: [],
+    partsBytes: 0,
+    downloads: 0,
+    updatedAt: '',
+    score: null, // 순위에 쓰는 LMArena 점수 { board, rating, rank, votes, name, date } — 없으면 null(평가 없음)
+    scores: {},
+    unavailable: '',
+  };
+  if (!recipe) {
+    item.unavailable = '이 엔진 버전에 없는 레시피입니다: ' + f.recipe;
+    return item;
+  }
+  try {
+    const main = await look.repo(f.main.repo);
+    item.downloads = main.downloads;
+    item.updatedAt = main.updatedAt;
+    const re = new RegExp(f.main.match, 'i');
+    const files = await look.dir(f.main.repo, f.main.dir || '');
+    const extras = [];
+    for (const x of f.extra || []) extras.push({ x, re: new RegExp(x.match, 'i'), files: await look.dir(x.repo, x.dir || '') });
+    for (const file of files) {
+      const m = re.exec(baseOf(file.path));
+      if (!m || !file.size) continue;
+      const quant = (m[1] || f.main.quant || 'default').toUpperCase();
+      const more = [];
+      let whole = true;
+      // 생성 모델이 둘인 계열(Wan 2.2 A14B 등): 같은 양자화의 짝이 있어야 한다
+      for (const e of extras) {
+        const pair = e.files.find((g) => {
+          const mm = e.re.exec(baseOf(g.path));
+          return mm && (mm[1] || 'default').toUpperCase() === quant && g.size;
+        });
+        if (!pair) whole = false;
+        else more.push({ slot: e.x.slot, category: e.x.category, repo: e.x.repo, path: pair.path, size: pair.size, sha256: pair.sha256 });
+      }
+      if (!whole) continue;
+      item.variants.push({ quant, path: file.path, size: file.size, sha256: file.sha256, more, bytes: file.size + more.reduce((n, g) => n + g.size, 0) });
+    }
+    item.variants.sort((a, b) => a.bytes - b.bytes || quantRank(a.quant) - quantRank(b.quant));
+    for (const p of f.parts || []) {
+      const dirFiles = await look.dir(p.repo, dirOf(p.path));
+      const hit = dirFiles.find((g) => g.path === p.path);
+      if (!hit || !hit.size) throw new Error(`딸린 파일을 찾지 못했습니다: ${p.repo}/${p.path}`);
+      const pr = await look.repo(p.repo);
+      if (pr.gated) throw new Error(`로그인이 필요한 저장소입니다: ${p.repo}`);
+      item.parts.push({ slot: p.slot, label: p.label || p.slot, category: p.category, repo: p.repo, path: p.path, size: hit.size, sha256: hit.sha256 });
+    }
+    item.partsBytes = item.parts.reduce((n, p) => n + p.size, 0);
+    if (main.gated) item.unavailable = 'Hugging Face 에 로그인해 약관에 동의해야 받을 수 있는 모델입니다(아직 지원하지 않습니다).';
+    else if (!item.variants.length) item.unavailable = '받을 수 있는 파일을 찾지 못했습니다.';
+  } catch (e) {
+    item.unavailable = String(e.message || e);
+  }
+  return item;
+}
+
+async function build({ log } = {}) {
+  const look = lookup();
+  const items = [];
+  for (const f of families) {
+    if (log) log(`${f.name} 확인 중…`);
+    items.push(await buildItem(f, look));
+  }
+  return { version: VERSION, fetchedAt: Date.now(), arena: await attachScores(items, { log }), items };
+}
+
+// 순위 점수를 붙인다. 순위 자료를 받지 못했으면 지난번에 붙여 둔 점수를 그대로 쓴다(목록은 그대로 쓸 수 있어야 한다).
+async function attachScores(items, { log } = {}) {
+  let prev = null;
+  try {
+    prev = cached();
+  } catch {}
+  const keep = (error) => {
+    const byId = new Map(((prev && prev.items) || []).map((i) => [i.id, i]));
+    for (const it of items) {
+      const old = byId.get(it.id);
+      it.score = (old && old.score) || null;
+      it.scores = (old && old.scores) || {};
+    }
+    return { ...((prev && prev.arena) || { fetchedAt: 0, dates: {} }), ok: false, error };
+  };
+  if (!arena.enabled()) return keep('');
+  try {
+    const data = await arena.fetchAll({ log });
+    for (const it of items) Object.assign(it, arena.scoreFor(it, data));
+    return arena.summary(data);
+  } catch (e) {
+    return keep(String((e && e.message) || e));
+  }
+}
+
+function readJson(file) {
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return j && j.version === VERSION && Array.isArray(j.items) ? j : null;
+  } catch {
+    return null;
+  }
+}
+
+// 계열표에서 빠진 항목은 버리고, 새로 생긴 계열은 아직 확인 전인 항목으로 넣는다
+function reconcile(data) {
+  const byId = new Map(data.items.map((i) => [i.id, i]));
+  const items = families.map((f) => byId.get(f.id) || { id: f.id, kind: f.kind, engine: 'sd', name: f.name, maker: f.maker || '', about: f.about || '', license: f.license || '', url: f.url || '', recipe: f.recipe, tasks: [], features: [], defaults: defaultsOf(recipeOf(f.recipe), f.params), limits: { sizeMultiple: 8, frameStep: 1, frameOffset: 0, fixedFps: 0 }, variants: [], parts: [], partsBytes: 0, unavailable: '아직 확인하지 못했습니다. [새로 고침]을 눌러 주세요.' });
+  return { ...data, items };
+}
+
+function cached() {
+  if (memo) return memo;
+  const fromCache = cacheFile ? readJson(cacheFile) : null;
+  const seed = readJson(SEED_FILE);
+  memo = reconcile(fromCache || seed || { version: VERSION, fetchedAt: 0, items: [] });
+  // 앱에 넣어 둔 목록은 오래된 것으로 친다(곧 새로 받는다)
+  if (!fromCache) memo.fetchedAt = 0;
+  return memo;
+}
+
+const isStale = (data) => !data || !data.fetchedAt || Date.now() - data.fetchedAt > TTL_MS;
+
+// 새로 받는다. 한 계열도 확인하지 못했으면(인터넷이 안 됨) 예전 목록을 그대로 둔다.
+function refresh(opts = {}) {
+  if (refreshing) return refreshing;
+  refreshing = (async () => {
+    const next = await build(opts);
+    const usable = next.items.some((i) => i.variants.length);
+    if (!usable && cached().items.some((i) => i.variants.length)) throw new Error(next.items[0] ? next.items[0].unavailable || '목록을 받지 못했습니다.' : '목록을 받지 못했습니다.');
+    memo = next;
+    if (cacheFile) await writeFileAtomic(cacheFile, JSON.stringify(next)).catch(() => {});
+    return next;
+  })().finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+const item = (id) => cached().items.find((i) => i.id === id) || null;
+const family = (id) => families.find((f) => f.id === id) || null;
+
+// 고른 양자화로 받아야 할 파일들. 크기 · sha256 은 설치할 때 Hugging Face 에 다시 물어 확정한다(여기 값은 표시용).
+function plan(it, quant) {
+  const v = it.variants.find((x) => x.quant === String(quant || '').toUpperCase());
+  if (!v) throw new Error(`이 모델에 ${quant} 파일이 없습니다.`);
+  const f = family(it.id);
+  const files = [{ slot: f.main.slot, category: f.main.category, repo: f.main.repo, path: v.path, size: v.size, sha256: v.sha256 }];
+  for (const g of v.more || []) files.push({ slot: g.slot, category: g.category, repo: g.repo, path: g.path, size: g.size, sha256: g.sha256 });
+  for (const p of it.parts) files.push({ slot: p.slot, category: p.category, repo: p.repo, path: p.path, size: p.size, sha256: p.sha256 });
+  return files;
+}
+
+module.exports = { init, cached, isStale, refresh, build, item, family, plan, recipeOf, listDir, lookup, defaultsOf, TTL_MS, SEED_FILE, VERSION };

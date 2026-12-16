@@ -29,6 +29,7 @@ function fakeZip(name) {
 }
 
 const files = new Map(); // 이름 → Buffer
+const dlHits = new Map(); // 이름 → 내려받기 요청 수
 let release = null; // 지금 서버가 "최신"이라고 답할 릴리스
 const byTag = new Map(); // /tags/<태그> 로 답할 빌드 릴리스
 let apiStatus = 200;
@@ -46,6 +47,7 @@ const server = http.createServer((req, res) => {
   const m = /^\/dl\/(.+)$/.exec(url.pathname);
   const buf = m && files.get(decodeURIComponent(m[1]));
   if (!buf) return res.writeHead(404).end();
+  dlHits.set(decodeURIComponent(m[1]), (dlHits.get(decodeURIComponent(m[1])) || 0) + 1);
   const r = /bytes=(\d+)-/.exec(req.headers.range || '');
   const from = r ? Number(r[1]) : 0;
   if (from >= buf.length) return res.writeHead(416).end();
@@ -139,19 +141,42 @@ const server = http.createServer((req, res) => {
   assert.ok(!(await runtime.checkUpdate()).newer, '바꾼 뒤에는 최신');
   log(`받아 두기 → 바꿔 쓰기 확인 (단계: ${[...phases].join(' → ')})`);
 
-  // 5) 쓰지 않는 빌드 정리: 고정 빌드와 지금 빌드는 남긴다
-  const stray = path.join(paths.buildsDir(), 'b11111-cpu');
-  fs.mkdirSync(stray, { recursive: true });
-  fs.copyFileSync(TAR, path.join(stray, 'llama-server.exe'));
-  fs.writeFileSync(path.join(stray, '.ok.json'), '{}');
+  // 4-2) 이미 받아서 확인해 둔 빌드는 다시 받지 않는다
+  //      (받아 두고도 모델을 쓰는 중이라 바꾸지 못했을 때 "다시 누르면 다시 받지 않습니다"라고 안내한다)
+  assert.strictEqual(dlHits.get('llama-b99999-bin-win-cpu-x64.zip'), 1);
+  const again = await runtime.install({ spec: u.spec });
+  assert.ok(again.build === 'b99999' && dlHits.get('llama-b99999-bin-win-cpu-x64.zip') === 1, '다시 받았다: ' + JSON.stringify([...dlHits]));
+  log('받아 둔 빌드를 다시 받지 않는 것 확인');
+
+  // 5) 쓰지 않는 빌드 정리
+  const mkBuild = (tag) => {
+    const dir = path.join(paths.buildsDir(), `${tag}-cpu`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(TAR, path.join(dir, 'llama-server.exe'));
+    fs.writeFileSync(path.join(dir, '.ok.json'), '{}');
+    return dir;
+  };
+  const stray = mkBuild('b11111'); // 고정해 둔 빌드보다 오래된 것(예전 앱 버전이 쓰던 엔진)
+  const between = mkBuild('b50000'); // 고정해 둔 빌드보다 새것(받아 두고 아직 바꾸지 않은 업데이트일 수 있다)
+  // 앱을 켤 때: 오래된 것만 지운다
+  await runtime.prune({ olderOnly: true });
+  assert.ok(!fs.existsSync(stray) && fs.existsSync(between) && fs.existsSync(pinnedDir) && fs.existsSync(newDir));
+  // 업데이트를 마친 뒤: 고정 빌드와 지금 빌드만 남긴다
   await runtime.prune();
-  assert.ok(!fs.existsSync(stray) && fs.existsSync(pinnedDir) && fs.existsSync(newDir));
+  assert.ok(!fs.existsSync(between) && fs.existsSync(pinnedDir) && fs.existsSync(newDir));
   log('쓰지 않는 빌드 정리 확인');
 
   // 6) 되돌리기
-  runtime.useSpec(null);
+  assert.strictEqual(runtime.useSpec(null), false);
   st = await runtime.status();
   assert.ok(st.build === pinned.tag && st.updated === false && st.state === 'ready');
+  // 고정해 둔 빌드보다 새것이 아닌 "받아 둔 빌드"는 쓰지 않는다(앱을 새 버전으로 올려 고정 빌드가 더 새것이 된 경우)
+  assert.strictEqual(runtime.useSpec({ ...u.spec, tag: 'b100' }), false);
+  assert.strictEqual(runtime.useSpec({ ...u.spec, tag: pinned.tag }), false);
+  st = await runtime.status();
+  assert.ok(runtime.tag === pinned.tag && st.updated === false);
+  assert.strictEqual(runtime.useSpec(u.spec), true);
+  runtime.useSpec(null);
   log('되돌리기 확인');
 
   // 7) 받은 파일이 릴리스 정보의 체크섬과 다르면 설치하지 않는다(지금 엔진은 그대로)
@@ -169,9 +194,43 @@ const server = http.createServer((req, res) => {
   await assert.rejects(() => runtime.checkUpdate(), /HTTP 500/);
   log('오류 안내 확인');
 
+  // 9) "엔진이 그래픽카드를 찾지 못함"으로 적어 둔 기록은 앱을 켤 때마다 한 번 다시 확인한다.
+  //    예전에는 그래픽카드 구성이 바뀌어야만 다시 물어서, 드라이버를 고친 뒤에도 계속 CPU 전용으로 알았다.
+  process.env.SLUAGENT_ENGINE_VARIANT = 'vulkan';
+  const hardware = require('../../src/main/hardware');
+  const sig = runtime._test.hwSig(await hardware.detect());
+  const vkDir = path.join(paths.buildsDir(), `${pinned.tag}-vulkan`);
+  fs.mkdirSync(vkDir, { recursive: true });
+  fs.copyFileSync(TAR, path.join(vkDir, 'llama-server.exe'));
+  const okFile = path.join(vkDir, '.ok.json');
+  fs.writeFileSync(okFile, JSON.stringify({ tag: pinned.tag, variant: 'vulkan', version: 'v', devices: [], hwSig: sig }));
+  st = await runtime.status();
+  assert.ok(st.state === 'ready' && st.variant === 'vulkan' && st.gpuMissing === true, JSON.stringify(st));
+  let probes = 0;
+  let answer = null;
+  runtime._test.setProbe(async () => (probes++, answer));
+  // 엔진이 답하지 않으면 적어 둔 것을 그대로 쓰고, 다음에 또 묻는다
+  assert.deepStrictEqual(await runtime.devices(), []);
+  assert.deepStrictEqual(await runtime.devices(), []);
+  assert.strictEqual(probes, 2);
+  // 이제는 찾는다(드라이버를 고쳤다): 기록을 고치고, "찾지 못함" 표시도 사라진다
+  answer = [{ id: 'Vulkan0', name: 'Test GPU', totalMiB: 8000, freeMiB: 7000 }];
+  assert.deepStrictEqual(await runtime.devices(), answer);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(okFile, 'utf8')).devices, answer);
+  assert.strictEqual((await runtime.status()).gpuMissing, false);
+  await runtime.devices();
+  assert.strictEqual(probes, 3, '찾은 뒤에는 다시 묻지 않는다');
+  // 찾았다고 적혀 있으면 앱을 다시 켜도 묻지 않는다
+  runtime._test.setProbe(async () => (probes++, []));
+  assert.deepStrictEqual(await runtime.devices(), answer);
+  assert.strictEqual(probes, 3);
+  runtime._test.setProbe(null);
+  process.env.SLUAGENT_ENGINE_VARIANT = 'cpu';
+  log('그래픽카드를 못 찾았다는 기록을 다시 확인하는 것 확인');
+
   server.close();
   fs.rmSync(tmp, { recursive: true, force: true });
-  console.log('OK: 엔진 업데이트 8가지 확인');
+  console.log('OK: 엔진 업데이트 10가지 확인');
 })().catch((e) => {
   console.error('FAIL:', e);
   server.close();

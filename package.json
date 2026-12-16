@@ -1,7 +1,7 @@
 {
   "name": "sluagent",
   "productName": "sluAgent",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "로컬 AI 모델 설치·대화·에이전트 작업·리소스 확인을 한 곳에서 하는 데스크톱 앱 (llama.cpp 엔진을 직접 관리)",
   "main": "src/main/main.js",
   "author": "sluAgent",
@@ -16,6 +16,7 @@
     "start": "electron .",
     "dev": "electron . --dev",
     "recs": "node scripts/refresh-seed.js",
+    "media-recs": "node scripts/refresh-media-seed.js",
     "icon": "node scripts/make-icon.js",
     "pack": "electron-builder --win dir",
     "dist": "electron-builder --win nsis",
