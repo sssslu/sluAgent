@@ -6,8 +6,10 @@ const outputs = require('./outputs');
 const loras = require('./loras');
 const gpu = require('./gpu');
 const sd = require('./sd');
+const Avi = require('../../shared/avi');
 
 const MAX_INPUT = 48 * 1024 * 1024; // 입력 이미지(data URL)의 한계
+const MAX_REFS = 9; // 참고 그림 수(MiniMax H3 Ref2VA 의 한계)
 let cur = null;
 let emit = () => {};
 let lastSent = 0;
@@ -40,6 +42,7 @@ function normalizeSd(payload, m) {
   const d = it ? it.defaults : catalog.defaultsOf(recipe);
   const feats = new Set((recipe && recipe.features) || []);
   const mult = (recipe && recipe.sizeMultiple) || 8;
+  const fixedSteps = catalog.fixedStepsOf(recipe); // 단계표가 정해진 모델: 적어 보낸 단계 수는 듣지 않는다
   const prompt = String(payload.prompt || '').trim().slice(0, 8000);
   if (!prompt) throw new Error('무엇을 만들지 적어 주세요.');
   const p = {
@@ -48,7 +51,8 @@ function normalizeSd(payload, m) {
     negative: String(payload.negative || '').trim().slice(0, 4000),
     width: snap(num(payload.width, 64, 4096, d.width), mult),
     height: snap(num(payload.height, 64, 4096, d.height), mult),
-    steps: int(payload.steps, 1, 200, d.steps),
+    steps: fixedSteps || int(payload.steps, 1, 200, d.steps),
+    fixedSteps,
     cfg: num(payload.cfg, 0, 30, d.cfg),
     seed: Number.isInteger(payload.seed) && payload.seed >= 0 ? payload.seed : randomSeed(),
     sampler: word(payload.sampler, d.sampler || ''),
@@ -64,10 +68,13 @@ function normalizeSd(payload, m) {
     const want = int(payload.frames, v.min_frames || 1, 721, d.frames || 33);
     p.frames = Math.max(off || 1, Math.ceil((want - off) / step) * step + off);
     p.fps = v.fixed_fps || int(payload.fps, 1, 60, d.fps || 16);
-    p.format = ['webm', 'mp4', 'webp', 'avi'].includes(payload.format) ? payload.format : 'webm';
+    // 'auto': 소리가 든 영상은 AVI, 아니면 WebM (sd.js 의 pickFormat)
+    p.format = ['auto', 'webm', 'mp4', 'webp', 'avi'].includes(payload.format) ? payload.format : 'auto';
     p.initImage = feats.has('init_image') ? image(payload.initImage) : '';
     p.endImage = feats.has('end_image') ? image(payload.endImage) : '';
-    p.task = p.initImage ? 'i2v' : 't2v';
+    p.refImages = feats.has('ref_images') && Array.isArray(payload.refImages) ? payload.refImages.slice(0, MAX_REFS).map(image).filter(Boolean) : [];
+    p.canTile = feats.has('vae_tiling');
+    p.task = p.refImages.length ? 'r2v' : p.initImage ? 'i2v' : 't2v';
   } else {
     p.count = int(payload.count, 1, 8, 1);
     p.initImage = feats.has('img2img') ? image(payload.initImage) : '';
@@ -83,7 +90,20 @@ async function runSd(job, m, p, { onProgress, signal }) {
   const meta = { model: m.id, modelName: m.name, quant: m.quant || '', task: p.task, prompt: p.prompt, negative: p.negative, width: p.width, height: p.height, steps: p.steps, cfg: p.cfg, sampler: p.sampler, scheduler: p.scheduler, loras: p.loras.map((l) => ({ file: l.file, weight: l.weight, highNoise: l.highNoise })), elapsedMs: Date.now() - t0 };
   const recs = [];
   if (p.kind === 'video') {
-    recs.push(await outputs.save({ kind: 'video', ext: out.format, data: out.video, id: job.id, meta: { ...meta, seed: p.seed, frames: out.frames, fps: out.fps, seconds: out.fps ? out.frames / out.fps : 0 } }));
+    let { frames, fps } = out;
+    let poster = null;
+    let sound = out.format === 'mp4' && sd.hasSound(m);
+    if (out.format === 'avi') {
+      // 화면이 AVI 를 통째로 읽지 않고도 목록에 첫 장면을 보여 줄 수 있게 한 장을 따로 둔다
+      const info = Avi.parse(out.video);
+      if (info.ok) {
+        frames = info.frames.length;
+        fps = info.fps;
+        sound = !!(info.audio && info.audio.chunks.length);
+        if (info.codec === 'mjpeg') poster = Buffer.from(Avi.frameBytes(out.video, info, 0));
+      }
+    }
+    recs.push(await outputs.save({ kind: 'video', ext: out.format, data: out.video, id: job.id, poster, meta: { ...meta, seed: p.seed, frames, fps, seconds: fps ? frames / fps : 0, sound, refs: p.refImages.length } }));
   } else {
     for (let i = 0; i < out.images.length; i++) {
       recs.push(await outputs.save({ kind: 'image', ext: out.format === 'jpeg' ? 'jpg' : out.format, data: out.images[i], id: i ? `${job.id}-${i + 1}` : job.id, meta: { ...meta, seed: p.seed + i } }));
@@ -139,7 +159,7 @@ async function start(payload) {
   const runner = runners[m.engine];
   if (!runner) throw new Error('이 모델을 돌릴 엔진이 없습니다.');
   const p = await runner.normalize(payload || {}, m);
-  const { initImage, endImage, audio, voiceRef, ...shown } = p; // 큰 입력은 상태에 싣지 않는다
+  const { initImage, endImage, audio, voiceRef, refImages, ...shown } = p; // 큰 입력은 상태에 싣지 않는다
   const job = { id: outputs.newId(), kind: m.kind, model: m.id, modelName: m.name, status: 'running', stage: 'waiting', text: '준비 중', step: 0, steps: 0, unit: '', percent: 0, preview: null, startedAt: Date.now(), endedAt: 0, error: '', outputs: [], params: shown, ctrl: new AbortController() };
   cur = job;
   push(true);

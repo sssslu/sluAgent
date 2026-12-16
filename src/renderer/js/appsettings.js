@@ -1,6 +1,6 @@
 // 앱 설정 창(엔진 정보·업데이트·설정)과 "Ollama 모델 가져오기" 창
 import { api, h, icon, fmtBytes, toast, modal, confirmDialog } from './util.js';
-import { refreshBackend, refreshInstalled, refreshMediaStatus, installMediaEngine } from './app.js';
+import { store, refreshBackend, refreshInstalled, refreshMediaStatus, installMediaEngine } from './app.js';
 import { hwDetail } from './hw.js';
 
 const IDLE_OPTIONS = [
@@ -259,9 +259,48 @@ async function showAppSettings() {
       ]
     : [];
 
+  // 앱 업데이트: 지금 버전 · 자동 업데이트 켜기/끄기 · 지금 확인
+  const appNote = h('span', { class: 'hint', 'data-upd-note': '' });
+  const autoBox = h('input', { type: 'checkbox', 'data-f': 'autoUpdate', checked: !store.update || store.update.auto !== false });
+  const appCheck = h('button', { class: 'btn small', type: 'button', 'data-act': 'update-check' }, '지금 확인');
+  const appGo = h('button', { class: 'btn small primary', type: 'button', 'data-act': 'update-go', hidden: true });
+  const drawApp = () => {
+    const u = store.update || {};
+    const texts = {
+      checking: '확인하는 중…',
+      none: `최신 버전을 쓰고 있습니다${u.latest ? ' (' + u.latest + ')' : ''}.`,
+      downloading: `새 버전 ${u.latest} 받는 중… ${Math.floor(u.percent || 0)}%`,
+      ready: `새 버전 ${u.latest} 을 받아 두었습니다. 설치하면 앱이 꺼졌다가 새 버전으로 다시 켜집니다.`,
+      installing: '설치를 시작합니다. 앱이 곧 꺼졌다가 다시 켜집니다…',
+      available: `새 버전 ${u.latest} 이 있습니다.${u.supported ? '' : ' ' + (u.error || u.why || '')}`,
+      manual: u.error || '',
+      error: u.error || '',
+    };
+    appNote.textContent = texts[u.state] !== undefined ? texts[u.state] : u.supported === false && u.why ? u.why + ' 새 버전이 있는지는 확인할 수 있습니다.' : '';
+    appNote.classList.toggle('bad', u.state === 'error' || u.state === 'manual');
+    appCheck.disabled = ['checking', 'downloading', 'installing'].includes(u.state);
+    const go = u.state === 'ready' ? '다시 시작해 설치' : u.state === 'available' && u.supported ? '받아서 설치' : u.state === 'manual' || (u.state === 'available' && !u.supported) ? '릴리스 페이지 열기' : '';
+    appGo.hidden = !go;
+    appGo.textContent = go;
+  };
+  const offApp = store.subscribe((what) => what === 'update' && drawApp());
+  drawApp();
+  appCheck.addEventListener('click', () => api.update.check().catch((e) => toast(e.message, 'error', 6000)));
+  appGo.addEventListener('click', () => {
+    const u = store.update || {};
+    const run = u.state === 'ready' ? api.update.install() : u.state === 'available' && u.supported ? api.update.download() : api.update.openPage();
+    run.catch((e) => toast(e.message, 'error', 7000));
+  });
+  autoBox.addEventListener('change', () => api.update.setAuto(autoBox.checked).catch((e) => toast(e.message, 'error', 6000)));
+
   const body = h(
     'div',
     { class: 'form' },
+    h('div', { class: 'form-sep' }, '앱 업데이트'),
+    h('div', { class: 'form-row', 'data-sec': 'app-update' }, h('span', null, `sluAgent ${(store.update && store.update.current) || ''}`), appCheck, appGo),
+    h('label', { class: 'check-row' }, autoBox, h('span', null, '앱을 켤 때 새 버전을 확인하고 자동으로 설치')),
+    appNote,
+    h('span', { class: 'hint' }, '새 버전은 이 앱의 GitHub 릴리스에서 받습니다. 무언가 하는 중(답하는 중 · 만드는 중 · 받는 중)이면 저절로 끄지 않고, 위쪽 알림의 단추를 누를 때 설치합니다.'),
     h('div', { class: 'form-sep' }, '엔진'),
     h('div', { class: 'form-row' }, h('span', null, `llama.cpp ${est.build} · ${est.label} · ${stateText}`), devBtn, logBtn),
     devices,
@@ -299,6 +338,7 @@ async function showAppSettings() {
     closeDialog(); // 설정 창을 닫고 가져오기 창을 연다
   });
   const save = await pending;
+  if (typeof offApp === 'function') offApp();
   if (wantImport) return showImportDialog();
   if (save !== true) return;
   try {

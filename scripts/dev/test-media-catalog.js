@@ -258,6 +258,24 @@ const GB = 1e9;
         assert.ok((i.kind === 'image') === (i.score.board === 't2i'));
       } else assert.ok(i.score === null);
     }
+    // MiniMax H3 계열: 전부 목록에 있고, 영상은 소리 포함, 줄인 판은 단계 수가 정해져 있다
+    const by = (id) => seed.items.find((i) => i.id === id);
+    for (const id of ['minimax-h3', 'minimax-h3-pruned', 'hyperflow-h3-flash', 'minimax-h3-ref2va-pruned']) {
+      const i = by(id);
+      assert.ok(i && !i.unavailable && i.variants.length, id + ': 받을 파일이 없다');
+      assert.deepStrictEqual([i.kind, i.sound, i.limits.fixedFps, i.limits.frameStep, i.limits.frameOffset, i.defaults.width, i.defaults.height, i.defaults.frames], ['video', true, 24, 17, 5, 864, 480, 56], id);
+      assert.deepStrictEqual(i.parts.map((p) => p.slot).sort(), ['audio_vae', 'llm', 'vae'], id);
+      assert.strictEqual(MF.licenseClass(i.license), 'terms', id);
+    }
+    assert.deepStrictEqual(by('minimax-h3-ref2va-pruned').tasks, ['t2v', 'r2v']);
+    assert.deepStrictEqual(by('hyperflow-h3-flash').tasks, ['t2v', 'i2v']);
+    assert.deepStrictEqual([by('hyperflow-h3-flash').limits.fixedSteps, by('minimax-h3-image').limits.fixedSteps, by('p-h3-image').limits.fixedSteps, by('minimax-h3-pruned').limits.fixedSteps], [6, 6, 8, 0]);
+    assert.deepStrictEqual([by('hyperflow-h3-flash').defaults.steps, by('p-h3-image').defaults.steps], [6, 8]);
+    assert.deepStrictEqual([by('minimax-h3').score.name, by('minimax-h3-image').score.name, by('minimax-h3-pruned').score, by('minimax-h3-image').sound], ['MiniMax H3', 'MiniMax H3-Image', null, false]);
+    // 다른 모델: 소리는 없고, 단계 수가 정해진 것은 레시피에 단계표가 있는 Qwen Image 2.1 Turbo 뿐
+    assert.ok(seed.items.filter((i) => !/h3/.test(i.id)).every((i) => i.sound === false), '다른 모델에 소리가 붙었다');
+    assert.deepStrictEqual(seed.items.filter((i) => !/h3/.test(i.id) && i.limits.fixedSteps).map((i) => [i.id, i.limits.fixedSteps]), [['qwen-image-21-turbo', 8]]);
+    assert.ok(MF.TASKS.video.some(([id]) => id === 'r2v'));
     const top = MF.sortByScore(seed.items.filter((i) => i.kind === 'image'));
     assert.ok(top[0].rank === 1 && top[0].it.score, '이미지 목록 맨 위는 점수가 있는 모델');
     for (let k = 1; k < top.length; k++) if (top[k].rank) assert.ok(top[k - 1].it.score.rating >= top[k].it.score.rating);

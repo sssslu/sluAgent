@@ -27,6 +27,7 @@
     video: [
       ['t2v', '글 → 영상'],
       ['i2v', '이미지 → 영상'],
+      ['r2v', '참고 그림 → 영상'],
     ],
     audio: [
       ['tts', '글 → 음성'],
@@ -52,6 +53,8 @@
     'creativeml-openrail-m': 'terms',
     'stabilityai-ai-community': 'terms',
     'ltx-2-community-license-agreement': 'terms',
+    'minimax-h3-community-license-agreement': 'terms',
+    'minimax-h3-image-community-license-agreement': 'terms',
     'gpl-3.0': 'terms',
     'qwen-research': 'nc',
   };

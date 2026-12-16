@@ -13,7 +13,7 @@ const { writeFileAtomic } = require('../atomic');
 
 const RECIPES = require('../../../assets/sd-recipes.json').recipes;
 const SEED_FILE = path.join(__dirname, '..', '..', '..', 'assets', 'media-seed.json');
-const VERSION = 2; // 2: 항목에 순위 점수(score · scores), 목록에 arena(순위 자료를 받은 때 · 발표 날짜)
+const VERSION = 3; // 2: 항목에 순위 점수(score · scores), 목록에 arena(순위 자료를 받은 때 · 발표 날짜)  3: 소리가 붙는 영상(sound) · 고정 단계(limits.fixedSteps) · 참고 그림(r2v)
 const TTL_MS = 24 * 3600 * 1000;
 
 let cacheFile = null;
@@ -77,7 +77,14 @@ function defaultsOf(recipe, params = {}) {
     out.frames = d.video_frames;
     out.fps = v.fixed_fps || d.fps || 16;
   }
-  return { ...out, ...params };
+  const fixed = fixedStepsOf(recipe);
+  return { ...out, ...params, ...(fixed ? { steps: fixed } : {}) };
+}
+
+// 레시피가 단계표를 정해 두었으면 그 단계 수(엔진은 요청의 단계 수 대신 이 표를 쓴다 — examples/server/api.md)
+function fixedStepsOf(recipe) {
+  const s = recipe && recipe.defaults && recipe.defaults.custom_sigmas;
+  return Array.isArray(s) && s.length >= 2 ? s.length - 1 : 0;
 }
 
 // 계열 하나 → 목록 항목. 파일을 못 찾으면 unavailable 에 까닭을 적는다(목록에서는 설치 단추를 막는다).
@@ -97,7 +104,8 @@ async function buildItem(f, look) {
     checked: f.checked || '', // 'run' = 이 엔진으로 실제 돌려 봄, 'docs' = 엔진 문서가 가리키는 파일, 'community' = 문서에 없는 변환본
     arena: f.arena || [],
     prefer: f.prefer || [],
-    tasks: f.kind === 'video' ? [...(f.noText ? [] : ['t2v']), ...(feats.has('init_image') ? ['i2v'] : [])] : ['t2i', ...(feats.has('img2img') ? ['i2i'] : [])],
+    tasks: f.kind === 'video' ? [...(f.noText ? [] : ['t2v']), ...(feats.has('init_image') ? ['i2v'] : []), ...(feats.has('ref_images') ? ['r2v'] : [])] : ['t2i', ...(feats.has('img2img') ? ['i2i'] : [])],
+    sound: f.kind === 'video' && (f.parts || []).some((p) => p.slot === 'audio_vae'), // 소리까지 함께 만드는 영상 모델
     features: [...feats],
     defaults: defaultsOf(recipe, f.params),
     limits: {
@@ -105,6 +113,7 @@ async function buildItem(f, look) {
       frameStep: (recipe && recipe.video && recipe.video.frame_step) || 1,
       frameOffset: (recipe && recipe.video && recipe.video.frame_offset) || 0,
       fixedFps: (recipe && recipe.video && recipe.video.fixed_fps) || 0,
+      fixedSteps: fixedStepsOf(recipe), // 레시피가 단계표(sigmas)를 정해 둔 모델은 단계 수를 바꿀 수 없다
     },
     variants: [],
     parts: [],
@@ -210,7 +219,7 @@ function readJson(file) {
 // 계열표에서 빠진 항목은 버리고, 새로 생긴 계열은 아직 확인 전인 항목으로 넣는다
 function reconcile(data) {
   const byId = new Map(data.items.map((i) => [i.id, i]));
-  const items = families.map((f) => byId.get(f.id) || { id: f.id, kind: f.kind, engine: 'sd', name: f.name, maker: f.maker || '', about: f.about || '', license: f.license || '', url: f.url || '', recipe: f.recipe, tasks: [], features: [], defaults: defaultsOf(recipeOf(f.recipe), f.params), limits: { sizeMultiple: 8, frameStep: 1, frameOffset: 0, fixedFps: 0 }, variants: [], parts: [], partsBytes: 0, unavailable: '아직 확인하지 못했습니다. [새로 고침]을 눌러 주세요.' });
+  const items = families.map((f) => byId.get(f.id) || { id: f.id, kind: f.kind, engine: 'sd', name: f.name, maker: f.maker || '', about: f.about || '', license: f.license || '', url: f.url || '', recipe: f.recipe, tasks: [], features: [], defaults: defaultsOf(recipeOf(f.recipe), f.params), limits: { sizeMultiple: 8, frameStep: 1, frameOffset: 0, fixedFps: 0, fixedSteps: 0 }, variants: [], parts: [], partsBytes: 0, sound: false, unavailable: '아직 확인하지 못했습니다. [새로 고침]을 눌러 주세요.' });
   return { ...data, items };
 }
 
@@ -256,4 +265,4 @@ function plan(it, quant) {
   return files;
 }
 
-module.exports = { init, cached, isStale, refresh, build, item, family, plan, recipeOf, listDir, lookup, defaultsOf, TTL_MS, SEED_FILE, VERSION };
+module.exports = { init, cached, isStale, refresh, build, item, family, plan, recipeOf, listDir, lookup, defaultsOf, fixedStepsOf, TTL_MS, SEED_FILE, VERSION };

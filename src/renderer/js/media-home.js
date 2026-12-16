@@ -42,6 +42,8 @@ const LICENSE = {
   'qwen-research': ['연구용 라이선스', 'Qwen Research License — 연구 · 개인 용도로 쓰는 라이선스입니다. 상업적 이용은 따로 허락을 받아야 합니다.'],
   'stabilityai-ai-community': ['Stability 커뮤니티', 'Stability AI Community License — 개인과 작은 규모의 사업은 무료로 쓸 수 있고, 큰 규모의 상업적 이용은 따로 계약해야 합니다.'],
   'ltx-2-community-license-agreement': ['LTX 커뮤니티', 'LTX-2 Community License — 개인과 작은 규모의 사업은 무료로 쓸 수 있고, 큰 규모의 상업적 이용은 따로 계약해야 합니다.'],
+  'minimax-h3-community-license-agreement': ['MiniMax H3 라이선스 · 지역 제한', 'MiniMax H3 Community License — 적용 지역에서 한국 · 미국 · EU · 영국을 빼고 있습니다(그 지역에서는 이 라이선스가 쓰는 것을 허락하지 않습니다). 받기 전에 모델 페이지의 라이선스 글을 직접 확인하세요.'],
+  'minimax-h3-image-community-license-agreement': ['MiniMax H3 라이선스 · 지역 제한', 'MiniMax H3 Community License — 적용 지역에서 한국 · 미국 · EU · 영국을 빼고 있습니다(그 지역에서는 이 라이선스가 쓰는 것을 허락하지 않습니다). 받기 전에 모델 페이지의 라이선스 글을 직접 확인하세요.'],
   'gpl-3.0': ['GPL 3.0', '자유롭게 쓸 수 있지만, 이 모델을 고쳐서 배포하면 같은 라이선스로 공개해야 합니다.'],
 };
 const baseOf = (p) => p.slice(p.lastIndexOf('/') + 1);
@@ -631,6 +633,7 @@ export function mountMediaHome(root, kind) {
               { class: 'rec-meta' },
               quantNode,
               (it.tasks || []).map((x) => (TASKS[x] ? h('span', { class: 'cap' }, TASKS[x]) : null)),
+              it.sound ? h('span', { class: 'cap', title: '영상과 함께 소리(말 · 효과음 · 음악)도 만듭니다' }, '소리 포함') : null,
               d.width ? h('span', { title: '이 모델의 기본 설정' }, d.width + '×' + d.height + ' · ' + d.steps + '단계' + (d.frames ? ' · ' + d.frames + '프레임' : '')) : null,
               lic ? h('span', { title: lic[1] }, lic[0]) : null,
               it.downloads ? h('span', { title: 'Hugging Face에서 받아 간 횟수' }, '↓ ' + fmtCount(it.downloads)) : null

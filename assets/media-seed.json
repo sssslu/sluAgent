@@ -1,14 +1,14 @@
 {
- "version": 2,
- "fetchedAt": 1797429166614,
+ "version": 3,
+ "fetchedAt": 1797434005703,
  "arena": {
   "ok": true,
   "error": "",
-  "fetchedAt": 1797429167113,
+  "fetchedAt": 1797434013059,
   "dates": {
-   "t2i": "2026-12-08",
    "t2v": "2026-11-30",
-   "i2v": "2026-11-30"
+   "i2v": "2026-11-30",
+   "t2i": "2026-12-08"
   }
  },
  "items": [
@@ -38,6 +38,7 @@
     "t2i",
     "i2i"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_dit",
@@ -62,7 +63,8 @@
     "sizeMultiple": 8,
     "frameStep": 1,
     "frameOffset": 0,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -187,6 +189,7 @@
     "t2i",
     "i2i"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_dit",
@@ -213,7 +216,8 @@
     "sizeMultiple": 16,
     "frameStep": 1,
     "frameOffset": 0,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -300,6 +304,7 @@
     "t2i",
     "i2i"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_dit",
@@ -324,7 +329,8 @@
     "sizeMultiple": 16,
     "frameStep": 1,
     "frameOffset": 0,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -485,6 +491,7 @@
     "t2i",
     "i2i"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_dit",
@@ -510,7 +517,8 @@
     "sizeMultiple": 32,
     "frameStep": 1,
     "frameOffset": 0,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -632,6 +640,7 @@
     "t2i",
     "i2i"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_dit",
@@ -656,7 +665,8 @@
     "sizeMultiple": 32,
     "frameStep": 1,
     "frameOffset": 0,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 8
    },
    "variants": [
     {
@@ -714,6 +724,7 @@
     "t2i",
     "i2i"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_unet",
@@ -738,7 +749,8 @@
     "sizeMultiple": 64,
     "frameStep": 1,
     "frameOffset": 0,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -788,6 +800,7 @@
     "t2i",
     "i2i"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_unet",
@@ -812,7 +825,8 @@
     "sizeMultiple": 64,
     "frameStep": 1,
     "frameOffset": 0,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -862,6 +876,7 @@
     "t2i",
     "i2i"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_unet",
@@ -886,7 +901,8 @@
     "sizeMultiple": 64,
     "frameStep": 1,
     "frameOffset": 0,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -962,6 +978,7 @@
     "t2v",
     "i2v"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_dit",
@@ -987,7 +1004,8 @@
     "sizeMultiple": 32,
     "frameStep": 4,
     "frameOffset": 1,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -1140,6 +1158,7 @@
    "tasks": [
     "t2v"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_dit",
@@ -1164,7 +1183,8 @@
     "sizeMultiple": 16,
     "frameStep": 4,
     "frameOffset": 1,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -1228,6 +1248,7 @@
    "tasks": [
     "t2v"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_dit",
@@ -1253,7 +1274,8 @@
     "sizeMultiple": 16,
     "frameStep": 4,
     "frameOffset": 1,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -1546,6 +1568,7 @@
    "tasks": [
     "i2v"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_dit",
@@ -1573,7 +1596,8 @@
     "sizeMultiple": 16,
     "frameStep": 4,
     "frameOffset": 1,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -1831,6 +1855,7 @@
     "t2v",
     "i2v"
    ],
+   "sound": false,
    "features": [
     "cache",
     "cache_dit",
@@ -1857,7 +1882,8 @@
     "sizeMultiple": 32,
     "frameStep": 8,
     "frameOffset": 1,
-    "fixedFps": 0
+    "fixedFps": 0,
+    "fixedSteps": 0
    },
    "variants": [
     {
@@ -1997,6 +2023,806 @@
    "partsBytes": 11196630482,
    "downloads": 521671,
    "updatedAt": "2026-04-20T01:59:13.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "minimax-h3-image",
+   "kind": "image",
+   "engine": "sd",
+   "name": "MiniMax H3 Image",
+   "maker": "MiniMax",
+   "about": "6단계 만에 그리는 큰 이미지 모델입니다. 그림을 넣어 고치는 것도 됩니다. 글 인코더는 작은 것(Qwen3-VL 4B)을 씁니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+   "license": "minimax-h3-image-community-license-agreement",
+   "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image",
+   "recipe": "minimax-h3-image",
+   "checked": "community",
+   "arena": [
+    "MiniMax H3-Image"
+   ],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_K_M",
+    "Q4_K_M",
+    "Q4_K_S",
+    "Q3_K_M",
+    "Q2_K"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "sound": false,
+   "features": [
+    "cache",
+    "cache_dit",
+    "img2img",
+    "lora",
+    "mask_image",
+    "preview",
+    "ref_images",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 6,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": null
+   },
+   "limits": {
+    "sizeMultiple": 32,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0,
+    "fixedSteps": 6
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "minimax_h3_image_pruned-Q2_K.gguf",
+     "size": 7748879072,
+     "sha256": "065a0b10a42736584c0c235c50bdb007380fbbb2de9e6a8cf6d5132872d42c4b",
+     "more": [],
+     "bytes": 7748879072
+    },
+    {
+     "quant": "Q3_K_S",
+     "path": "minimax_h3_image_pruned-Q3_K_S.gguf",
+     "size": 8768254688,
+     "sha256": "cbf7e586952da45de3fcc6bdb51a9c5fef1dbb42a9abec943c577664be090ccd",
+     "more": [],
+     "bytes": 8768254688
+    },
+    {
+     "quant": "Q3_K_M",
+     "path": "minimax_h3_image_pruned-Q3_K_M.gguf",
+     "size": 10422256352,
+     "sha256": "2cbe351de01d3d5b25155213eb58cc75f95efe9d56af2126df6c8038f65dc008",
+     "more": [],
+     "bytes": 10422256352
+    },
+    {
+     "quant": "Q4_K_S",
+     "path": "minimax_h3_image_pruned-Q4_K_S.gguf",
+     "size": 11543087840,
+     "sha256": "b00b12b07d9521dcb223596b4127ff01b57f29df8449fae334a0b6b7d12b0c83",
+     "more": [],
+     "bytes": 11543087840
+    },
+    {
+     "quant": "Q4_K_M",
+     "path": "minimax_h3_image_pruned-Q4_K_M.gguf",
+     "size": 12721119968,
+     "sha256": "ef784687ff25a974191d00f941388060ef971286fbd2e98b2769fa78c8d599a8",
+     "more": [],
+     "bytes": 12721119968
+    },
+    {
+     "quant": "Q5_K_S",
+     "path": "minimax_h3_image_pruned-Q5_K_S.gguf",
+     "size": 13934375648,
+     "sha256": "6602eb06a4c9a1dd10e7bdc6ceb749ef4ff7b1b08b1197c8a9ed44b4531c873d",
+     "more": [],
+     "bytes": 13934375648
+    },
+    {
+     "quant": "Q5_K_M",
+     "path": "minimax_h3_image_pruned-Q5_K_M.gguf",
+     "size": 14599107296,
+     "sha256": "356b59a267c10bcb11c3379ade194ab4589749fb4ff3b341dc69382bded2ba89",
+     "more": [],
+     "bytes": 14599107296
+    },
+    {
+     "quant": "Q6_K",
+     "path": "minimax_h3_image_pruned-Q6_K.gguf",
+     "size": 16595710688,
+     "sha256": "c172b2caadb855cf6c9f5eaf74fbaec89df4be0c3ae4545d07bae4ee67c1e6bc",
+     "more": [],
+     "bytes": 16595710688
+    },
+    {
+     "quant": "Q8_0",
+     "path": "minimax_h3_image_pruned-Q8_0.gguf",
+     "size": 22026760928,
+     "sha256": "ff5ed88d968e9fc3c3352101592ba83f963879ae3118ce9ab9eb7946aad70255",
+     "more": [],
+     "bytes": 22026760928
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen3-VL 4B · P-H3)",
+     "category": "text_encoders",
+     "repo": "PrunaAI/P-Image-OSS-Comfy",
+     "path": "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors",
+     "size": 5120870504,
+     "sha256": "fb42c9ff0597e61729475d0b48b69b591ffe06d0b442a79dde22b14fadbe1c0f"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE (이미지)",
+     "category": "vae",
+     "repo": "Comfy-Org/MiniMax-H3-Image",
+     "path": "vae/minimax_h3_image_vae_fp16.safetensors",
+     "size": 1168505312,
+     "sha256": "d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af"
+    }
+   ],
+   "partsBytes": 6289375816,
+   "downloads": 767119,
+   "updatedAt": "2026-11-19T06:40:25.000Z",
+   "score": {
+    "board": "t2i",
+    "rating": 1200,
+    "rank": 25,
+    "votes": 3307,
+    "name": "MiniMax H3-Image",
+    "date": "2026-12-08"
+   },
+   "scores": {
+    "t2i": {
+     "board": "t2i",
+     "rating": 1200,
+     "rank": 25,
+     "votes": 3307,
+     "name": "MiniMax H3-Image",
+     "date": "2026-12-08"
+    }
+   },
+   "unavailable": ""
+  },
+  {
+   "id": "p-h3-image",
+   "kind": "image",
+   "engine": "sd",
+   "name": "P-H3 Image",
+   "maker": "Pruna AI",
+   "about": "MiniMax H3 Image 를 바탕으로 Pruna 가 만든 8단계 이미지 모델입니다. 그림을 넣어 고치는 것도 됩니다. 생성 모델 파일이 20GB 쯤이라 메모리가 넉넉해야 합니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+   "license": "minimax-h3-community-license-agreement",
+   "url": "https://huggingface.co/PrunaAI/P-Image-OSS-Comfy",
+   "recipe": "p-h3-image",
+   "checked": "docs",
+   "arena": [],
+   "prefer": [
+    "INT8"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "sound": false,
+   "features": [
+    "cache",
+    "cache_dit",
+    "img2img",
+    "lora",
+    "mask_image",
+    "preview",
+    "ref_images",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 8,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": null
+   },
+   "limits": {
+    "sizeMultiple": 32,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0,
+    "fixedSteps": 8
+   },
+   "variants": [
+    {
+     "quant": "INT8",
+     "path": "diffusion_models/p-h3-image_int8_convrot.safetensors",
+     "size": 21213068840,
+     "sha256": "b156fd4fe9d169e58cb2b07f9594ec740ff8f0e052d62b009e6dd034de5865e7",
+     "more": [],
+     "bytes": 21213068840
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen3-VL 4B · P-H3)",
+     "category": "text_encoders",
+     "repo": "PrunaAI/P-Image-OSS-Comfy",
+     "path": "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors",
+     "size": 5120870504,
+     "sha256": "fb42c9ff0597e61729475d0b48b69b591ffe06d0b442a79dde22b14fadbe1c0f"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE (이미지)",
+     "category": "vae",
+     "repo": "PrunaAI/P-Image-OSS-Comfy",
+     "path": "vae/p-h3-image_vae_bf16.safetensors",
+     "size": 5559036680,
+     "sha256": "a1f2a7a98d0f2d1e761656fc5701dd43d7cf46d1bbdaa5d866a3e961e97487d7"
+    }
+   ],
+   "partsBytes": 10679907184,
+   "downloads": 754872,
+   "updatedAt": "2026-11-20T13:48:07.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "minimax-h3",
+   "kind": "video",
+   "engine": "sd",
+   "name": "MiniMax H3",
+   "maker": "MiniMax",
+   "about": "소리까지 함께 만드는 큰 영상 모델입니다(글 · 그림 → 영상 + 소리). 줄이지 않은 원본이라 받는 양이 40GB 쯤이고 메모리가 아주 넉넉해야 합니다. 같은 계열의 MiniMax H3 Pruned · HyperFlow H3 Flash 가 훨씬 가볍습니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+   "license": "minimax-h3-community-license-agreement",
+   "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3",
+   "recipe": "minimax-h3-fl2va",
+   "checked": "docs",
+   "arena": [
+    "MiniMax H3"
+   ],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_K_M",
+    "Q4_K_M"
+   ],
+   "tasks": [
+    "t2v",
+    "i2v"
+   ],
+   "sound": true,
+   "features": [
+    "cache",
+    "cache_dit",
+    "end_image",
+    "flow_shift",
+    "init_image",
+    "lora",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 864,
+    "height": 480,
+    "steps": 20,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": null,
+    "frames": 56,
+    "fps": 24
+   },
+   "limits": {
+    "sizeMultiple": 32,
+    "frameStep": 17,
+    "frameOffset": 5,
+    "fixedFps": 24,
+    "fixedSteps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q4_K_M",
+     "path": "minimax_h3_fl2va-Q4_K_M.gguf",
+     "size": 18779848448,
+     "sha256": "a25ee3184dd56e7fc5c8db1508d2e48a7e3c92919b516935c6059e4228e16107",
+     "more": [],
+     "bytes": 18779848448
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen3-VL 32B)",
+     "category": "text_encoders",
+     "repo": "leejet/MiniMax-H3-GGUF",
+     "path": "qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
+     "size": 18218065024,
+     "sha256": "11e6efe70a57ce7f4838c47bdbd1a1c4b8ce10e2b7747f1b065990b70f4b05fc"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE (영상)",
+     "category": "vae",
+     "repo": "Comfy-Org/MiniMax-H3",
+     "path": "vae/minimax_h3_video_vae_fp16.safetensors",
+     "size": 5207808496,
+     "sha256": "7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522"
+    },
+    {
+     "slot": "audio_vae",
+     "label": "VAE (소리)",
+     "category": "vae",
+     "repo": "Comfy-Org/MiniMax-H3",
+     "path": "vae/minimax_h3_audio_vae_fp32.safetensors",
+     "size": 605254808,
+     "sha256": "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"
+    }
+   ],
+   "partsBytes": 24031128328,
+   "downloads": 397602,
+   "updatedAt": "2026-11-14T11:42:05.000Z",
+   "score": {
+    "board": "t2v",
+    "rating": 1456,
+    "rank": 11,
+    "votes": 39543,
+    "name": "MiniMax H3",
+    "date": "2026-11-30"
+   },
+   "scores": {
+    "t2v": {
+     "board": "t2v",
+     "rating": 1456,
+     "rank": 11,
+     "votes": 39543,
+     "name": "MiniMax H3",
+     "date": "2026-11-30"
+    },
+    "i2v": {
+     "board": "i2v",
+     "rating": 1495,
+     "rank": 3,
+     "votes": 152480,
+     "name": "MiniMax H3",
+     "date": "2026-11-30"
+    }
+   },
+   "unavailable": ""
+  },
+  {
+   "id": "minimax-h3-pruned",
+   "kind": "video",
+   "engine": "sd",
+   "name": "MiniMax H3 Pruned",
+   "maker": "MiniMax",
+   "about": "MiniMax H3 를 줄인 판입니다. 소리까지 함께 만들고(글 · 그림 → 영상 + 소리), 그래픽카드 메모리 12~16GB 에서 해 볼 만합니다. 글 인코더도 작은 것(Qwen3-VL 4B)을 씁니다. 순위 점수는 원본의 것이라 붙이지 않았습니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+   "license": "minimax-h3-community-license-agreement",
+   "url": "https://huggingface.co/unsloth/MiniMax-H3-GGUF",
+   "recipe": "minimax-h3-fl2va",
+   "checked": "community",
+   "arena": [],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_0",
+    "Q4_K",
+    "Q3_K",
+    "Q2_K"
+   ],
+   "tasks": [
+    "t2v",
+    "i2v"
+   ],
+   "sound": true,
+   "features": [
+    "cache",
+    "cache_dit",
+    "end_image",
+    "flow_shift",
+    "init_image",
+    "lora",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 864,
+    "height": 480,
+    "steps": 20,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": null,
+    "frames": 56,
+    "fps": 24
+   },
+   "limits": {
+    "sizeMultiple": 32,
+    "frameStep": 17,
+    "frameOffset": 5,
+    "fixedFps": 24,
+    "fixedSteps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "minimax_h3_fl2va_pruned-Q2_K.gguf",
+     "size": 6724190304,
+     "sha256": "696866a3c98ea0bb7e96b8a273aafb7c588ca8e6fb669303956eb270cedb68aa",
+     "more": [],
+     "bytes": 6724190304
+    },
+    {
+     "quant": "Q3_K",
+     "path": "minimax_h3_fl2va_pruned-Q3_K.gguf",
+     "size": 8759328864,
+     "sha256": "2c3cadbcc87ce2ed550b9be1e3b099198ba31a33a83f051411254c5149f6f59f",
+     "more": [],
+     "bytes": 8759328864
+    },
+    {
+     "quant": "Q4_K",
+     "path": "minimax_h3_fl2va_pruned-Q4_K.gguf",
+     "size": 11420663904,
+     "sha256": "dd948e08ad0ba3c71bd42f368e283dd82e790f5122a63b276e22a3e0283d0c10",
+     "more": [],
+     "bytes": 11420663904
+    },
+    {
+     "quant": "Q5_0",
+     "path": "minimax_h3_fl2va_pruned-Q5_0.gguf",
+     "size": 13923170400,
+     "sha256": "e7e7d16af6fe7cbb832441ce8b517155fa32c7ba03d8d1aab086ea64e82104dc",
+     "more": [],
+     "bytes": 13923170400
+    },
+    {
+     "quant": "Q6_K",
+     "path": "minimax_h3_fl2va_pruned-Q6_K.gguf",
+     "size": 16586784864,
+     "sha256": "cf9453a5654833fbf4e432d71ae53ad2f58ff8f735aa64d4770f1e182c0a5868",
+     "more": [],
+     "bytes": 16586784864
+    },
+    {
+     "quant": "Q8_0",
+     "path": "minimax_h3_fl2va_pruned-Q8_0.gguf",
+     "size": 21437786208,
+     "sha256": "1c77759fd30e4b41dd4fb341d684518177f544428c6186fd9f5fd96f8ebf55d4",
+     "more": [],
+     "bytes": 21437786208
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen3-VL 4B · P-H3)",
+     "category": "text_encoders",
+     "repo": "PrunaAI/P-Image-OSS-Comfy",
+     "path": "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors",
+     "size": 5120870504,
+     "sha256": "fb42c9ff0597e61729475d0b48b69b591ffe06d0b442a79dde22b14fadbe1c0f"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE (영상)",
+     "category": "vae",
+     "repo": "Comfy-Org/MiniMax-H3",
+     "path": "vae/minimax_h3_video_vae_fp16.safetensors",
+     "size": 5207808496,
+     "sha256": "7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522"
+    },
+    {
+     "slot": "audio_vae",
+     "label": "VAE (소리)",
+     "category": "vae",
+     "repo": "Comfy-Org/MiniMax-H3",
+     "path": "vae/minimax_h3_audio_vae_fp32.safetensors",
+     "size": 605254808,
+     "sha256": "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"
+    }
+   ],
+   "partsBytes": 10933933808,
+   "downloads": 3814214,
+   "updatedAt": "2026-10-16T12:52:16.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "hyperflow-h3-flash",
+   "kind": "video",
+   "engine": "sd",
+   "name": "HyperFlow H3 Flash",
+   "maker": "VideoRebirth",
+   "about": "MiniMax H3 를 6단계로 줄인 빠른 판입니다(14B). 소리까지 함께 만들고(글 · 그림 → 영상 + 소리), H3 계열 가운데 가장 가벼워 그래픽카드 메모리 12GB 안팎에서도 해 볼 만합니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+   "license": "minimax-h3-community-license-agreement",
+   "url": "https://huggingface.co/VideoRebirthAI/hyperflow-h3-flash",
+   "recipe": "hyperflow-h3-flash-fl2va",
+   "checked": "docs",
+   "arena": [],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_K_M",
+    "Q4_K_M",
+    "Q4_K_S",
+    "Q3_K_M"
+   ],
+   "tasks": [
+    "t2v",
+    "i2v"
+   ],
+   "sound": true,
+   "features": [
+    "cache",
+    "cache_dit",
+    "end_image",
+    "flow_shift",
+    "init_image",
+    "lora",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 864,
+    "height": 480,
+    "steps": 6,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": 12,
+    "frames": 56,
+    "fps": 24
+   },
+   "limits": {
+    "sizeMultiple": 32,
+    "frameStep": 17,
+    "frameOffset": 5,
+    "fixedFps": 24,
+    "fixedSteps": 6
+   },
+   "variants": [
+    {
+     "quant": "Q3_K_M",
+     "path": "fl2va_gguf/minimax_h3_fl2va_hyperflow_flash_14b-Q3_K_M.gguf",
+     "size": 7215807072,
+     "sha256": "f43bf830bb0097046eb6332c7aa95ede02885f0485e989f98031928b7bcd3d06",
+     "more": [],
+     "bytes": 7215807072
+    },
+    {
+     "quant": "Q4_K_S",
+     "path": "fl2va_gguf/minimax_h3_fl2va_hyperflow_flash_14b-Q4_K_S.gguf",
+     "size": 8011480160,
+     "sha256": "6fc38b0bf62505811bc009cd22345a03f213ee2c8a7ffb342f993036e75024b6",
+     "more": [],
+     "bytes": 8011480160
+    },
+    {
+     "quant": "Q4_K_M",
+     "path": "fl2va_gguf/minimax_h3_fl2va_hyperflow_flash_14b-Q4_K_M.gguf",
+     "size": 9053456480,
+     "sha256": "ee251661dffdebfa4a8c2555d2967b642f0efe9f2e350830a6e5c691935e23c3",
+     "more": [],
+     "bytes": 9053456480
+    },
+    {
+     "quant": "Q5_K_M",
+     "path": "fl2va_gguf/minimax_h3_fl2va_hyperflow_flash_14b-Q5_K_M.gguf",
+     "size": 10277808224,
+     "sha256": "a3173754d6b62df6faab50f86b97d7117b525f16db66b5715b33a92e177578e0",
+     "more": [],
+     "bytes": 10277808224
+    },
+    {
+     "quant": "Q6_K",
+     "path": "fl2va_gguf/minimax_h3_fl2va_hyperflow_flash_14b-Q6_K.gguf",
+     "size": 11578681952,
+     "sha256": "9870823daa5238e0e33a1661b82e59f8fad18ed281ae4bc19c5b5945b0556b74",
+     "more": [],
+     "bytes": 11578681952
+    },
+    {
+     "quant": "Q8_0",
+     "path": "fl2va_gguf/minimax_h3_fl2va_hyperflow_flash_14b-Q8_0.gguf",
+     "size": 14929689696,
+     "sha256": "9b7aebc17bd1be998bb82aa65409514c85e97e7b63559b75f206c44db17f7b2b",
+     "more": [],
+     "bytes": 14929689696
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen3-VL 4B · P-H3)",
+     "category": "text_encoders",
+     "repo": "PrunaAI/P-Image-OSS-Comfy",
+     "path": "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors",
+     "size": 5120870504,
+     "sha256": "fb42c9ff0597e61729475d0b48b69b591ffe06d0b442a79dde22b14fadbe1c0f"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE (영상)",
+     "category": "vae",
+     "repo": "Comfy-Org/MiniMax-H3",
+     "path": "vae/minimax_h3_video_vae_fp16.safetensors",
+     "size": 5207808496,
+     "sha256": "7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522"
+    },
+    {
+     "slot": "audio_vae",
+     "label": "VAE (소리)",
+     "category": "vae",
+     "repo": "Comfy-Org/MiniMax-H3",
+     "path": "vae/minimax_h3_audio_vae_fp32.safetensors",
+     "size": 605254808,
+     "sha256": "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"
+    }
+   ],
+   "partsBytes": 10933933808,
+   "downloads": 733947,
+   "updatedAt": "2026-11-14T09:27:03.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "minimax-h3-ref2va-pruned",
+   "kind": "video",
+   "engine": "sd",
+   "name": "MiniMax H3 Ref2VA Pruned",
+   "maker": "MiniMax",
+   "about": "참고 그림 속 인물 · 물건을 그대로 등장시켜 영상을 만듭니다(그림 9장까지, 글에서 <Picture 1> 처럼 부릅니다). 소리도 함께 만듭니다. 참고 그림을 읽으려고 큰 글 인코더(Qwen3-VL 32B)를 써서 받는 양이 많습니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+   "license": "minimax-h3-community-license-agreement",
+   "url": "https://huggingface.co/unsloth/MiniMax-H3-GGUF",
+   "recipe": "minimax-h3-ref2va",
+   "checked": "community",
+   "arena": [],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_0",
+    "Q4_K",
+    "Q3_K",
+    "Q2_K"
+   ],
+   "tasks": [
+    "t2v",
+    "r2v"
+   ],
+   "sound": true,
+   "features": [
+    "cache",
+    "cache_dit",
+    "flow_shift",
+    "lora",
+    "preview",
+    "preview_tae",
+    "ref_audios",
+    "ref_images",
+    "ref_video_audios",
+    "ref_videos",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 864,
+    "height": 480,
+    "steps": 20,
+    "cfg": 1,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": null,
+    "frames": 56,
+    "fps": 24
+   },
+   "limits": {
+    "sizeMultiple": 32,
+    "frameStep": 17,
+    "frameOffset": 5,
+    "fixedFps": 24,
+    "fixedSteps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "minimax_h3_ref2va_pruned-Q2_K.gguf",
+     "size": 6678171744,
+     "sha256": "12089d0a9935b3616c19e430a2e9e0e14e4b391f773363a167619ad245c1ab6f",
+     "more": [],
+     "bytes": 6678171744
+    },
+    {
+     "quant": "Q3_K",
+     "path": "minimax_h3_ref2va_pruned-Q3_K.gguf",
+     "size": 8716105824,
+     "sha256": "1e93dbb3b88177c2ea459bcc86bed45c98e60dd39447306ce65680b590045559",
+     "more": [],
+     "bytes": 8716105824
+    },
+    {
+     "quant": "Q4_K",
+     "path": "minimax_h3_ref2va_pruned-Q4_K.gguf",
+     "size": 11381096544,
+     "sha256": "2fa5840021cf6967843eaeefde9aaa277e540de02986d5ee3d5b0e6a7a8c9dec",
+     "more": [],
+     "bytes": 11381096544
+    },
+    {
+     "quant": "Q5_0",
+     "path": "minimax_h3_ref2va_pruned-Q5_0.gguf",
+     "size": 13889323104,
+     "sha256": "b91ca85cecff15371d4dadcb10c98fa0735e3e493fdd9534bef1ed764b1f5fa5",
+     "more": [],
+     "bytes": 13889323104
+    },
+    {
+     "quant": "Q6_K",
+     "path": "minimax_h3_ref2va_pruned-Q6_K.gguf",
+     "size": 16554313824,
+     "sha256": "4a7a3b9103844ceec6d1d47c9c099f896770130201ea41d9f5d53bbbf274d0d4",
+     "more": [],
+     "bytes": 16554313824
+    },
+    {
+     "quant": "Q8_0",
+     "path": "minimax_h3_ref2va_pruned-Q8_0.gguf",
+     "size": 21414002784,
+     "sha256": "60f8a47434ec9a925f0aea41d9e0db9cb78ebc46791b7488d621dbd6905e5d89",
+     "more": [],
+     "bytes": 21414002784
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen3-VL 32B · Q2)",
+     "category": "text_encoders",
+     "repo": "leejet/MiniMax-H3-GGUF",
+     "path": "qwen3vl_32b_minimax_h3-Q2_K_M.gguf",
+     "size": 13102161024,
+     "sha256": "a8ccadccd57ef34c838ffb8a7da8368bb554721b2760274a1d3b0df63960b997"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE (영상)",
+     "category": "vae",
+     "repo": "Comfy-Org/MiniMax-H3",
+     "path": "vae/minimax_h3_video_vae_fp16.safetensors",
+     "size": 5207808496,
+     "sha256": "7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522"
+    },
+    {
+     "slot": "audio_vae",
+     "label": "VAE (소리)",
+     "category": "vae",
+     "repo": "Comfy-Org/MiniMax-H3",
+     "path": "vae/minimax_h3_audio_vae_fp32.safetensors",
+     "size": 605254808,
+     "sha256": "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"
+    }
+   ],
+   "partsBytes": 18915224328,
+   "downloads": 3814214,
+   "updatedAt": "2026-10-16T12:52:16.000Z",
    "score": null,
    "scores": {},
    "unavailable": ""

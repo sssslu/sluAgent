@@ -13,9 +13,13 @@ const recommend = require('./recommend');
 const migrate = require('./migrate');
 const hardware = require('./hardware');
 const media = require('./media');
+const updater = require('./updater');
+const mediaRuntime = require('./media/runtime');
 
 const isDev = process.argv.includes('--dev');
 let win = null;
+let lastKeyAt = 0; // 마지막으로 자판을 누른 때(글을 쓰는 중이면 앱 업데이트가 저절로 앱을 끄지 않게)
+let engineJob = false; // 대화 엔진 파일을 받는 중인가
 let migrated = null; // 이번 실행에서 예전 프로필의 대화를 복사해 왔다면 그 결과(화면에 한 번 알린다)
 
 // 이미 켜져 있는데 한 번 더 켠 경우: 이쪽은 아무 일도 하지 않고 끝내고, 먼저 켜진 창을 앞으로 가져온다.
@@ -62,6 +66,9 @@ function createWindow() {
   // --no-focus: 다른 창의 포커스를 빼앗지 않고 띄운다(자동 시험용)
   win.once('ready-to-show', () => (process.argv.includes('--no-focus') ? win.showInactive() : win.show()));
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown') lastKeyAt = Date.now();
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
     openExternal(url);
     return { action: 'deny' };
@@ -500,6 +507,7 @@ function registerIpc() {
   const runEngineJob = (start, doneText) => {
     if (engineCtrl) return true;
     engineCtrl = new AbortController();
+    engineJob = true;
     const ctrl = engineCtrl;
     let lastSent = 0;
     const onProgress = (p) => {
@@ -514,6 +522,7 @@ function registerIpc() {
       .catch((e) => send('engine:progress', { phase: 'error', cancelled: ctrl.signal.aborted, error: String((e && e.message) || e) }))
       .finally(() => {
         engineCtrl = null;
+        engineJob = false;
         send('backend:changed', {});
         hwChanged().catch(() => {});
       });
@@ -743,12 +752,31 @@ function registerIpc() {
     if (err) throw new Error(err);
     return true;
   });
+  // 결과 파일을 통째로 화면에 건넨다 — 앱이 직접 풀어서 재생하는 형식(AVI)에 쓴다
+  h('media:outputBytes', async (kind, id) => {
+    const { file } = await media.outputFile(kind, id);
+    const st = await fs.promises.stat(file);
+    if (st.size > 768 * 1024 * 1024) throw new Error('파일이 너무 커서 앱 안에서 재생하지 못합니다. [폴더에서 보기]로 열어 주세요.');
+    return fs.promises.readFile(file);
+  });
   h('media:exportOutput', async (kind, id) => {
     const { rec, file } = await media.outputFile(kind, id);
     const r = await dialog.showSaveDialog(win, { title: '다른 이름으로 저장', defaultPath: path.join(app.getPath('downloads'), rec.file), filters: [{ name: rec.ext.toUpperCase(), extensions: [rec.ext] }] });
     if (r.canceled || !r.filePath) return null;
     await fs.promises.copyFile(file, r.filePath);
     return r.filePath;
+  });
+
+  // 앱 업데이트(updater.js): 상태는 'update:state' 로도 알린다
+  h('update:state', () => updater.status());
+  h('update:check', () => updater.check({ manual: true }));
+  h('update:download', () => updater.check({ manual: true, download: true }));
+  h('update:install', () => updater.install({ auto: false }));
+  h('update:later', () => updater.later());
+  h('update:setAuto', (on) => updater.setAuto(!!on));
+  h('update:openPage', () => {
+    openExternal(updater.status().page);
+    return true;
   });
 
   h('shell:open', (url) => {
@@ -769,8 +797,31 @@ app.whenReady().then(async () => {
   media.init({ userData, send, engine });
   media.applyConfig(engine.config());
   registerMediaProtocol();
+  // 앱 업데이트: 무언가 하는 중(답하는 중 · 받는 중 · 만드는 중)이면 저절로 끄고 설치하지 않는다
+  await updater
+    .init({
+      version: app.getVersion(),
+      exe: app.getPath('exe'),
+      packaged: app.isPackaged,
+      argv: process.argv,
+      notify: (s) => send('update:state', s),
+      // 하는 중: 답하는 중 · 모델이나 엔진을 받는 중 · 만드는 중 · 방금(2분 안에) 글을 쓰고 있었음
+      busy: () => chats.size > 0 || pulls.size > 0 || media.busy() || media.installs().length > 0 || engineJob || mediaRuntime.IDS.some((id) => mediaRuntime.installing(id)) || Date.now() - lastKeyAt < 120000,
+      // 설치 프로그램을 띄우기 전에 엔진(올려 둔 모델)을 내린다. 설치 프로그램은 1~2초 안에 앱을 강제로 끝내므로 먼저 해 둔다.
+      prepareQuit: async () => {
+        for (const c of chats.values()) c.abort();
+        for (const p of pulls.values()) p.ctrl.abort();
+        await Promise.race([Promise.all([engine.shutdown().catch(() => {}), media.shutdown().catch(() => {})]), new Promise((r) => setTimeout(r, 6000))]);
+      },
+      quit: () => app.quit(),
+      getAuto: () => settings.get('autoUpdate', true),
+      setAuto: (on) => settings.set('autoUpdate', !!on),
+    })
+    .catch(() => {});
   registerIpc();
   createWindow();
+  // 설치한 앱(또는 시험용 주소를 준 실행)에서만 켤 때마다 확인한다 — 개발 실행이 켤 때마다 GitHub 를 부르지 않게
+  if (app.isPackaged || process.env.SLUAGENT_UPDATE_API) updater.start();
   // 실행 중에도 주기적으로 추천 목록 갱신
   recTimer = setInterval(() => refreshRecs().catch(() => {}), recommend.TTL_MS);
 });
@@ -789,6 +840,7 @@ app.on('before-quit', (e) => {
   for (const c of chats.values()) c.abort();
   for (const p of pulls.values()) p.ctrl.abort();
   monitor.dispose();
+  updater.dispose();
   const hard = setTimeout(() => app.exit(0), 6000); // 정리가 멈춰도 앱은 끝낸다
   Promise.all([engine.shutdown().catch(() => {}), media.shutdown().catch(() => {})])
     .catch(() => {})

@@ -74,7 +74,7 @@
   await type('qwen');
   check('이름 검색: 치는 대로 걸러진다', rowIds().length === 2 && rowIds().every((id) => /qwen/.test(id)), rowIds());
   check('검색해도 순위 번호는 그대로다', rank('qwen-image-21') === '1' && rank('qwen-image-21-turbo') === '–');
-  check('검색 칸: 지우기 단추와 강조, 요약 줄에 검색어', !$('.rec-search-clear').hidden && $('.rec-search').classList.contains('on') && /2개 \/ 전체 8개/.test(text($('.facet-summary'))) && /이름 · qwen/.test(text($('.facet-summary'))), text($('.facet-summary')));
+  check('검색 칸: 지우기 단추와 강조, 요약 줄에 검색어', !$('.rec-search-clear').hidden && $('.rec-search').classList.contains('on') && /2개 \/ 전체 10개/.test(text($('.facet-summary'))) && /이름 · qwen/.test(text($('.facet-summary'))), text($('.facet-summary')));
   check('검색 칸의 초점과 글자가 그대로다', document.activeElement === search() && search().value === 'qwen');
   await type('QWEN image 2.1 turbo');
   check('낱말을 띄어 쓰면 모두 들어 있는 모델만', rowIds().join(',') === 'qwen-image-21-turbo', rowIds());
@@ -84,11 +84,11 @@
   check('맞는 것이 없으면 알려 주고 풀 수 있다', $$('.media-rec').length === 0 && /에 맞는 이미지 모델이 없습니다/.test(text($('.rec-list'))) && !!$('[data-act=clear-all]'), text($('.rec-list')));
   $('[data-act=clear-all]').click();
   await w(200);
-  check('모두 풀기: 전부 다시 보이고 검색 칸이 빈다', rowIds().length === 8 && search().value === '' && $('.rec-search-clear').hidden && !$('.facet-summary'));
+  check('모두 풀기: 전부 다시 보이고 검색 칸이 빈다', rowIds().length === 10 && search().value === '' && $('.rec-search-clear').hidden && !$('.facet-summary'));
   await type('flux');
   search().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await w(200);
-  check('Esc 로 검색어를 지운다', search().value === '' && rowIds().length === 8);
+  check('Esc 로 검색어를 지운다', search().value === '' && rowIds().length === 10);
   document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyF', key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
   check('Ctrl+F 로 검색 칸에 간다', document.activeElement === search());
 
@@ -98,11 +98,11 @@
   check('필터 묶음 넷(내 PC에서 · 받는 양 · 라이선스 · 순위 자료)', $$('.facet-label').map((e) => e.textContent).join(',') === '내 PC에서,받는 양,라이선스,순위 자료', $$('.facet-label').map((e) => e.textContent));
   check('선택지 옆 숫자: 점수 있음 ' + scored.length + ' · 평가 없음 ' + unscored.length, fcount(facet('basis:scored')) === scored.length && fcount(facet('basis:none')) === unscored.length, [fcount(facet('basis:scored')), fcount(facet('basis:none'))]);
   const nFree = cat.items.filter((i) => i.kind === 'image' && ['apache-2.0', 'mit'].includes(i.license)).length;
-  check('라이선스 숫자가 목록과 맞는다', fcount(facet('lic:free')) === nFree && fcount(facet('lic:free')) + fcount(facet('lic:terms')) + fcount(facet('lic:nc')) === 8, [fcount(facet('lic:free')), fcount(facet('lic:terms')), fcount(facet('lic:nc'))]);
+  check('라이선스 숫자가 목록과 맞는다', fcount(facet('lic:free')) === nFree && fcount(facet('lic:free')) + fcount(facet('lic:terms')) + fcount(facet('lic:nc')) === 10, [fcount(facet('lic:free')), fcount(facet('lic:terms')), fcount(facet('lic:nc'))]);
   facet('basis:scored').click();
   await w(200);
   check('조건 하나: 점수 있는 모델만', rowIds().join(',') === scored.map((i) => i.id).join(',') && facet('basis:scored').getAttribute('aria-pressed') === 'true', rowIds());
-  check('필터 단추에 고른 수, 요약 줄에 조건', /1/.test(text($('[data-act=filter-toggle] .seg-count'))) && /순위 자료 · LMArena 점수 있음/.test(text($('.facet-summary'))) && new RegExp(scored.length + '개 / 전체 8개').test(text($('.facet-summary'))), text($('.facet-summary')));
+  check('필터 단추에 고른 수, 요약 줄에 조건', /1/.test(text($('[data-act=filter-toggle] .seg-count'))) && /순위 자료 · LMArena 점수 있음/.test(text($('.facet-summary'))) && new RegExp(scored.length + '개 / 전체 10개').test(text($('.facet-summary'))), text($('.facet-summary')));
   const freeInScored = scored.filter((i) => ['apache-2.0', 'mit'].includes(i.license)).length;
   check('다른 묶음의 숫자는 고른 조건 안에서 센다', fcount(facet('lic:free')) === freeInScored && fcount(facet('basis:none')) === unscored.length, [fcount(facet('lic:free')), freeInScored]);
   facet('lic:free').click();
@@ -110,12 +110,14 @@
   check('조건을 겹친다: 점수 있음 + 자유 이용', rowIds().length === freeInScored && rowIds().every((id) => ['apache-2.0', 'mit'].includes(cat.items.find((i) => i.id === id).license)), rowIds());
   facet('lic:nc').click();
   await w(200);
-  check('같은 묶음에서 둘을 고르면 하나라도 맞는 것', rowIds().length === scored.length, rowIds());
+  // 점수 있는 것 가운데 '조건부 이용'(예: MiniMax H3 Image)은 빠진다
+  const freeOrNc = scored.filter((i) => window.MediaFacets.licenseClass(i.license) !== 'terms').length;
+  check('같은 묶음에서 둘을 고르면 하나라도 맞는 것', rowIds().length === freeOrNc && freeOrNc < scored.length, rowIds());
   await type('z-image');
   check('검색어도 조건 위에 겹친다', rowIds().join(',') === 'z-image-turbo' && /이름 · z-image/.test(text($('.facet-summary'))), rowIds());
   $('[data-sel="q"]').click();
   await w(200);
-  check('요약 줄에서 검색어만 푼다', search().value === '' && rowIds().length === scored.length);
+  check('요약 줄에서 검색어만 푼다', search().value === '' && rowIds().length === freeOrNc);
   $('[data-sel="lic:nc"]').click();
   await w(200);
   check('요약 줄에서 조건 하나만 푼다', rowIds().length === freeInScored && facet('lic:nc').getAttribute('aria-pressed') === 'false');
@@ -133,14 +135,14 @@
   // 종류를 바꿨다 와도 남는다(검색어는 빼고)
   await type('klein');
   await goKind('video', 5);
-  check('영상에는 이미지의 조건이 따라오지 않는다', rowIds().length === 5 && !$('.facet-summary') && search().value === '' && !$('.facets'), [rowIds().length, text($('.facet-summary'))]);
+  check('영상에는 이미지의 조건이 따라오지 않는다', rowIds().length === 9 && !$('.facet-summary') && search().value === '' && !$('.facets'), [rowIds().length, text($('.facet-summary'))]);
   await goKind('image', 1);
   check('이미지로 돌아오면 고른 조건과 펼친 판은 남고 검색어는 비어 있다', !!$('.facets') && facet('basis:scored').getAttribute('aria-pressed') === 'true' && facet('lic:free').getAttribute('aria-pressed') === 'true' && $('.task-chips [data-task=i2i]').classList.contains('on') && search().value === '', text($('.facet-summary')));
   $('[data-act=clear-filters]').click();
   await w(200);
   check('조건 모두 풀기: 하는 일 칩은 그대로 두고 필터만 푼다', !$('.facet-summary') && $('.task-chips [data-task=i2i]').classList.contains('on') && $$('.fopt.on').length === 0);
   await clearAll();
-  check('전체로 돌아온다', rowIds().length === 8);
+  check('전체로 돌아온다', rowIds().length === 10);
 
   // ---------- 영상 ----------
   await goKind('video', 5);

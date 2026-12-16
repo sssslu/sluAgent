@@ -43,7 +43,7 @@
   }
   $('.kind-tabs [data-kind=video]').click();
   await until(() => $$('.media-rec').length >= 5);
-  check('영상 홈: 목록 5개, 이미지 모델은 없다', $$('.media-rec').length === 5 && !row('sd15') && !!row('wan21-t2v-1.3b'), $$('.media-rec').length);
+  check('영상 홈: 목록 9개, 이미지 모델은 없다', $$('.media-rec').length === 9 && !row('sd15') && !!row('wan21-t2v-1.3b'), $$('.media-rec').length);
   check('영상 홈: 제목과 고른 종류', /내 영상 모델/.test(text($('.sec-head'))) && $('.kind-tabs .seg-btn.on').dataset.kind === 'video');
   check('모델이 하는 일을 적는다(글 → 영상 / 이미지 → 영상)', /글 → 영상/.test(text(row('wan21-t2v-1.3b'))) && !/이미지 → 영상/.test(text(row('wan21-t2v-1.3b'))) && /이미지 → 영상/.test(text(row('wan22-i2v-a14b'))) && !/글 → 영상/.test(text(row('wan22-i2v-a14b'))));
   check('기본 길이를 적는다', /33프레임/.test(text(row('wan21-t2v-1.3b'))) && /121프레임/.test(text(row('ltx23-distilled'))), text(row('ltx23-distilled')));
@@ -70,7 +70,7 @@
   check('만들기 화면: 제목이 "영상 만들기"', /영상 만들기/.test(text($('.studio-title'))) && /영상 만들기/.test(go().textContent));
   check('모델의 기본값(832×480 · 20단계 · 33프레임 · 16장/초)', f('width').value === '832' && f('height').value === '480' && f('steps').value === '20' && f('frames').value === '33' && f('fps').value === '16', [f('width').value, f('height').value, f('steps').value, f('frames').value, f('fps').value]);
   check('글로만 만드는 모델에는 시작 그림 칸이 없다', !$('[data-act=pick-init]') && !$('.init-have'));
-  check('영상에는 장수 칸이 없고 형식 고르기가 있다', !f('count') && !!f('format') && f('format').value === 'webm');
+  check('영상에는 장수 칸이 없고 형식 고르기가 있다', !f('count') && !!f('format') && f('format').value === 'auto');
   const hint = () => text($$('.studio-form .fld').find((e) => /길이/.test(e.textContent)));
   check('길이 안내: 33프레임 = 약 2.1초, 4의 배수 + 1', /33프레임 = 약 2\.1초/.test(hint()) && /4의 배수 \+ 1/.test(hint()), hint());
   setVal(f('frames'), '30');

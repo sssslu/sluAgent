@@ -550,5 +550,307 @@
       "Q3_K_M"
     ],
     "checked": "docs"
+  },
+  {
+    "id": "minimax-h3-image",
+    "kind": "image",
+    "name": "MiniMax H3 Image",
+    "maker": "MiniMax",
+    "about": "6단계 만에 그리는 큰 이미지 모델입니다. 그림을 넣어 고치는 것도 됩니다. 글 인코더는 작은 것(Qwen3-VL 4B)을 씁니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+    "license": "minimax-h3-image-community-license-agreement",
+    "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image",
+    "recipe": "minimax-h3-image",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "unsloth/MiniMax-H3-Image-GGUF",
+      "dir": "",
+      "match": "^minimax_h3_image_pruned-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen3-VL 4B · P-H3)",
+        "category": "text_encoders",
+        "repo": "PrunaAI/P-Image-OSS-Comfy",
+        "path": "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE (이미지)",
+        "category": "vae",
+        "repo": "Comfy-Org/MiniMax-H3-Image",
+        "path": "vae/minimax_h3_image_vae_fp16.safetensors"
+      }
+    ],
+    "params": {},
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_K_M",
+      "Q4_K_M",
+      "Q4_K_S",
+      "Q3_K_M",
+      "Q2_K"
+    ],
+    "checked": "community",
+    "arena": [
+      "MiniMax H3-Image"
+    ]
+  },
+  {
+    "id": "p-h3-image",
+    "kind": "image",
+    "name": "P-H3 Image",
+    "maker": "Pruna AI",
+    "about": "MiniMax H3 Image 를 바탕으로 Pruna 가 만든 8단계 이미지 모델입니다. 그림을 넣어 고치는 것도 됩니다. 생성 모델 파일이 20GB 쯤이라 메모리가 넉넉해야 합니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+    "license": "minimax-h3-community-license-agreement",
+    "url": "https://huggingface.co/PrunaAI/P-Image-OSS-Comfy",
+    "recipe": "p-h3-image",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "PrunaAI/P-Image-OSS-Comfy",
+      "dir": "diffusion_models",
+      "match": "^p-h3-image_(int8)_convrot\\.safetensors$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen3-VL 4B · P-H3)",
+        "category": "text_encoders",
+        "repo": "PrunaAI/P-Image-OSS-Comfy",
+        "path": "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE (이미지)",
+        "category": "vae",
+        "repo": "PrunaAI/P-Image-OSS-Comfy",
+        "path": "vae/p-h3-image_vae_bf16.safetensors"
+      }
+    ],
+    "params": {},
+    "prefer": [
+      "INT8"
+    ],
+    "checked": "docs"
+  },
+  {
+    "id": "minimax-h3",
+    "kind": "video",
+    "name": "MiniMax H3",
+    "maker": "MiniMax",
+    "about": "소리까지 함께 만드는 큰 영상 모델입니다(글 · 그림 → 영상 + 소리). 줄이지 않은 원본이라 받는 양이 40GB 쯤이고 메모리가 아주 넉넉해야 합니다. 같은 계열의 MiniMax H3 Pruned · HyperFlow H3 Flash 가 훨씬 가볍습니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+    "license": "minimax-h3-community-license-agreement",
+    "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3",
+    "recipe": "minimax-h3-fl2va",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "leejet/MiniMax-H3-GGUF",
+      "dir": "",
+      "match": "^minimax_h3_fl2va-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen3-VL 32B)",
+        "category": "text_encoders",
+        "repo": "leejet/MiniMax-H3-GGUF",
+        "path": "qwen3vl_32b_minimax_h3-Q4_K_M.gguf"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE (영상)",
+        "category": "vae",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "path": "vae/minimax_h3_video_vae_fp16.safetensors"
+      },
+      {
+        "slot": "audio_vae",
+        "label": "VAE (소리)",
+        "category": "vae",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "path": "vae/minimax_h3_audio_vae_fp32.safetensors"
+      }
+    ],
+    "params": {
+      "width": 864,
+      "height": 480,
+      "frames": 56
+    },
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_K_M",
+      "Q4_K_M"
+    ],
+    "checked": "docs",
+    "arena": [
+      "MiniMax H3"
+    ]
+  },
+  {
+    "id": "minimax-h3-pruned",
+    "kind": "video",
+    "name": "MiniMax H3 Pruned",
+    "maker": "MiniMax",
+    "about": "MiniMax H3 를 줄인 판입니다. 소리까지 함께 만들고(글 · 그림 → 영상 + 소리), 그래픽카드 메모리 12~16GB 에서 해 볼 만합니다. 글 인코더도 작은 것(Qwen3-VL 4B)을 씁니다. 순위 점수는 원본의 것이라 붙이지 않았습니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+    "license": "minimax-h3-community-license-agreement",
+    "url": "https://huggingface.co/unsloth/MiniMax-H3-GGUF",
+    "recipe": "minimax-h3-fl2va",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "unsloth/MiniMax-H3-GGUF",
+      "dir": "",
+      "match": "^minimax_h3_fl2va_pruned-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen3-VL 4B · P-H3)",
+        "category": "text_encoders",
+        "repo": "PrunaAI/P-Image-OSS-Comfy",
+        "path": "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE (영상)",
+        "category": "vae",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "path": "vae/minimax_h3_video_vae_fp16.safetensors"
+      },
+      {
+        "slot": "audio_vae",
+        "label": "VAE (소리)",
+        "category": "vae",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "path": "vae/minimax_h3_audio_vae_fp32.safetensors"
+      }
+    ],
+    "params": {
+      "width": 864,
+      "height": 480,
+      "frames": 56
+    },
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_0",
+      "Q4_K",
+      "Q3_K",
+      "Q2_K"
+    ],
+    "checked": "community"
+  },
+  {
+    "id": "hyperflow-h3-flash",
+    "kind": "video",
+    "name": "HyperFlow H3 Flash",
+    "maker": "VideoRebirth",
+    "about": "MiniMax H3 를 6단계로 줄인 빠른 판입니다(14B). 소리까지 함께 만들고(글 · 그림 → 영상 + 소리), H3 계열 가운데 가장 가벼워 그래픽카드 메모리 12GB 안팎에서도 해 볼 만합니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+    "license": "minimax-h3-community-license-agreement",
+    "url": "https://huggingface.co/VideoRebirthAI/hyperflow-h3-flash",
+    "recipe": "hyperflow-h3-flash-fl2va",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "VideoRebirthAI/hyperflow-h3-flash",
+      "dir": "fl2va_gguf",
+      "match": "^minimax_h3_fl2va_hyperflow_flash_14b-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen3-VL 4B · P-H3)",
+        "category": "text_encoders",
+        "repo": "PrunaAI/P-Image-OSS-Comfy",
+        "path": "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE (영상)",
+        "category": "vae",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "path": "vae/minimax_h3_video_vae_fp16.safetensors"
+      },
+      {
+        "slot": "audio_vae",
+        "label": "VAE (소리)",
+        "category": "vae",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "path": "vae/minimax_h3_audio_vae_fp32.safetensors"
+      }
+    ],
+    "params": {
+      "width": 864,
+      "height": 480,
+      "frames": 56
+    },
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_K_M",
+      "Q4_K_M",
+      "Q4_K_S",
+      "Q3_K_M"
+    ],
+    "checked": "docs"
+  },
+  {
+    "id": "minimax-h3-ref2va-pruned",
+    "kind": "video",
+    "name": "MiniMax H3 Ref2VA Pruned",
+    "maker": "MiniMax",
+    "about": "참고 그림 속 인물 · 물건을 그대로 등장시켜 영상을 만듭니다(그림 9장까지, 글에서 <Picture 1> 처럼 부릅니다). 소리도 함께 만듭니다. 참고 그림을 읽으려고 큰 글 인코더(Qwen3-VL 32B)를 써서 받는 양이 많습니다. 라이선스가 한국 · 미국 · EU · 영국을 적용 지역에서 빼고 있으니 받기 전에 확인하세요.",
+    "license": "minimax-h3-community-license-agreement",
+    "url": "https://huggingface.co/unsloth/MiniMax-H3-GGUF",
+    "recipe": "minimax-h3-ref2va",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "unsloth/MiniMax-H3-GGUF",
+      "dir": "",
+      "match": "^minimax_h3_ref2va_pruned-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen3-VL 32B · Q2)",
+        "category": "text_encoders",
+        "repo": "leejet/MiniMax-H3-GGUF",
+        "path": "qwen3vl_32b_minimax_h3-Q2_K_M.gguf"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE (영상)",
+        "category": "vae",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "path": "vae/minimax_h3_video_vae_fp16.safetensors"
+      },
+      {
+        "slot": "audio_vae",
+        "label": "VAE (소리)",
+        "category": "vae",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "path": "vae/minimax_h3_audio_vae_fp32.safetensors"
+      }
+    ],
+    "params": {
+      "width": 864,
+      "height": 480,
+      "frames": 56
+    },
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_0",
+      "Q4_K",
+      "Q3_K",
+      "Q2_K"
+    ],
+    "checked": "community"
   }
 ]

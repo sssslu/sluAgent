@@ -11,8 +11,10 @@ const runtime = require('./runtime');
 const proc = require('./proc');
 const { request } = require('./http');
 
-const cfg = { idleSeconds: 300, pollMs: 400 }; // pollMs: 작업 상태를 읽는 간격(시험에서 줄인다)
-let srv = null; // { s, port, key }
+// pollMs: 작업 상태를 읽는 간격(시험에서 줄인다)
+// lowVram(m): 이 모델이 그래픽카드 메모리에 한꺼번에 다 들어가지 않는가 — 그러면 엔진을 메모리를 아끼는 방식으로 띄운다
+const cfg = { idleSeconds: 300, pollMs: 400, lowVram: null };
+let srv = null; // { s, port, key, offload, formats }
 let starting = null;
 let active = 0; // 만드는 중인 작업 수
 
@@ -45,7 +47,12 @@ function explainExit(log) {
   return '';
 }
 
-async function ensure(signal) {
+// offload: 가중치를 RAM 에 두고 쓸 때만 그래픽카드에 올린다(--offload-to-cpu). 글 인코더 · 생성 모델 · VAE 가 번갈아 올라가므로
+//   전부 합친 것이 VRAM 보다 큰 모델도 돈다. 대신 만들 때마다 다시 올리느라 조금 느리다 — 그래서 다 들어가는 모델에는 쓰지 않는다.
+//   서버를 띄울 때만 정할 수 있어서, 방식이 바뀌면 서버를 다시 띄운다(모델 없이 뜨므로 금방이다).
+async function ensure(signal, { offload = false } = {}) {
+  if (starting) await starting.catch(() => {});
+  if (srv && !srv.s.exited && srv.offload !== !!offload) await stop();
   if (srv && !srv.s.exited) return srv;
   if (starting) return starting;
   starting = (async () => {
@@ -58,8 +65,8 @@ async function ensure(signal) {
     const key = crypto.randomBytes(24).toString('hex');
     const keyFile = path.join(paths.runDir(), 'sd-key.txt');
     fs.writeFileSync(keyFile, key + '\n', { mode: 0o600 });
-    const args = ['--model-dir', 'models/sd', '--listen-ip', '127.0.0.1', '--listen-port', String(port), '--api-key-file', 'run/sd-key.txt', '--output-dir', 'run/sd-out', '--no-media-view', '--weight-residency-ttl', String(cfg.idleSeconds > 0 ? Math.round(cfg.idleSeconds) : -1)];
-    const mine = { s: null, port, key };
+    const args = ['--model-dir', 'models/sd', '--listen-ip', '127.0.0.1', '--listen-port', String(port), '--api-key-file', 'run/sd-key.txt', '--output-dir', 'run/sd-out', '--no-media-view', '--weight-residency-ttl', String(cfg.idleSeconds > 0 ? Math.round(cfg.idleSeconds) : -1), ...(offload ? ['--offload-to-cpu'] : [])];
+    const mine = { s: null, port, key, offload: !!offload, formats: null };
     mine.s = await proc.start({
       id: 'sd',
       exe: st.exe,
@@ -70,7 +77,15 @@ async function ensure(signal) {
       signal,
       timeoutMs: 60000,
       explain: explainExit,
-      ready: async () => (await request({ port, path: '/sdcpp/v1/capabilities', headers: { Authorization: 'Bearer ' + key }, timeout: 2000 })).status === 200,
+      ready: async () => {
+        const r = await request({ port, path: '/sdcpp/v1/capabilities', headers: { Authorization: 'Bearer ' + key }, timeout: 2000 });
+        if (r.status !== 200) return false;
+        // 이 PC 에서 엔진이 쓸 수 있는 영상 형식(MP4 는 FFmpeg 가 있을 때만 목록에 든다 — 실제 엔진으로 확인)
+        const c = r.json();
+        const f = c && c.output_formats_by_mode && c.output_formats_by_mode.vid_gen;
+        mine.formats = Array.isArray(f) ? f.map(String) : null;
+        return true;
+      },
     });
     mine.s.onExit = () => {
       if (srv === mine) srv = null;
@@ -131,9 +146,24 @@ function explainFail(err, log) {
 
 const b64 = (dataUrl) => String(dataUrl || '').replace(/^data:[^,]*,/, '');
 
-// m: 설치된 모델 기록, p: 다듬은 요청(jobs.js 의 normalize 결과)
-function buildBody(m, p) {
-  const sample = { sample_steps: p.steps, guidance: { txt_cfg: p.cfg } };
+// 소리까지 만드는 모델인가(소리용 VAE 가 딸린 모델 — MiniMax H3 계열)
+const hasSound = (m) => !!(m && m.slots && m.slots.audio_vae);
+
+// 영상을 어떤 파일로 받을지. '자동'이면: 소리가 든 영상은 AVI(엔진이 FFmpeg 없이 소리를 담을 수 있는 유일한 형식), 아니면 WebM.
+// formats: 엔진이 알려 준 쓸 수 있는 형식(모르면 null)
+function pickFormat(m, p, formats) {
+  const want = p.format && p.format !== 'auto' ? p.format : hasSound(m) ? 'avi' : 'webm';
+  if (formats && !formats.includes(want)) {
+    if (want === 'mp4') throw new Error('MP4 로 저장하려면 이 PC 에 FFmpeg 가 설치되어 있어야 합니다. 파일 형식을 "자동"으로 바꿔 주세요.');
+    throw new Error(`엔진이 ${want.toUpperCase()} 형식을 지원하지 않습니다. 파일 형식을 "자동"으로 바꿔 주세요.`);
+  }
+  return want;
+}
+
+// m: 설치된 모델 기록, p: 다듬은 요청(jobs.js 의 normalize 결과), opt: { format, tiling }
+function buildBody(m, p, opt = {}) {
+  // 단계표가 정해진 모델(fixedSteps)은 단계 수를 보내지 않는다 — 엔진이 레시피의 표를 그대로 쓴다
+  const sample = p.fixedSteps ? { guidance: { txt_cfg: p.cfg } } : { sample_steps: p.steps, guidance: { txt_cfg: p.cfg } };
   if (p.sampler) sample.sample_method = p.sampler;
   if (p.scheduler) sample.scheduler = p.scheduler;
   if (p.flowShift !== null && p.flowShift !== undefined) sample.flow_shift = p.flowShift;
@@ -156,9 +186,13 @@ function buildBody(m, p) {
   if (p.kind === 'video') {
     body.video_frames = p.frames;
     body.fps = p.fps;
-    body.output_format = p.format || 'webm';
+    body.output_format = opt.format || (p.format && p.format !== 'auto' ? p.format : 'webm');
     if (p.initImage) body.init_image = b64(p.initImage);
     if (p.endImage) body.end_image = b64(p.endImage);
+    // 참고 그림(MiniMax H3 Ref2VA): 글에서 <Picture 1>, <Picture 2> … 로 부른다. 시작 · 끝 그림과는 함께 못 쓴다.
+    if (p.refImages && p.refImages.length) body.ref_images = p.refImages.map(b64);
+    // 메모리가 빠듯하면 VAE 를 조각내어 푼다(마지막 단계에서 메모리가 모자라 다 만든 것을 버리지 않게)
+    if (opt.tiling) body.vae_tiling_params = { enabled: true };
   } else {
     body.batch_count = p.count || 1;
     body.output_format = 'png';
@@ -211,13 +245,22 @@ async function generate(m, p, { onProgress, signal } = {}) {
   active++;
   try {
     if (signal && signal.aborted) throw abortError();
-    const s = await ensure(signal);
+    let offload = false;
+    if (cfg.lowVram) {
+      try {
+        offload = !!(await cfg.lowVram(m));
+      } catch {
+        offload = true; // 알 수 없으면 아끼는 쪽으로
+      }
+    }
+    const s = await ensure(signal, { offload });
+    const format = p.kind === 'video' ? pickFormat(m, p, s.formats) : '';
     // 서버가 뜬 뒤에 설치한 파일도 보이게 한다
     await api(s, 'POST', '/sdcpp/v1/models/refresh', {}, 60000);
     if (signal && signal.aborted) throw abortError();
     // 제출은 중지 신호로 끊지 않는다: 끊으면 엔진은 이미 받은 작업을 아무도 기다리지 않는 채로 끝까지 만든다.
     // 중지는 작업 번호를 받은 뒤에 아래에서 엔진에 알린다.
-    const sub = await api(s, 'POST', p.kind === 'video' ? '/sdcpp/v1/vid_gen' : '/sdcpp/v1/img_gen', buildBody(m, p), 120000);
+    const sub = await api(s, 'POST', p.kind === 'video' ? '/sdcpp/v1/vid_gen' : '/sdcpp/v1/img_gen', buildBody(m, p, { format, tiling: offload && p.kind === 'video' && !!p.canTile }), 120000);
     const sj = sub.json();
     if ((sub.status !== 202 && sub.status !== 200) || !sj || !sj.id) throw new Error(explainSubmit(sub));
     const jobPath = '/sdcpp/v1/jobs/' + encodeURIComponent(sj.id);
@@ -247,7 +290,7 @@ async function generate(m, p, { onProgress, signal } = {}) {
         const r = j.result || {};
         if (p.kind === 'video') {
           if (!r.b64_json) throw new Error('엔진이 영상을 돌려주지 않았습니다.');
-          return { video: Buffer.from(r.b64_json, 'base64'), format: r.output_format || p.format || 'webm', mime: r.mime_type || '', fps: r.fps || p.fps, frames: r.frame_count || p.frames };
+          return { video: Buffer.from(r.b64_json, 'base64'), format: r.output_format || format || 'webm', mime: r.mime_type || '', fps: r.fps || p.fps, frames: r.frame_count || p.frames };
         }
         const images = (r.images || []).filter((i) => i && i.b64_json).map((i) => Buffer.from(i.b64_json, 'base64'));
         if (!images.length) throw new Error('엔진이 이미지를 돌려주지 않았습니다.');
@@ -274,4 +317,6 @@ async function generate(m, p, { onProgress, signal } = {}) {
   }
 }
 
-module.exports = { configure, ensure, stop, busy, pids, logTail, generate, buildBody, percentOf, explainExit, explainFail, explainSubmit, STAGE };
+const mode = () => (srv && !srv.s.exited ? { offload: srv.offload, formats: srv.formats } : null);
+
+module.exports = { configure, ensure, stop, busy, pids, logTail, generate, buildBody, pickFormat, hasSound, mode, percentOf, explainExit, explainFail, explainSubmit, STAGE };

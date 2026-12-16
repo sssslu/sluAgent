@@ -5,6 +5,7 @@
 #   fake: 이미지 · 영상 · 소리 엔진을 모두 가짜(node 스크립트)로, 마이크도 가짜 장치로.
 #   real: 진짜 CPU 엔진(가짜 릴리스 서버 11994 에서 받는다 — media-mock.js --sd-zip).
 # 시험 창이 다른 창에 가려져도 타이머가 느려지지 않게 띄운다(느려지면 흐름 시험이 진행 표시를 놓치고 몇 배 오래 걸린다).
+# 소리는 끈 채로 띄운다(--mute-audio): 소리가 든 영상 · 음성 시험이 사용자의 스피커로 나가지 않게.
 # 먼저 가짜 서버를 띄워 둔다: node scripts/dev/media-mock.js --slow 30
 # 끝낼 때: node scripts/dev/cdp.js <포트> eval "window.close()"  (이름으로 프로세스를 끝내지 않는다)
 cd "$(dirname "$0")/../.." || exit 1
@@ -17,6 +18,8 @@ FAKEA=$(cygpath -w "$(pwd)/scripts/dev/fake-audio.js")
 export SLUAGENT_HOME="$(cygpath -w "$DEV/ui/home-$TAG")"
 PROFW="$(cygpath -w "$DEV/ui/profile-$TAG")"
 export SLUAGENT_HF_BASE=http://127.0.0.1:11995
+# 앱 업데이트 시험(SLUAGENT_UPDATE_API 를 줬을 때): 설치 프로그램을 실제로 띄우지 않는다
+export SLUAGENT_UPDATE_DRYRUN="${SLUAGENT_UPDATE_DRYRUN:-1}"
 export OLLAMA_CONTEXT_LENGTH= OLLAMA_KV_CACHE_TYPE=
 export OLLAMA_MODELS="$SLUAGENT_HOME\\none"
 if [ "$2" = "real" ]; then
@@ -31,4 +34,4 @@ else
   export FAKE_AUDIO_MS="${FAKE_AUDIO_MS:-1500}"
   export FAKE_AUDIO_LOG="$(cygpath -w "$DEV/ui/fake-audio-$TAG.log")"
 fi
-( node_modules/electron/dist/electron.exe . --remote-debugging-port=$1 --user-data-dir="$PROFW" --no-focus --disable-gpu --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > "$DEV/ui/app-$TAG.log" 2>&1 & )
+( node_modules/electron/dist/electron.exe . --remote-debugging-port=$1 --user-data-dir="$PROFW" --no-focus --disable-gpu --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion --mute-audio --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > "$DEV/ui/app-$TAG.log" 2>&1 & )

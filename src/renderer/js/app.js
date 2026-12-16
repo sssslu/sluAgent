@@ -1,4 +1,4 @@
-import { api, h, clear, toast, normName } from './util.js';
+import { api, h, add, clear, toast, normName } from './util.js';
 import { mountHome } from './home.js';
 import { mountWorkspace } from './workspace.js';
 import { mountMediaHome } from './media-home.js';
@@ -19,6 +19,7 @@ export const store = {
   recsStatus: { loading: false, message: '', error: null },
   engineProgress: null, // 내장 엔진을 내려받는 중일 때의 진행 상태
   sessionCounts: {},
+  update: null, // 앱 업데이트 상태(main 의 updater.js)
   // 이미지 · 영상 · 소리 쪽 상태
   media: {
     engines: {}, // 엔진 id('sd' · 'audio') -> 설치 상태
@@ -347,8 +348,81 @@ api.on('media:catalog', (st) => {
   store.emit(st.data ? 'media:catalog' : 'media:catalogStatus');
 });
 
+// ---------- 앱 업데이트 알림(화면 맨 위의 띠) ----------
+// 받는 중 · 설치 준비됨 · 직접 받아야 함 을 알린다. 확인 중이거나 새 버전이 없을 때는 보이지 않는다.
+const updBar = h('div', { id: 'update-bar', hidden: true });
+document.body.insertBefore(updBar, root);
+let updHidden = ''; // [닫기]를 누른 알림(같은 상태 · 버전이면 다시 띄우지 않는다)
+let updTick = null;
+function renderUpdate() {
+  const u = store.update;
+  clearTimeout(updTick);
+  const key = u ? u.state + ':' + u.latest : '';
+  const show = !!u && ['downloading', 'ready', 'installing', 'available', 'manual'].includes(u.state) && updHidden !== key;
+  updBar.hidden = !show;
+  document.body.classList.toggle('has-update', show);
+  if (!show) return;
+  const btn = (label, fn, cls = '') =>
+    h(
+      'button',
+      {
+        class: 'btn small ' + cls,
+        type: 'button',
+        onClick: async (e) => {
+          e.currentTarget.disabled = true;
+          try {
+            await fn();
+          } catch (err) {
+            toast(String(err.message || err), 'error', 7000);
+          }
+        },
+      },
+      label
+    );
+  const hide = btn('닫기', () => {
+    updHidden = key;
+    renderUpdate();
+  }, 'ghost');
+  const page = btn('릴리스 페이지 열기', () => api.update.openPage());
+  let text = '';
+  let acts = [];
+  if (u.state === 'downloading') {
+    text = `새 버전 ${u.latest} 받는 중… ${Math.floor(u.percent || 0)}%`;
+    acts = [btn('나중에', () => api.update.later(), 'ghost')];
+  } else if (u.state === 'ready') {
+    const left = u.installAt ? Math.max(0, Math.ceil((u.installAt - Date.now()) / 1000)) : 0;
+    text = u.installAt ? `새 버전 ${u.latest} 준비됨 — ${left}초 뒤에 앱을 껐다가 새 버전으로 다시 켭니다` : `새 버전 ${u.latest} 을 받아 두었습니다. 설치하면 앱이 꺼졌다가 새 버전으로 다시 켜집니다`;
+    acts = [btn(u.installAt ? '지금 설치' : '다시 시작해 설치', () => api.update.install(), 'primary'), u.installAt ? btn('나중에', () => api.update.later(), 'ghost') : hide];
+    if (u.installAt) updTick = setTimeout(renderUpdate, 500);
+  } else if (u.state === 'installing') {
+    text = `새 버전 ${u.latest} 설치를 시작합니다. 앱이 곧 꺼졌다가 다시 켜집니다…`;
+  } else if (u.state === 'available') {
+    text = `새 버전 ${u.latest} 이 있습니다` + (u.supported ? '' : u.error ? ' — ' + u.error : '');
+    acts = [u.supported ? btn('받아서 설치', () => api.update.download(), 'primary') : page, hide];
+  } else {
+    text = u.error || `새 버전 ${u.latest} 이 있습니다. 릴리스 페이지에서 직접 받아 주세요.`;
+    acts = [page, hide];
+  }
+  clear(updBar);
+  add(updBar, h('span', { class: 'upd-text', 'data-state': u.state }, text), u.state === 'downloading' ? h('span', { class: 'upd-meter' }, h('span', { style: { width: Math.floor(u.percent || 0) + '%' } })) : null, h('span', { class: 'upd-acts' }, acts));
+}
+api.on('update:state', (s) => {
+  store.update = s;
+  renderUpdate();
+  store.emit('update');
+});
+
 function boot() {
   navigate('home');
+  api.update
+    .state()
+    .then((s) => {
+      store.update = s;
+      renderUpdate();
+      store.emit('update');
+      if (s && s.updatedFrom) toast(`sluAgent ${s.current} 로 업데이트했습니다.`, 'ok', 7000);
+    })
+    .catch(() => {});
   // 엔진 상태를 기다리지 않고 나머지(순위·사양·받는 중인 모델)도 함께 묻는다. 예전에는 엔진 상태가 올 때까지
   // 저장해 둔 순위조차 요청하지 않아서, 앱을 켜면 한동안 "순위를 불러오는 중"만 보였다.
   refreshBackend();

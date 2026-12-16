@@ -6,10 +6,13 @@
 //   FAKE_SD_FAIL      'oom'(작업 실패) · 'exit'(만드는 중에 프로세스가 끝남) · 'reject'(제출 거절)
 //   FAKE_SD_LOG       받은 요청을 한 줄씩 적을 파일(JSON)
 //   FAKE_SD_VIDEO     영상 결과로 돌려줄 파일(없으면 작은 가짜 바이트)
+//   FAKE_SD_NO_FFMPEG 1 이면 FFmpeg 가 없는 PC 처럼 군다(쓸 수 있는 영상 형식에서 mp4 가 빠진다)
+// AVI 로 달라고 하면 진짜 엔진처럼 MJPEG 그림 + (소리용 VAE 를 고른 모델이면) PCM 소리가 든 파일을 만든다.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const Avi = require('../../src/shared/avi');
 
 const argv = process.argv.slice(2);
 const arg = (name, def) => {
@@ -89,6 +92,35 @@ function scan(dir, rel = '') {
   return out;
 }
 
+// AVI 결과: 작은 진짜 JPEG 장면들을 요청한 장수만큼 되풀이하고, 소리가 있는 모델이면 사인파를 넣는다
+function aviFor(body) {
+  const src = fs.readFileSync(path.join(__dirname, 'fixtures', 'clip-sound.avi'));
+  const info = Avi.parse(src);
+  const count = Math.max(1, body.video_frames || 33);
+  const fps = body.fps || 24;
+  const frames = [];
+  for (let i = 0; i < count; i++) frames.push(Avi.frameBytes(src, info, i % info.frames.length));
+  let audio = null;
+  if (body.model && body.model.models && body.model.models.audio_vae) {
+    const rate = 48000;
+    const n = Math.round((count / fps) * rate);
+    const pcm16 = new Int16Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      const s = Math.round(Math.sin((i / rate) * 2 * Math.PI * 440) * 6000);
+      pcm16[i * 2] = s;
+      pcm16[i * 2 + 1] = s;
+    }
+    audio = { sampleRate: rate, channels: 2, pcm16 };
+  }
+  return Buffer.from(Avi.build({ width: info.width, height: info.height, fps, frames, audio }));
+}
+const VID_FORMATS = process.env.FAKE_SD_NO_FFMPEG === '1' ? ['webm', 'webp', 'avi'] : ['webm', 'webp', 'avi', 'mp4'];
+
+let RECIPES = {};
+try {
+  RECIPES = require('../../assets/sd-recipes.json').recipes || {};
+} catch {}
+
 const jobs = new Map();
 let seq = 0;
 let current = { recipe: null, models: {} };
@@ -105,7 +137,9 @@ const badLora = (body) => (Array.isArray(body.lora) ? body.lora : []).map((l) =>
 
 function makeJob(kind, body) {
   const id = `job_fake_${String(seq++).padStart(8, '0')}`;
-  const steps = (body.sample_params && body.sample_params.sample_steps) || 20;
+  // 진짜 엔진처럼: 레시피에 단계표(custom_sigmas)가 있으면 요청의 단계 수와 상관없이 그 표의 단계 수를 쓴다
+  const sig = RECIPES[body.model && body.model.recipe] && RECIPES[body.model.recipe].defaults && RECIPES[body.model.recipe].defaults.custom_sigmas;
+  const steps = Array.isArray(sig) && sig.length >= 2 ? sig.length - 1 : (body.sample_params && body.sample_params.sample_steps) || 20;
   const count = kind === 'img_gen' ? body.batch_count || 1 : 1;
   const j = { id, kind, body, created: Date.now(), steps, count, cancel: false, badLora: badLora(body) || '' };
   jobs.set(id, j);
@@ -140,8 +174,9 @@ function view(j) {
     if (j.kind === 'vid_gen') {
       const fmt = j.body.output_format || 'webm';
       const file = process.env.FAKE_SD_VIDEO;
-      const data = file && fs.existsSync(file) ? fs.readFileSync(file) : Buffer.from('FAKE-VIDEO-' + fmt);
-      j.result = { output_format: fmt, mime_type: fmt === 'mp4' ? 'video/mp4' : fmt === 'webp' ? 'image/webp' : 'video/' + fmt, fps: j.body.fps || 16, frame_count: j.body.video_frames || 33, b64_json: data.toString('base64') };
+      // AVI 는 그때그때 만들고, MP4 는 FFmpeg 로 만들어 둔 작은 조각(소리 포함 · 조각난 MP4), WebM 은 FAKE_SD_VIDEO 로 준 파일
+      const data = fmt === 'avi' ? aviFor(j.body) : fmt === 'mp4' ? fs.readFileSync(path.join(__dirname, 'fixtures', 'clip-sound-frag.mp4')) : fmt === 'webm' && file && fs.existsSync(file) ? fs.readFileSync(file) : Buffer.from('FAKE-VIDEO-' + fmt);
+      j.result = { output_format: fmt, mime_type: fmt === 'mp4' ? 'video/mp4' : fmt === 'webp' ? 'image/webp' : fmt === 'avi' ? 'video/x-msvideo' : 'video/' + fmt, fps: j.body.fps || 16, frame_count: j.body.video_frames || 33, b64_json: data.toString('base64') };
     } else {
       const images = [];
       for (let i = 0; i < j.count; i++) images.push({ index: i, b64_json: png(Math.min(512, j.body.width || 64), Math.min(512, j.body.height || 64), (j.body.seed || 0) + i).toString('base64') });
@@ -171,15 +206,16 @@ const server = http.createServer((req, res) => {
       return send(res, 400, { error: { code: 'invalid_json', message: 'bad json' } });
     }
     const p = url.pathname;
-    if (req.method === 'GET' && p === '/sdcpp/v1/capabilities') return send(res, 200, { loras: loraFiles().map((f) => ({ name: f.replace(/\.[^.]+$/, ''), path: f, display_path: f })), features: { cancel_generating: true, cancel_queued: true }, generation_model_selection: true, output_formats_by_mode: { img_gen: ['png', 'jpeg', 'webp'], vid_gen: ['webm', 'webp', 'avi', 'mp4'] }, runtime: { state: current.recipe ? 'configured' : 'empty' } });
+    if (req.method === 'GET' && p === '/sdcpp/v1/capabilities') return send(res, 200, { loras: loraFiles().map((f) => ({ name: f.replace(/\.[^.]+$/, ''), path: f, display_path: f })), features: { cancel_generating: true, cancel_queued: true }, generation_model_selection: true, output_formats_by_mode: { img_gen: ['png', 'jpeg', 'webp'], vid_gen: VID_FORMATS }, runtime: { state: current.recipe ? 'configured' : 'empty' } });
     if (req.method === 'POST' && p === '/sdcpp/v1/models/refresh') return send(res, 200, { errors: [] });
     if (req.method === 'GET' && p === '/sdcpp/v1/model-files') return send(res, 200, { errors: [], files: scan(modelDir).map((id) => ({ id, category: id.split('/')[0], name: id.split('/').slice(1).join('/') })) });
     if (req.method === 'GET' && p === '/sdcpp/v1/models/status') return send(res, 200, { error: null, models: current.models, recipe: current.recipe, state: current.recipe ? 'configured' : 'empty' });
     if (req.method === 'POST' && (p === '/sdcpp/v1/img_gen' || p === '/sdcpp/v1/vid_gen')) {
-      note({ event: 'submit', path: p, body: { ...body, init_image: body.init_image ? `<${body.init_image.length}>` : undefined, end_image: body.end_image ? `<${body.end_image.length}>` : undefined } });
+      note({ event: 'submit', path: p, body: { ...body, init_image: body.init_image ? `<${body.init_image.length}>` : undefined, end_image: body.end_image ? `<${body.end_image.length}>` : undefined, ref_images: Array.isArray(body.ref_images) ? body.ref_images.map((x) => `<${String(x).length}>`) : undefined } });
       if (FAIL === 'reject') return send(res, 400, { error: { code: 'invalid_request', message: 'fake: rejected' } });
       const sel = body.model || {};
       if (!sel.recipe) return send(res, 503, { error: { code: 'model_not_loaded', message: 'no model selected' } });
+      if (p.endsWith('vid_gen') && body.output_format && !VID_FORMATS.includes(body.output_format)) return send(res, 400, { error: { code: 'invalid_request', message: 'unsupported output_format: ' + body.output_format } });
       for (const [slot, id] of Object.entries(sel.models || {})) {
         if (!fs.existsSync(path.join(modelDir, ...String(id).split('/')))) return send(res, 400, { error: { code: 'invalid_model_config', message: `slot ${slot}: file not found: ${id}` } });
       }

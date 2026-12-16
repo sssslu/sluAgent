@@ -4,10 +4,13 @@ import { api, h, add, clear, icon, fmtBytes, fmtDuration, timeAgo, toast, confir
 import { store, navigate, refreshMediaStatus, refreshMediaModels, refreshMediaLoras, installMediaEngine } from './app.js';
 import { loraField, loraText } from './studio-lora.js';
 import { kindOf, ENGINE_NAME } from './kinds.js';
+import { aviPlayer } from './aviplayer.js';
 
 const SAMPLERS = ['euler', 'euler_a', 'heun', 'dpm2', 'dpm++2s_a', 'dpm++2m', 'dpm++2mv2', 'lcm', 'ddim_trailing', 'tcd', 'res_multistep', 'er_sde'];
 const MAX_INPUT_BYTES = 30 * 1024 * 1024;
 const PAGE = 48;
+const MAX_REFS = 9; // 참고 그림 수(MiniMax H3 Ref2VA 의 한계)
+const VIDEO_FORMATS = ['auto', 'webm', 'mp4', 'avi', 'webp'];
 
 const snapTo = (n, mult) => Math.max(mult, Math.round(n / mult) * mult);
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
@@ -80,6 +83,19 @@ async function fitImage(src, w, hh) {
   return c.toDataURL('image/png');
 }
 
+// 참고 그림을 긴 변이 max 를 넘지 않게 줄인다 → PNG data URL
+async function shrinkImage(src, max) {
+  const img = await loadImage(src);
+  const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(img.naturalWidth * s));
+  c.height = Math.max(1, Math.round(img.naturalHeight * s));
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/png');
+}
+
 export function mountStudio(root, { kind, model }) {
   const K = kindOf(kind);
   const M = store.media;
@@ -88,6 +104,7 @@ export function mountStudio(root, { kind, model }) {
   let modelId = model || localStorage.getItem(lastKey) || '';
   let form = null; // 지금 모델의 입력값
   let initImage = ''; // 시작 그림(data URL). 저장하지 않는다
+  let refImages = []; // 참고 그림들(data URL). 저장하지 않는다
   let gallery = { total: 0, items: [], loading: false };
   let lastJobId = '';
   let galleryTimer = null;
@@ -101,15 +118,24 @@ export function mountStudio(root, { kind, model }) {
   function specOf(m) {
     const it = itemOf(m);
     const d = (it && it.defaults) || (isVideo ? { width: 832, height: 480, steps: 20, cfg: 5, frames: 33, fps: 16 } : { width: 1024, height: 1024, steps: 20, cfg: 7 });
-    const lim = (it && it.limits) || { sizeMultiple: 16, frameStep: 4, frameOffset: 1, fixedFps: 0 };
+    const lim = (it && it.limits) || { sizeMultiple: 16, frameStep: 4, frameOffset: 1, fixedFps: 0, fixedSteps: 0 };
     const feats = new Set((it && it.features) || []);
-    return { d, lim, feats, canInit: isVideo ? feats.has('init_image') : feats.has('img2img'), needInit: isVideo && it && !(it.tasks || []).includes('t2v') };
+    return {
+      d,
+      lim,
+      feats,
+      canInit: isVideo ? feats.has('init_image') : feats.has('img2img'),
+      needInit: isVideo && it && !(it.tasks || []).includes('t2v'),
+      canRef: isVideo && feats.has('ref_images'), // 참고 그림을 받는 모델
+      sound: !!(it && it.sound), // 소리까지 만드는 모델
+      fixedSteps: lim.fixedSteps || 0, // 단계 수가 정해진 모델
+    };
   }
 
   const formKey = (id) => 'studio:form:' + id;
   function loadForm(m) {
     const { d } = specOf(m);
-    const base = { prompt: '', negative: '', width: d.width, height: d.height, steps: d.steps, cfg: d.cfg, seed: '', count: 1, sampler: '', strength: 0.75, frames: d.frames || 33, fps: d.fps || 16, format: 'webm', more: false, loras: [] };
+    const base = { prompt: '', negative: '', width: d.width, height: d.height, steps: d.steps, cfg: d.cfg, seed: '', count: 1, sampler: '', strength: 0.75, frames: d.frames || 33, fps: d.fps || 16, format: 'auto', more: false, loras: [] };
     try {
       const saved = JSON.parse(localStorage.getItem(formKey(m.id)) || 'null');
       if (saved && typeof saved === 'object') return { ...base, ...saved };
@@ -201,7 +227,7 @@ export function mountStudio(root, { kind, model }) {
       return;
     }
     if (!form) form = loadForm(m);
-    const { d, lim, feats, canInit, needInit } = specOf(m);
+    const { d, lim, feats, canInit, needInit, canRef, sound, fixedSteps } = specOf(m);
     const mult = lim.sizeMultiple || 8;
     // LoRA 를 받는 모델에만 칸을 보인다
     const loraUi = feats.has('lora')
@@ -429,6 +455,98 @@ export function mountStudio(root, { kind, model }) {
       initBox._take = takeFile;
     }
 
+    // 참고 그림: 그림 속 인물 · 물건을 영상에 등장시킨다(MiniMax H3 Ref2VA). 글에서 <Picture 1> 처럼 부른다.
+    let refBox = null;
+    if (canRef) {
+      refBox = h('div', { class: 'init-box', 'data-box': 'refs' });
+      const refIn = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', multiple: true, style: { display: 'none' }, onChange: (e) => takeRefs(e.target.files) });
+      const takeRefs = async (files) => {
+        for (const file of Array.from(files || [])) {
+          if (refImages.length >= MAX_REFS) {
+            toast(`참고 그림은 ${MAX_REFS}장까지 넣을 수 있습니다.`, 'error', 4000);
+            break;
+          }
+          try {
+            refImages.push(await shrinkImage(await readImageFile(file), 1024));
+          } catch (e) {
+            toast(e.message, 'error', 5000);
+          }
+        }
+        refIn.value = '';
+        drawRefs();
+      };
+      const insertTag = (n) => {
+        const tag = `<Picture ${n}>`;
+        prompt.setRangeText(tag, prompt.selectionStart, prompt.selectionEnd, 'end');
+        form.prompt = prompt.value;
+        saveForm();
+        syncGo();
+        prompt.focus();
+      };
+      const drawRefs = () => {
+        clear(refBox);
+        refBox.appendChild(refIn);
+        if (refImages.length) {
+          refBox.appendChild(
+            h(
+              'div',
+              { class: 'ref-list' },
+              refImages.map((src, i) =>
+                h(
+                  'div',
+                  { class: 'ref-item', 'data-ref': i + 1 },
+                  h('img', { src, alt: `참고 그림 ${i + 1}` }),
+                  h('button', { class: 'ref-tag', type: 'button', title: '눌러서 글에 이 이름을 넣습니다', onClick: () => insertTag(i + 1) }, `<Picture ${i + 1}>`),
+                  h(
+                    'button',
+                    {
+                      class: 'ref-del',
+                      type: 'button',
+                      title: '이 그림 빼기',
+                      onClick: () => {
+                        refImages.splice(i, 1);
+                        drawRefs();
+                      },
+                    },
+                    icon('close', 11)
+                  )
+                )
+              )
+            )
+          );
+        }
+        if (refImages.length < MAX_REFS) {
+          refBox.appendChild(
+            h(
+              'button',
+              {
+                class: 'drop',
+                type: 'button',
+                'data-act': 'pick-ref',
+                onClick: () => refIn.click(),
+                onDragover: (e) => {
+                  e.preventDefault();
+                  e.currentTarget.classList.add('over');
+                },
+                onDragleave: (e) => e.currentTarget.classList.remove('over'),
+                onDrop: (e) => {
+                  e.preventDefault();
+                  e.currentTarget.classList.remove('over');
+                  takeRefs(e.dataTransfer.files);
+                },
+              },
+              icon('upload', 16),
+              refImages.length ? `참고 그림 더 넣기 (${refImages.length}/${MAX_REFS})` : '참고 그림 고르기 (선택)',
+              h('span', { class: 'drop-sub' }, '여기에 끌어다 놓거나, 복사한 그림을 붙여 넣어도 됩니다')
+            )
+          );
+        }
+        refBox.appendChild(h('span', { class: 'fld-hint' }, '그림 속 인물 · 물건을 영상에 등장시킵니다. 글에서 <Picture 1>, <Picture 2> 처럼 불러 주세요. 예: <Picture 1> 의 여자가 카페에서 커피를 마신다'));
+      };
+      drawRefs();
+      refBox._take = (file) => takeRefs([file]);
+    }
+
     // 자세히
     const seedIn = numInput('seed', { min: 0, max: 2147483646, width: 150, placeholder: '무작위' });
     const sampler = h(
@@ -468,7 +586,9 @@ export function mountStudio(root, { kind, model }) {
       h(
         'div',
         { class: 'more-grid' },
-        field('단계', numInput('steps', { min: 1, max: 200 }), `기본 ${d.steps}. 많을수록 오래 걸립니다.`),
+        fixedSteps
+          ? field('단계', h('input', { class: 'input num', type: 'number', value: fixedSteps, disabled: true, style: { width: '84px' }, 'data-f': 'steps' }), `이 모델은 ${fixedSteps}단계로 정해져 있습니다.`)
+          : field('단계', numInput('steps', { min: 1, max: 200 }), `기본 ${d.steps}. 많을수록 오래 걸립니다.`),
         field('CFG', numInput('cfg', { min: 0, max: 30, step: 0.5, onDone: syncNegHint }), `기본 ${d.cfg}. 글을 얼마나 따를지.`),
         field('시드', h('div', { class: 'seed-row' }, seedIn, h('button', { class: 'icon-btn', type: 'button', title: '무작위로', onClick: () => ((form.seed = ''), (seedIn.value = ''), saveForm()) }, icon('dice', 16))), '같은 시드와 설정이면 같은 결과가 나옵니다.'),
         field('샘플러', sampler)
@@ -485,6 +605,7 @@ export function mountStudio(root, { kind, model }) {
       field(isVideo ? '만들 영상' : '만들 그림', prompt),
       h('label', { class: 'fld' }, h('span', { class: 'fld-label' }, '빼고 싶은 것'), negative, negHint),
       ...(initBox ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '시작 그림'), initBox)] : []),
+      ...(refBox ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '참고 그림'), refBox)] : []),
       h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '크기'), presetBox, h('div', { class: 'size-row' }, wIn, h('span', { class: 'x' }, '×'), hIn, h('span', { class: 'unit' }, '픽셀')), sizeNote),
       isVideo
         ? h(
@@ -515,19 +636,24 @@ export function mountStudio(root, { kind, model }) {
                 },
               },
               [
-                ['webm', 'WebM (기본)'],
-                ['mp4', 'MP4'],
-                ['webp', '움직이는 WebP'],
-              ].map(([v, t]) => h('option', { value: v, selected: form.format === v }, t))
+                ['auto', sound ? '자동 (AVI · 소리 포함)' : '자동 (WebM)'],
+                ['webm', 'WebM' + (sound ? ' · 소리 없음' : '')],
+                ['mp4', 'MP4' + (sound ? ' · 소리 포함' : '')],
+                ['avi', 'AVI' + (sound ? ' · 소리 포함' : '')],
+                ['webp', '움직이는 WebP' + (sound ? ' · 소리 없음' : '')],
+              ].map(([v, t]) => h('option', { value: v, selected: (VIDEO_FORMATS.includes(form.format) ? form.format : 'auto') === v }, t))
             ),
-            'WebM 은 앱 안에서 바로 재생됩니다. 다른 형식은 앱 안에서 안 보일 수 있습니다(그때는 [폴더에서 보기]로 엽니다).'
+            sound
+              ? '이 모델은 소리도 함께 만듭니다. 소리는 AVI 와 MP4 에만 담깁니다. MP4 는 이 PC 에 FFmpeg 가 설치되어 있어야 만들 수 있습니다.'
+              : '자동이면 앱 안에서 바로 재생되는 WebM 으로 만듭니다. MP4 는 이 PC 에 FFmpeg 가 설치되어 있어야 만들 수 있습니다.'
           )
         : null,
       loraUi ? loraUi.el : null,
       moreBox
     );
     add(formBox, scroll, h('div', { class: 'form-foot' }, goBtn, goHint));
-    formBox._init = initBox;
+    formBox._init = initBox || refBox; // 붙여 넣은 그림이 갈 곳
+    formBox._refs = refBox;
     formBox._lora = loraUi;
     syncNegHint();
     syncSeconds();
@@ -561,7 +687,7 @@ export function mountStudio(root, { kind, model }) {
     const m = current();
     if (!m || !form || running()) return;
     if (!String(form.prompt || '').trim()) return toast('무엇을 만들지 적어 주세요.', 'error');
-    const { d, lim } = specOf(m);
+    const { d, lim, fixedSteps, canRef } = specOf(m);
     const mult = lim.sizeMultiple || 8;
     const width = snapTo(clamp(Number(form.width) || d.width, 64, 4096), mult);
     const height = snapTo(clamp(Number(form.height) || d.height, 64, 4096), mult);
@@ -571,12 +697,13 @@ export function mountStudio(root, { kind, model }) {
       negative: form.negative,
       width,
       height,
-      steps: Number(form.steps) || d.steps,
+      steps: fixedSteps || Number(form.steps) || d.steps,
       cfg: form.cfg === '' ? d.cfg : Number(form.cfg),
       seed: form.seed === '' || form.seed == null ? -1 : Math.floor(Number(form.seed)),
       sampler: form.sampler || '',
     };
-    if (isVideo) Object.assign(payload, { frames: Number(form.frames) || d.frames, fps: Number(form.fps) || d.fps, format: form.format });
+    if (isVideo) Object.assign(payload, { frames: Number(form.frames) || d.frames, fps: Number(form.fps) || d.fps, format: VIDEO_FORMATS.includes(form.format) ? form.format : 'auto' });
+    if (canRef && refImages.length) payload.refImages = refImages.slice(0, MAX_REFS);
     else Object.assign(payload, { count: Number(form.count) || 1, strength: form.strength });
     if (specOf(m).feats.has('lora') && Array.isArray(form.loras) && form.loras.length) payload.loras = form.loras;
     try {
@@ -654,14 +781,20 @@ export function mountStudio(root, { kind, model }) {
       h(
         'div',
         { class: 'now-done n' + Math.min(4, j.outputs.length) },
-        j.outputs.map((o) => h('button', { class: 'now-out', type: 'button', title: '크게 보기', onClick: () => openViewer(o) }, mediaEl(o, { big: true })))
+        j.outputs.map((o) => h('button', { class: 'now-out', type: 'button', title: '크게 보기', onClick: () => openViewer(o) }, mediaEl(o, { big: true, controls: o.ext !== 'avi' })))
       )
     );
     nowBox.appendChild(h('div', { class: 'now-cap' }, `${j.modelName} · ${fmtDuration(j.endedAt - j.startedAt)} 걸림 · 시드 ${j.outputs.map((o) => o.seed).join(', ')}`));
   }
 
   // ---------- 만든 것들 ----------
-  function mediaEl(o, { big = false } = {}) {
+  // big: 크게(자동 재생), controls: 재생 막대, sound: 소리를 켠 채 시작(크게 보기 창에서만)
+  function mediaEl(o, { big = false, controls = true, sound = false } = {}) {
+    if (o.kind === 'video' && o.ext === 'avi') {
+      // AVI 는 Chromium 이 재생하지 못한다: 작게는 첫 장면만, 크게는 앱이 직접 풀어 재생한다
+      if (big) return aviPlayer(o, { controls, muted: !sound, autoplay: true });
+      return o.posterUrl ? h('img', { src: o.posterUrl, alt: o.prompt || '', loading: 'lazy' }) : h('div', { class: 'no-play' }, icon('video', 18), 'AVI');
+    }
     if (o.kind === 'video') {
       const noPlay = (el) => el.replaceWith(h('div', { class: 'no-play' }, icon('video', big ? 26 : 18), big ? '이 형식은 앱에서 재생하지 못합니다. [폴더에서 보기]로 열어 보세요.' : '재생 안 됨'));
       if (o.ext === 'webp') {
@@ -669,10 +802,11 @@ export function mountStudio(root, { kind, model }) {
         im.addEventListener('error', () => noPlay(im));
         return im;
       }
-      const v = h('video', { src: o.url, muted: true, loop: true, playsinline: true, preload: 'metadata' });
+      const v = h('video', { src: o.url, loop: true, playsinline: true, preload: 'metadata' });
+      v.muted = !(sound && o.sound);
       if (big) {
         v.autoplay = true;
-        v.controls = true;
+        v.controls = controls;
       } else {
         v.addEventListener('mouseenter', () => v.play().catch(() => {}));
         v.addEventListener('mouseleave', () => v.pause());
@@ -714,7 +848,8 @@ export function mountStudio(root, { kind, model }) {
           'button',
           { class: 'thumb', type: 'button', 'data-out': o.id, title: (o.prompt || '').slice(0, 300), onClick: () => openViewer(o) },
           mediaEl(o),
-          o.kind === 'video' && o.seconds ? h('span', { class: 'thumb-badge' }, icon('play', 10), `${o.seconds.toFixed(1)}초`) : null
+          o.kind === 'video' && o.seconds ? h('span', { class: 'thumb-badge' }, icon('play', 10), `${o.seconds.toFixed(1)}초`) : null,
+          o.kind === 'video' && o.sound ? h('span', { class: 'thumb-badge left', title: '소리가 들어 있습니다' }, icon('wave', 10), '소리') : null
         )
       );
     }
@@ -743,7 +878,7 @@ export function mountStudio(root, { kind, model }) {
     const body = h(
       'div',
       { class: 'viewer' },
-      h('div', { class: 'viewer-media' }, mediaEl(o, { big: true })),
+      h('div', { class: 'viewer-media' }, mediaEl(o, { big: true, sound: true })),
       h(
         'div',
         { class: 'viewer-side' },
@@ -755,6 +890,8 @@ export function mountStudio(root, { kind, model }) {
           row('모델', `${o.modelName || ''}${o.quant ? ' · ' + o.quant : ''}`),
           row('크기', o.width ? `${o.width}×${o.height}` : ''),
           row('길이', o.frames ? `${o.frames}프레임 · ${o.fps}장/초 · ${(o.seconds || 0).toFixed(1)}초` : ''),
+          row('소리', o.kind === 'video' && o.sound ? '있음' : ''),
+          row('참고 그림', o.refs ? `${o.refs}장` : ''),
           row('단계 · CFG', o.steps ? `${o.steps} · ${o.cfg}` : ''),
           row('시드', o.seed),
           row('샘플러', o.sampler),

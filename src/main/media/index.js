@@ -17,6 +17,8 @@ const audiocatalog = require('./audiocatalog');
 const jobs = require('./jobs');
 const outputs = require('./outputs');
 const loras = require('./loras');
+const hardware = require('../hardware');
+const MediaFit = require('../../shared/mediafit');
 
 let send = () => {};
 let engine = null; // 대화 엔진(engine/index.js)
@@ -31,6 +33,7 @@ function init(opts = {}) {
   if (opts.userData) catalog.init(opts.userData);
   if (ready) return ready;
   jobs.setEmitter((ch, payload) => send(ch, payload));
+  sd.configure({ lowVram });
   gpu.register('sd', { busy: () => sd.busy(), release: () => sd.stop(), busyText: '이미지(영상)를 만드는 중입니다. 끝나거나 중지한 뒤에 다시 하세요.' });
   gpu.register('audio', { busy: () => audio.busy(), release: () => audio.stop(), busyText: '소리를 만드는 중입니다. 끝나거나 중지한 뒤에 다시 하세요.' });
   if (engine) {
@@ -49,6 +52,21 @@ function init(opts = {}) {
     await fsp.rm(paths.runDir(), { recursive: true, force: true }).catch(() => {});
   })();
   return ready;
+}
+
+// 이 모델의 파일을 전부 합친 것이 그래픽카드 메모리에 한꺼번에 들어가지 않는가.
+// 그러면 엔진을 "쓸 때만 그래픽카드에 올리는" 방식으로 띄운다(sd.js 의 ensure). 그래픽카드 없이 도는 빌드에서는 뜻이 없다.
+async function lowVram(m) {
+  const st = await runtime.status('sd');
+  if (st.variant === 'cpu' || st.variant === 'custom') return false;
+  const budget = hardware.budgetFor(await hardware.detect(), st.variant);
+  const bytes = (m.files || []).reduce((n, f) => n + (f.size || 0), 0);
+  return needsOffload({ variant: st.variant, budget, bytes, work: MediaFit.workBytes(catalog.item(m.family) || { kind: m.kind }) });
+}
+// bytes: 모델 파일을 전부 합친 크기, work: 만드는 동안 더 쓰는 메모리
+function needsOffload({ variant, budget, bytes, work }) {
+  if (variant === 'cpu' || variant === 'custom' || !budget || budget.mode !== 'gpu') return false;
+  return bytes * 1.05 + work > MediaFit.usableVram(budget.vramBytes);
 }
 
 function applyConfig(cfg = {}) {
@@ -297,6 +315,7 @@ async function shutdown() {
 }
 
 module.exports = {
+  needsOffload,
   reinstallEngine,
   engineLog,
   folderOf,

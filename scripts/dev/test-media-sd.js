@@ -22,6 +22,7 @@ const store = require('../../src/main/media/store');
 const outputs = require('../../src/main/media/outputs');
 const sd = require('../../src/main/media/sd');
 const jobs = require('../../src/main/media/jobs');
+const Avi = require('../../src/shared/avi');
 
 const T = runner('test-media-sd');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -243,8 +244,140 @@ async function addModel(id, kind, recipe, slots) {
     const p = jobs.normalizeSd({ prompt: 'x', width: 99999, height: 1, steps: 0, cfg: 'abc', count: 50, sampler: 'bad name!', strength: 9 }, m);
     assert.deepStrictEqual([p.width, p.height, p.steps, p.cfg, p.count, p.sampler, p.strength], [4096, 64, 1, 7.5, 8, 'euler_a', 1]);
     const v = jobs.normalizeSd({ prompt: 'x', frames: 1 }, await store.get(VID));
-    assert.deepStrictEqual([v.frames, v.fps, v.format, v.task], [1, 16, 'webm', 't2v']);
+    assert.deepStrictEqual([v.frames, v.fps, v.format, v.task], [1, 16, 'auto', 't2v']);
     assert.strictEqual(jobs.normalizeSd({ prompt: 'x', frames: 34 }, await store.get(VID)).frames, 37);
+  });
+
+  // ---- MiniMax H3 계열: 소리가 든 영상 · 고정 단계 · 참고 그림 · 메모리 아끼는 방식 ----
+  const H3 = 'sd/hyperflow-h3-flash/Q4_K_M';
+  const REF = 'sd/minimax-h3-ref2va-pruned/Q4_K';
+  const h3Slots = { llm: 'text_encoders/a__p/enc.safetensors', vae: 'vae/a__c/h3_video_vae.safetensors', audio_vae: 'vae/a__c/h3_audio_vae.safetensors' };
+  await addModel(H3, 'video', 'hyperflow-h3-flash-fl2va', { diffusion_model: 'diffusion_models/a__h/h3-flash-Q4_K_M.gguf', ...h3Slots });
+  await addModel(REF, 'video', 'minimax-h3-ref2va', { diffusion_model: 'diffusion_models/a__u/h3-ref2va-Q4_K.gguf', ...h3Slots });
+  const lastSubmit = () => fakeLog().filter((l) => l.event === 'submit').pop();
+  const png1 = 'data:image/png;base64,' + Buffer.from('fake').toString('base64');
+
+  await T.test('소리가 든 영상(MiniMax H3 계열): 자동이면 AVI 로 받아 첫 장면 · 소리 여부를 기록하고, 정해진 단계 수를 쓴다', async () => {
+    const first = await media.generate({ model: H3, prompt: 'a dog barks', frames: 40, fps: 30, steps: 30, width: 864, height: 480 });
+    assert.deepStrictEqual([first.params.frames, first.params.fps, first.params.steps, first.params.format, first.params.task], [56, 24, 6, 'auto', 't2v']);
+    const j = await finish();
+    assert.strictEqual(j.status, 'done', j.error);
+    const rec = j.outputs[0];
+    assert.deepStrictEqual([rec.ext, rec.mime, rec.frames, rec.fps, rec.sound, rec.steps], ['avi', 'video/x-msvideo', 56, 24, true, 6]);
+    assert.ok(Math.abs(rec.seconds - 56 / 24) < 0.01);
+    // 목록에 보일 첫 장면(JPEG)
+    assert.match(rec.posterUrl, /^sluagent-media:\/\/out\/video\/[\w.-]+\.poster\.jpg$/);
+    const poster = outputs.resolveUrl(rec.posterUrl);
+    assert.strictEqual(poster.mime, 'image/jpeg');
+    assert.deepStrictEqual([...fs.readFileSync(poster.file).subarray(0, 2)], [0xff, 0xd8]);
+    // 저장된 파일은 그림(MJPEG) + 소리(PCM)가 든 AVI
+    const info = Avi.parse(fs.readFileSync(outputs.fileOf(rec)));
+    assert.deepStrictEqual([info.ok, info.codec, info.frames.length, info.audio.format, info.audio.channels], [true, 'mjpeg', 56, 'pcm', 2]);
+    const sub = lastSubmit();
+    assert.deepStrictEqual([sub.body.output_format, sub.body.video_frames, sub.body.fps, sub.body.sample_params.flow_shift], ['avi', 56, 24, 12]);
+    assert.strictEqual(sub.body.sample_params.sample_steps, undefined, '단계표가 정해진 모델에 단계 수를 보냈다');
+    assert.ok(sub.body.model.models.audio_vae);
+    const listed = (await media.listOutputs('video', { limit: 1 })).items[0];
+    assert.strictEqual(listed.posterUrl, rec.posterUrl);
+    // 지우면 첫 장면도 함께 지운다
+    assert.strictEqual(await media.removeOutput('video', rec.id), true);
+    assert.ok(!fs.existsSync(poster.file) && !fs.existsSync(outputs.fileOf(rec)));
+  });
+
+  await T.test('영상 형식: 소리 모델도 고르면 WebM · MP4 로, FFmpeg 가 없는 PC 에서 MP4 는 까닭을 알린다', async () => {
+    await media.generate({ model: H3, prompt: 'x', format: 'webm' });
+    let j = await finish();
+    assert.deepStrictEqual([j.status, j.outputs[0].ext, j.outputs[0].sound, j.outputs[0].posterUrl], ['done', 'webm', false, undefined]);
+    await media.generate({ model: H3, prompt: 'x', format: 'mp4' });
+    j = await finish();
+    assert.deepStrictEqual([j.status, j.outputs[0].ext, j.outputs[0].sound], ['done', 'mp4', true]);
+    // 소리가 없는 모델의 "자동"은 WebM
+    await media.generate({ model: VID, prompt: 'x', steps: 2 });
+    j = await finish();
+    assert.deepStrictEqual([j.outputs[0].ext, j.outputs[0].sound, lastSubmit().body.output_format], ['webm', false, 'webm']);
+    // FFmpeg 가 없는 PC: 엔진이 알려 주는 형식에 mp4 가 없다
+    await sd.stop();
+    process.env.FAKE_SD_NO_FFMPEG = '1';
+    try {
+      const before = fakeLog().filter((l) => l.event === 'submit').length;
+      await media.generate({ model: H3, prompt: 'x', format: 'mp4' });
+      j = await finish();
+      assert.notStrictEqual(j.status, 'done');
+      assert.match(j.error, /FFmpeg/);
+      assert.strictEqual(fakeLog().filter((l) => l.event === 'submit').length, before, '안 되는 형식을 엔진에 보냈다');
+      assert.deepStrictEqual(sd.mode().formats, ['webm', 'webp', 'avi']);
+      await media.generate({ model: H3, prompt: 'x' });
+      j = await finish();
+      assert.deepStrictEqual([j.status, j.outputs[0].ext, j.outputs[0].sound], ['done', 'avi', true]);
+    } finally {
+      delete process.env.FAKE_SD_NO_FFMPEG;
+      await sd.stop();
+    }
+  });
+
+  await T.test('메모리가 빠듯한 모델: 엔진을 아끼는 방식(--offload-to-cpu)으로 다시 띄우고 VAE 를 조각내어 푼다', async () => {
+    const starts = () => fakeLog().filter((l) => l.event === 'start');
+    await sd.stop();
+    sd.configure({ lowVram: async (m) => m.id === H3 });
+    try {
+      let n = starts().length;
+      await media.generate({ model: H3, prompt: 'x' });
+      assert.strictEqual((await finish()).status, 'done');
+      let st = starts();
+      assert.strictEqual(st.length, n + 1);
+      assert.ok(st[st.length - 1].args.includes('--offload-to-cpu'));
+      assert.strictEqual(sd.mode().offload, true);
+      assert.deepStrictEqual(lastSubmit().body.vae_tiling_params, { enabled: true });
+      const pid1 = st[st.length - 1].pid;
+      // 다 들어가는 모델로 바꾸면 보통 방식으로 다시 띄운다(예전 프로세스는 끝낸다)
+      await media.generate({ model: IMG, prompt: 'x', steps: 2 });
+      assert.strictEqual((await finish()).status, 'done');
+      st = starts();
+      assert.strictEqual(st.length, n + 2);
+      assert.ok(!st[st.length - 1].args.includes('--offload-to-cpu'));
+      assert.strictEqual(sd.mode().offload, false);
+      assert.strictEqual(lastSubmit().body.vae_tiling_params, undefined);
+      assert.ok(!alive(pid1), '예전 엔진 프로세스가 남았다');
+      // 같은 방식이면 다시 띄우지 않는다
+      await media.generate({ model: IMG, prompt: 'y', steps: 2 });
+      assert.strictEqual((await finish()).status, 'done');
+      assert.strictEqual(starts().length, n + 2);
+      // 알 수 없으면(확인하다 오류) 아끼는 쪽으로
+      sd.configure({
+        lowVram: async () => {
+          throw new Error('모름');
+        },
+      });
+      await media.generate({ model: IMG, prompt: 'z', steps: 2 });
+      assert.strictEqual((await finish()).status, 'done');
+      assert.strictEqual(sd.mode().offload, true);
+    } finally {
+      sd.configure({ lowVram: async () => false });
+      await sd.stop();
+    }
+    // 판단: 파일을 다 합친 것이 그래픽카드 메모리에 한꺼번에 안 들어가면 아낀다
+    const GiB = 1024 ** 3;
+    const budget = { mode: 'gpu', vramBytes: 16 * GiB, ramBytes: 32 * GiB };
+    assert.strictEqual(media.needsOffload({ variant: 'cuda12', budget, bytes: 19e9, work: 3 * GiB }), true);
+    assert.strictEqual(media.needsOffload({ variant: 'cuda12', budget, bytes: 8e9, work: 3 * GiB }), false);
+    assert.strictEqual(media.needsOffload({ variant: 'cpu', budget, bytes: 19e9, work: 3 * GiB }), false);
+    assert.strictEqual(media.needsOffload({ variant: 'vulkan', budget: { mode: 'cpu', vramBytes: 0, ramBytes: 32 * GiB }, bytes: 19e9, work: 3 * GiB }), false);
+  });
+
+  await T.test('참고 그림(Ref2VA): 9장까지 보내고, 받지 않는 모델에는 보내지 않는다', async () => {
+    const first = await media.generate({ model: REF, prompt: '<Picture 1> walks in the rain', refImages: Array(11).fill(png1), initImage: png1 });
+    assert.strictEqual(first.params.task, 'r2v');
+    assert.strictEqual(first.params.refImages, undefined, '큰 입력을 상태에 실었다');
+    const j = await finish();
+    assert.strictEqual(j.status, 'done', j.error);
+    assert.deepStrictEqual([j.outputs[0].task, j.outputs[0].refs, j.outputs[0].sound, j.outputs[0].steps], ['r2v', 9, true, 20]);
+    const sub = lastSubmit();
+    assert.strictEqual(sub.body.ref_images.length, 9);
+    assert.strictEqual(sub.body.init_image, undefined, '시작 그림을 받지 않는 모델에 보냈다');
+    assert.strictEqual(sub.body.sample_params.sample_steps, 20);
+    assert.strictEqual(jobs.normalizeSd({ prompt: 'x', refImages: [png1] }, await store.get(VID)).refImages.length, 0);
+    assert.strictEqual(jobs.normalizeSd({ prompt: 'x' }, await store.get(REF)).task, 't2v');
+    await assert.rejects(() => media.generate({ model: REF, prompt: 'x', refImages: ['data:text/html;base64,AAAA'] }), /PNG · JPEG · WebP/);
   });
 
   await T.test('결과: 지우기 · 전용 주소는 결과 폴더 밖을 내주지 않는다', async () => {

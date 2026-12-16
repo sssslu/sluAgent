@@ -21,10 +21,11 @@ function newId(now = new Date()) {
 const validKind = (k) => KINDS.includes(k);
 const validId = (id) => /^\d{8}-\d{6}-[0-9a-f]{4}(?:-\d+)?$/.test(String(id));
 const urlOf = (kind, file) => `${SCHEME}://out/${kind}/${encodeURIComponent(file)}`;
-const withUrl = (r) => ({ ...r, url: urlOf(r.kind, r.file) });
+const withUrl = (r) => ({ ...r, url: urlOf(r.kind, r.file), ...(r.poster ? { posterUrl: urlOf(r.kind, r.poster) } : {}) });
 
 // 결과 하나를 저장한다 → 기록. meta 는 그대로 기록에 들어간다(모델 · 프롬프트 · 설정)
-async function save({ kind, ext, data, meta = {}, id }) {
+// poster: 영상의 첫 장면(JPEG) — 앱이 바로 재생하지 못하는 형식(AVI)의 목록 그림으로 쓴다
+async function save({ kind, ext, data, meta = {}, id, poster }) {
   if (!validKind(kind)) throw new Error('알 수 없는 종류: ' + kind);
   const e = String(ext || '').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
   const dir = paths.ensure(paths.outputsDir(kind));
@@ -32,6 +33,10 @@ async function save({ kind, ext, data, meta = {}, id }) {
   const file = `${rid}.${e}`;
   await fsp.writeFile(path.join(dir, file), data);
   const rec = { ...meta, id: rid, kind, file, ext: e, mime: MIME[e] || 'application/octet-stream', bytes: data.length, createdAt: Date.now() };
+  if (poster && poster.length) {
+    rec.poster = `${rid}.poster.jpg`;
+    await fsp.writeFile(path.join(dir, rec.poster), poster);
+  }
   await writeFileAtomic(path.join(dir, `${rid}.json`), JSON.stringify(rec, null, 1));
   return withUrl(rec);
 }
@@ -79,6 +84,7 @@ async function remove(kind, id) {
   const r = await get(kind, id);
   if (!r) return false;
   await fsp.rm(fileOf(r), { force: true });
+  if (r.poster && /^[\w.-]+\.poster\.jpg$/.test(r.poster)) await fsp.rm(path.join(paths.outputsDir(kind), r.poster), { force: true });
   await fsp.rm(path.join(paths.outputsDir(kind), `${id}.json`), { force: true });
   return true;
 }

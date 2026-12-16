@@ -29,6 +29,7 @@ const EVENTS = new Set([
   'media:changed',
   'media:catalog',
   'media:loraPull',
+  'update:state',
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -36,6 +37,15 @@ contextBridge.exposeInMainWorld('api', {
     status: () => call('backend:status'),
   },
   notices: () => call('app:notices'),
+  update: {
+    state: () => call('update:state'),
+    check: () => call('update:check'),
+    download: () => call('update:download'),
+    install: () => call('update:install'),
+    later: () => call('update:later'),
+    setAuto: (on) => call('update:setAuto', on),
+    openPage: () => call('update:openPage'),
+  },
   engine: {
     status: () => call('engine:status'),
     install: () => call('engine:install'),
@@ -124,6 +134,7 @@ contextBridge.exposeInMainWorld('api', {
     revealOutput: (kind, id) => call('media:revealOutput', kind, id),
     openOutputs: (kind) => call('media:openOutputs', kind),
     exportOutput: (kind, id) => call('media:exportOutput', kind, id),
+    outputBytes: (kind, id) => call('media:outputBytes', kind, id),
   },
   openExternal: (url) => call('shell:open', url),
   on(channel, fn) {

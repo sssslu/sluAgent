@@ -33,7 +33,7 @@
   const dlg = await until(() => $$('#modal-root .modal').find((m) => /앱 설정/.test(text(m))));
   check('앱 설정 창이 열린다(이미지 화면에서도)', !!dlg);
   const seps = $$('.form-sep', dlg).map((e) => e.textContent);
-  check('구역: 엔진 → 이미지 · 영상 · 소리 엔진 → Ollama 에서 옮겨 오기', seps.join('|') === '엔진|이미지 · 영상 · 소리 엔진|Ollama 에서 옮겨 오기', seps);
+  check('구역: 앱 업데이트 → 엔진 → 이미지 · 영상 · 소리 엔진 → Ollama 에서 옮겨 오기', seps.join('|') === '앱 업데이트|엔진|이미지 · 영상 · 소리 엔진|Ollama 에서 옮겨 오기', seps);
   const sd = $('[data-media-engine=sd]', dlg);
   const au = $('[data-media-engine=audio]', dlg);
   check('엔진 둘의 이름과 상태를 적는다', /이미지 · 영상 — stable-diffusion\.cpp/.test(text(sd)) && /소리 — audio\.cpp/.test(text(au)) && /설치됨/.test(text(sd)) && /설치됨/.test(text(au)), [text(sd), text(au)]);
