@@ -29,10 +29,15 @@ function budget(ctx, promptTokens) {
   return Math.max(0, Math.min(room - answer, THINK_MAX));
 }
 
+// 그림이 차지하는 토큰(어림). 모델마다 다르다: 정해진 수(Gemma 256)이거나 크기에 비례한다(Qwen: 28~32 픽셀 네모마다 하나).
+// 모자라게 잡으면 답을 쓸 자리가 없어지므로 넉넉한 쪽으로 센다.
+const imageTokens = (messages) => messages.reduce((n, m) => n + (m.media || []).reduce((k, p) => k + (p.image ? Math.min(4096, Math.max(280, Math.ceil(((p.w || 1024) * (p.h || 1024)) / 784))) : 0), 0), 0);
+
 // 보낼 내용을 한 덩어리 글로(토큰을 세기 위해). 템플릿이 붙이는 것은 PER_MESSAGE 로 어림한다.
 function promptText(messages, tools) {
   let s = '';
   for (const m of messages) {
+    for (const p of m.media || []) if (p.text) s += p.text + '\n';
     s += String(m.content ?? '') + '\n';
     for (const c of m.toolCalls || []) s += c.name + ' ' + JSON.stringify(c.args || {}) + '\n';
   }
@@ -49,6 +54,9 @@ async function count(countTokens, text) {
   } catch {}
   return guess(text);
 }
+
+// 보낼 내용 전체의 토큰 수(어림)
+const promptSize = async (countTokens, messages, tools) => (await count(countTokens, promptText(messages, tools))) + PER_MESSAGE * messages.length + 16 + imageTokens(messages);
 
 // 글의 끝 n 글자. 이모지처럼 두 칸을 쓰는 글자의 가운데에서는 자르지 않는다(반쪽만 남으면 깨진 글자가 된다)
 function tail(text, n) {
@@ -252,7 +260,7 @@ async function run({ ctx, messages, tools, thinks, toggle, think, request, count
   const emitOut = onChunk || (() => {});
   if (!thinks || think === false || !(ctx > 0)) return request({ messages, think }, emitOut, signal);
 
-  const promptTokens = (await count(countTokens, promptText(messages, tools))) + PER_MESSAGE * messages.length + 16;
+  const promptTokens = await promptSize(countTokens, messages, tools);
   const room = Math.max(0, ctx - promptTokens - MARGIN);
   let content = '';
   let thinking = '';
@@ -327,4 +335,4 @@ async function run({ ctx, messages, tools, thinks, toggle, think, request, count
   return r2;
 }
 
-module.exports = { run, budget, promptText, fitTail, withNotes, createSplitter, BUDGET_MESSAGE, THINK_MAX };
+module.exports = { run, budget, promptText, promptSize, imageTokens, fitTail, withNotes, createSplitter, BUDGET_MESSAGE, THINK_MAX };

@@ -24,7 +24,8 @@ function fileOf(id) {
 }
 
 function metaOf(s) {
-  const last = [...(s.messages || [])].reverse().find((m) => (m.role === 'user' || m.role === 'assistant') && m.content);
+  const last = [...(s.messages || [])].reverse().find((m) => (m.role === 'user' || m.role === 'assistant') && (m.content || (m.attachments || []).length));
+  const lastText = last ? String(last.content || '') || '첨부: ' + last.attachments.map((a) => a.name).join(', ') : '';
   return {
     id: s.id,
     model: s.model,
@@ -35,7 +36,7 @@ function metaOf(s) {
     agent: !!(s.agent && s.agent.enabled),
     web: !!(s.agent && s.agent.web),
     preview: last
-      ? String(last.content || '')
+      ? lastText
           .replace(/```\w*/g, ' ')
           .replace(/[`*#>|]/g, '')
           .replace(/\s+/g, ' ')

@@ -14,6 +14,7 @@ const { writeFileAtomic } = require('../atomic');
 const { renameRetry } = require('./fetchfile');
 
 const MODEL_FILE = 'model.gguf';
+const VISION_FILE = 'mmproj.gguf'; // 그림을 읽는 추가 파일(vision.js 가 받아 넣는다). 없으면 글만 주고받는다
 let cache = null; // Map<name, manifest> — 다 읽은 뒤에만 채워 넣는다
 let loading = null; // 읽는 중인 약속(읽는 도중에 온 요청은 같은 결과를 기다린다)
 
@@ -95,7 +96,8 @@ async function list() {
 async function get(name) {
   const m = (await load()).get(name);
   if (!m) throw new Error('설치되지 않은 모델입니다: ' + name);
-  return { ...m, file: fileOf(m), dir: dirOf(m.name) };
+  const vf = path.join(dirOf(m.name), VISION_FILE);
+  return { ...m, file: fileOf(m), dir: dirOf(m.name), visionFile: m.vision && fs.existsSync(vf) ? vf : null };
 }
 
 async function has(name) {
@@ -105,7 +107,7 @@ async function has(name) {
 async function show(name) {
   const m = await get(name);
   return {
-    capabilities: m.meta?.capabilities || ['completion'],
+    capabilities: [...(m.meta?.capabilities || ['completion']), ...(m.visionFile ? ['vision'] : [])],
     thinkingToggle: !!m.meta?.thinkingToggle,
     contextLength: m.meta?.contextLength || 0,
     family: m.meta?.arch || '',
@@ -127,6 +129,29 @@ async function setToolsSupport(name, supported) {
   // 이 기록이 깨지면 모델이 목록에서 사라진다(파일은 남는데 앱이 알아보지 못한다): 반쯤 쓰인 파일이 남지 않게 쓴다
   await writeFileAtomic(path.join(dirOf(name), 'manifest.json'), JSON.stringify(m, null, 2));
   return changed;
+}
+
+// 그림을 읽는 파일을 모델에 붙인다. 이미 다른 모델에 붙은 같은 파일이면 srcPath 를 하드링크로 잇는다(link: true)
+async function setVision(name, { srcPath, link = false, size, sha256 = '', source = {} }) {
+  const m = (await load()).get(name);
+  if (!m) throw new Error('설치되지 않은 모델입니다: ' + name);
+  const dest = path.join(dirOf(name), VISION_FILE);
+  if (link) {
+    await fsp.rm(dest, { force: true });
+    await fsp.link(srcPath, dest).catch(() => fsp.copyFile(srcPath, dest));
+  } else await renameRetry(srcPath, dest);
+  m.vision = { size, sha256, source, addedAt: Date.now() };
+  await writeFileAtomic(path.join(dirOf(name), 'manifest.json'), JSON.stringify(m, null, 2));
+}
+
+// 같은 내용의 그림 파일이 붙은 다른 모델(같은 모델의 다른 양자화를 함께 쓸 때)
+async function findVision(sha256) {
+  if (!sha256) return null;
+  for (const m of (await load()).values()) {
+    const file = path.join(dirOf(m.name), VISION_FILE);
+    if (m.vision && m.vision.sha256 === sha256 && fs.existsSync(file)) return file;
+  }
+  return null;
 }
 
 async function describeFile(file) {
@@ -346,4 +371,4 @@ async function findBySha(sha256) {
   return null;
 }
 
-module.exports = { list, get, has, show, add, remove, scanOllama, importOllama, findBySha, describeFile, setToolsSupport, idOf, dirOf, invalidate, MODEL_FILE };
+module.exports = { list, get, has, show, add, remove, scanOllama, importOllama, findBySha, describeFile, setToolsSupport, setVision, findVision, idOf, dirOf, invalidate, MODEL_FILE };

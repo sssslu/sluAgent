@@ -4,7 +4,6 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
-const crypto = require('crypto');
 const paths = require('./paths');
 const { writeFileAtomic } = require('../atomic');
 
@@ -13,9 +12,14 @@ const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'i
 const SCHEME = 'sluagent-media';
 
 const pad = (n, w = 2) => String(n).padStart(w, '0');
+// 이름 차례가 곧 만든 차례다(목록은 이름으로 늘어놓는다). 뒷자리는 1초 안에서의 순서다 — 예전에는 난수라서 같은 1초에 만든 것들의 순서가 뒤섞였다
+let last = { stamp: '', sub: 0 };
 function newId(now = new Date()) {
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  return `${stamp}-${crypto.randomBytes(2).toString('hex')}`;
+  let sub = now.getMilliseconds() * 64;
+  if (stamp === last.stamp && sub <= last.sub) sub = last.sub + 1;
+  last = { stamp, sub };
+  return `${stamp}-${pad(sub.toString(16), 4)}`;
 }
 
 const validKind = (k) => KINDS.includes(k);

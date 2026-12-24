@@ -122,6 +122,7 @@ function get(port, key, pathname, { timeout = 3000, firstEvent = false } = {}) {
 // 컨텍스트 길이 정하기: 대화에서 지정한 값 → 설정의 기본값 → 자동(파일 + KV 캐시가 메모리에 들어가는 가장 큰 단계)
 //   explicit: 대화에서 직접 고른 값(메모리가 모자라도 멋대로 낮추지 않는다)
 //   메모리: 그래픽카드가 있으면 VRAM, 없으면(CPU 로 돌리면) 모델이 쓸 수 있는 RAM
+//   fileSize: 모델 파일 크기(그림을 읽는 파일도 올릴 때는 그것까지 더한 값)
 //   VRAM 에 다 올라가지 않는 모델(일부는 어차피 CPU 로 간다)은 VRAM + RAM 에 들어가면 16K 로 한다. 예전에는 이런 모델이
 //   무조건 가장 짧은 8K 가 됐는데, 큰 모델일수록 대화 몇 번에 다 차 버렸다. KV 캐시가 GPU 자리를 조금 더 차지해
 //   약간 느려지지만(32K 는 그 폭이 커서 고르지 않는다) 더 길게 쓰고 싶으면 대화 설정에서 직접 고르면 된다.
@@ -193,6 +194,9 @@ function readPlacement(s, line) {
 // 준비되기 전에 프로세스가 끝났을 때, 로그 끝부분으로 원인을 설명한다
 function explainExit(log) {
   const tail = log.slice(-40).join('\n');
+  if (/mismatch between text model|wrong mmproj|failed to load multimodal model|failed to load mmproj/i.test(tail) && !/out of memory|failed to allocate|unable to allocate|bad_alloc/i.test(tail)) {
+    return { kind: 'vision', message: '그림을 읽는 추가 파일이 이 모델이나 엔진 버전과 맞지 않아 올리지 못했습니다. 그림을 뺀 새 대화는 그대로 쓸 수 있습니다.' };
+  }
   const arch = /unknown (?:model )?architecture:?\s*'?([\w.-]+)'?/i.exec(tail);
   if (arch) return { kind: 'arch', message: `이 엔진 버전(${runtime.tag})이 지원하지 않는 모델 형식입니다 (아키텍처: ${arch[1]}). 엔진을 새 버전으로 올려야 합니다.` };
   if (/couldn't bind HTTP server socket/i.test(tail)) return { kind: 'port', message: '엔진이 포트를 열지 못했습니다.' };
@@ -321,6 +325,8 @@ async function launch(name, m, ctx, run, opts) {
   // 일부가 CPU 로 넘어가는 모델은 -lm none 일 때 훨씬 빨랐고(37 → 62 tok/s), 전부 GPU 에 올라가는 모델은 속도가 같고 더 빨리 올라갔다.
   if (run.gpu) args.push('-fitt', String(run.fitTarget), '-lm', 'none');
   if (run.gpu && run.devices) args.push('--device', run.devices.join(','));
+  // 그림을 읽는 파일. 메모리를 1GB 쯤 더 쓰므로 그림이 있는 대화에서만 올린다. 엔진이 이 몫까지 넣어 GPU 에 올릴 양을 정한다
+  if (run.visionFile) args.push('--mmproj', path.relative(path.dirname(m.file), run.visionFile) || run.visionFile);
   args.push(...cfg.extraArgs);
   const logFile = path.join(paths.ensure(paths.logsDir()), 'server-last.log');
   let logStream = null;
@@ -332,7 +338,7 @@ async function launch(name, m, ctx, run, opts) {
   // 작업 폴더를 모델 폴더로 두고 파일 이름만 넘긴다(인자에 한글 경로가 들어가지 않게)
   const proc = spawn(exe, [...cfg.preArgs, ...args], { cwd: path.dirname(m.file), env: cleanEnv(key), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   // launchCtx: 엔진에 넘긴 컨텍스트 길이, askedCtx: 요청이 바란 길이(메모리가 모자라 낮춰 올렸으면 launchCtx 보다 크다)
-  const s = { name, file: m.file, fileSize: m.size, meta: m.meta || {}, proc, port, key, ctx, launchCtx: ctx, askedCtx: ctx, state: 'loading', exited: false, killed: false, exitCode: null, log: [], leases: 0, startedAt: Date.now(), lastUsed: Date.now(), expiresAt: 0, memGpu: 0, memHost: 0, gpuLayers: null, toolsSupported: null };
+  const s = { name, file: m.file, fileSize: m.size, meta: m.meta || {}, proc, port, key, ctx, launchCtx: ctx, askedCtx: ctx, state: 'loading', exited: false, killed: false, exitCode: null, log: [], leases: 0, startedAt: Date.now(), lastUsed: Date.now(), expiresAt: 0, memGpu: 0, memHost: 0, gpuLayers: null, toolsSupported: null, vision: !!run.visionFile };
   let partial = '';
   let logBytes = 0;
   const onData = (d) => {
@@ -424,6 +430,7 @@ async function launch(name, m, ctx, run, opts) {
     if (n > 0) s.ctx = n;
     const caps = props.chat_template_caps || {};
     s.toolsSupported = caps.supports_tools === undefined ? null : !!(caps.supports_tools || caps.supports_tool_calls);
+    s.sees = props.modalities ? !!props.modalities.vision : s.vision; // 엔진이 그림을 받는다고 하는가
   } catch {}
   try {
     const ev = (await get(port, key, '/models/sse', { timeout: 2500, firstEvent: true })).text;
@@ -447,7 +454,7 @@ async function start(name, m, pick, opts) {
   const st = await runtime.status();
   if (st.state !== 'ready') throw new Error('엔진이 설치되어 있지 않습니다. 모델 목록 화면에서 엔진을 내려받으세요.');
   if (!fs.existsSync(m.file)) throw new Error('모델 파일을 찾을 수 없습니다. 제거한 뒤 다시 설치하세요: ' + m.file);
-  const run = { exe: st.exe, gpu: st.variant !== 'cpu', fitTarget: fitTargetMiB(), devices: null };
+  const run = { exe: st.exe, gpu: st.variant !== 'cpu', fitTarget: fitTargetMiB(), devices: null, visionFile: opts.vision ? m.visionFile : null };
   if (run.gpu) {
     // 엔진이 실제로 보는 장치로 고른다(내장 그래픽이 같이 보이면 뺀다)
     const hwNow = await hardware.detect().catch(() => null);
@@ -510,6 +517,7 @@ function leaseOf(s, loadMs) {
     ctx: s.ctx,
     loadMs,
     toolsSupported: s.toolsSupported,
+    sees: !!s.sees,
     release() {
       if (released) return;
       released = true;
@@ -522,8 +530,10 @@ function leaseOf(s, loadMs) {
 }
 
 // 지금 올라가 있는 서버를 이 요청이 그대로 쓸 수 있는가
-function usable(name, pick) {
+//   vision: 그림이 든 요청. 그림을 읽는 파일 없이 올린 것이면 다시 올려야 한다(반대로 글만 든 요청은 어느 쪽이든 된다)
+function usable(name, pick, vision) {
   if (!cur || cur.state !== 'ready' || cur.exited || cur.name !== name) return false;
+  if (vision && !cur.vision) return false;
   if (cur.ctx >= pick.ctx) return true;
   // 엔진이 넘겨준 값보다 짧게 잡았다: 다시 올려도 같다
   if (cur.launchCtx >= pick.ctx) return true;
@@ -559,11 +569,13 @@ function enqueue() {
 }
 
 // 요청 하나가 쓸 서버를 얻는다. 필요하면 올리거나, 다른 모델을 내리고 바꾼다.
-//   opts: { numCtx, onStatus(text), signal }
+//   opts: { numCtx, vision(그림이 들었는가), onStatus(text), signal }
 async function acquire(name, opts = {}) {
   const m = await store.get(name);
-  let pick = pickCtx(m.meta, m.size, opts.numCtx);
-  if (usable(name, pick)) return leaseOf(cur, 0);
+  if (opts.vision && !m.visionFile) throw Object.assign(new Error('이 모델이 그림을 보려면 추가 파일이 필요합니다. 입력창 위의 [받기]를 눌러 주세요.'), { code: 'no-vision' });
+  const size = m.size + (opts.vision ? ((m.vision && m.vision.size) || 0) * 1.5 : 0);
+  let pick = pickCtx(m.meta, size, opts.numCtx);
+  if (usable(name, pick, opts.vision)) return leaseOf(cur, 0);
 
   if (active > 0 && opts.onStatus) opts.onStatus('앞선 요청이 모델을 올리는 중이라 기다립니다…');
   const { turn, done } = enqueue();
@@ -571,15 +583,16 @@ async function acquire(name, opts = {}) {
   try {
     await waitTurn(turn, opts.signal);
     if (opts.signal && opts.signal.aborted) throw abortError();
-    pick = pickCtx(m.meta, m.size, opts.numCtx); // 기다리는 사이에 설정이나 엔진 종류가 바뀌었을 수 있다
-    if (usable(name, pick)) return leaseOf(cur, 0);
+    pick = pickCtx(m.meta, size, opts.numCtx); // 기다리는 사이에 설정이나 엔진 종류가 바뀌었을 수 있다
+    if (usable(name, pick, opts.vision)) return leaseOf(cur, 0);
     // 지금 올라가 있는 것을 쓰는 요청이 끝나기를 기다린다. 다른 모델이면 그 모델을 붙잡은 에이전트 실행도 기다린다.
     while (cur && !cur.exited && (cur.leases > 0 || (cur.name !== name && (holds.get(cur.name) || 0) > 0))) {
-      if (opts.onStatus) opts.onStatus(cur.name === name ? '진행 중인 응답이 끝나면 더 큰 컨텍스트로 다시 올립니다…' : `다른 대화(${cur.name})가 끝나기를 기다리는 중…`);
+      if (opts.onStatus) opts.onStatus(cur.name === name ? (opts.vision && !cur.vision ? '진행 중인 응답이 끝나면 그림을 볼 수 있게 다시 올립니다…' : '진행 중인 응답이 끝나면 더 큰 컨텍스트로 다시 올립니다…') : `다른 대화(${cur.name})가 끝나기를 기다리는 중…`);
       await waitChange(opts.signal);
     }
+    const again = !!cur && !cur.exited && cur.name === name && opts.vision && !cur.vision;
     if (cur) await stop(cur);
-    if (opts.onStatus) opts.onStatus('모델을 올리는 중…');
+    if (opts.onStatus) opts.onStatus(again ? '그림을 볼 수 있게 모델을 다시 올리는 중…' : '모델을 올리는 중…');
     const t0 = Date.now();
     const s = await start(name, m, pick, opts);
     return leaseOf(s, Date.now() - t0);

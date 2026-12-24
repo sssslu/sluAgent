@@ -12,6 +12,7 @@ const EVENTS = new Set([
   'engine:progress',
   'models:changed',
   'chat:status',
+  'vision:progress',
   'pull:progress',
   'pull:done',
   'recs:status',
@@ -89,6 +90,14 @@ contextBridge.exposeInMainWorld('api', {
     send: (payload) => call('chat:send', payload),
     stop: (sessionId) => call('chat:stop', sessionId),
     active: () => call('chat:active'),
+  },
+  // 대화에 붙이는 그림 · 영상 · 파일
+  attach: {
+    readFile: (name, bytes) => call('attach:readFile', name, bytes),
+    bytes: (sessionId, file) => call('attach:bytes', sessionId, file),
+    visionInfo: (model) => call('vision:info', model),
+    visionPull: (model) => call('vision:pull', model),
+    visionCancel: (model) => call('vision:cancel', model),
   },
   agent: {
     respond: (callId, decision) => call('agent:respond', callId, decision),

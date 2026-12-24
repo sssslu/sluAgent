@@ -1,6 +1,7 @@
 import { api, h, add, clear, icon, fmtBytes, fmtMem, fmtCtx, timeAgo, fmtDuration, renderMarkdown, copyText, toast, confirmDialog, promptDialog, modal } from './util.js';
 import { store, navigate } from './app.js';
 import { createMonitor } from './monitor.js';
+import { prepare, release, docSub } from './attach.js';
 
 const CTX_OPTIONS = [
   [0, '자동 (앱 설정의 기본값 · 메모리에 맞춤)'],
@@ -55,6 +56,9 @@ export function mountWorkspace(root, model) {
   let modelInfo = null;
   const tabsKey = 'tabs:' + model;
   const canTools = () => !!modelInfo && (modelInfo.capabilities || []).includes('tools');
+  const MAX_ATTACH = 10;
+  // 이 모델이 그림을 볼 수 있는가: { state: 'unknown' | 'checking' | 'ready' | 'available' | 'pulling' | 'none' | 'error', size, file, repo, percent, why }
+  let vision = { state: 'unknown' };
   let webInfo = { hasKey: false, source: null }; // 웹 검색 키가 있는지(키 값은 화면으로 오지 않는다)
 
   // ---------- 골격 ----------
@@ -349,6 +353,7 @@ export function mountWorkspace(root, model) {
     if (!tab) return;
     if (tab.streaming) api.chat.stop(id).catch(() => {});
     if (tab.live?.timer) clearTimeout(tab.live.timer);
+    tab.drafts.forEach(release);
     tab.root.remove();
     tabs.delete(id);
     const idx = order.indexOf(id);
@@ -450,9 +455,187 @@ export function mountWorkspace(root, model) {
     return '(내용 없음)';
   }
 
+  // ---------- 붙인 그림 · 영상 · 파일 ----------
+  // 저장된 그림을 화면에 넣는다(보내기 전의 것은 _url 에 미리보기 주소가 있다)
+  function storedImage(tab, file, url, props = {}) {
+    const img = h('img', { alt: '', draggable: 'false', ...props });
+    if (url) img.src = url;
+    else
+      api.attach
+        .bytes(tab.id, file)
+        .then((b) => {
+          const u = URL.createObjectURL(new Blob([b], { type: file.endsWith('.png') ? 'image/png' : 'image/jpeg' }));
+          img.addEventListener('load', () => URL.revokeObjectURL(u), { once: true });
+          img.src = u;
+        })
+        .catch(() => img.replaceWith(h('span', { class: 'att-gone' }, '그림 없음')));
+    return img;
+  }
+
+  const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+  function openAttachment(tab, a) {
+    let body;
+    if (a.kind === 'image') body = h('div', { class: 'att-view' }, storedImage(tab, a.file, a._url));
+    else if (a.kind === 'video') {
+      body = h(
+        'div',
+        null,
+        h('p', { class: 'muted' }, '모델에게는 영상 대신 아래 장면들을 보냅니다. 소리는 보내지 않습니다.'),
+        h('div', { class: 'att-frames' }, a.frames.map((f, i) => h('figure', null, storedImage(tab, f.file, a._urls?.[i]), h('figcaption', null, a.seconds && a.seconds < 10 ? (f.t || 0).toFixed(1) + '초' : clock(f.t || 0)))))
+      );
+    } else {
+      const pre = h('pre', { class: 'att-text' }, '읽는 중…');
+      const show = (t) => (pre.textContent = t.length > 200000 ? t.slice(0, 200000) + '\n… (여기까지만 보여 줍니다)' : t);
+      if (a._text) show(a._text);
+      else api.attach.bytes(tab.id, a.file).then((b) => show(new TextDecoder().decode(b)), () => show('(저장된 글을 찾지 못했습니다)'));
+      body = h('div', null, h('p', { class: 'muted' }, '파일에서 꺼낸 글입니다. 모델은 이 글을 읽습니다. 그림과 서식은 빠져 있습니다.' + (a.note ? ' ' + a.note + '.' : '')), pre);
+    }
+    modal({ title: a.name, width: a.kind === 'file' ? 760 : 900, body, actions: [{ label: '닫기', value: true, kind: 'primary' }] });
+  }
+
+  function attachmentsEl(tab, list) {
+    return h(
+      'div',
+      { class: 'msg-atts' },
+      list.map((a) => {
+        const open = () => openAttachment(tab, a);
+        if (a.kind === 'image') return h('button', { class: 'att-img', type: 'button', title: a.name + ' — 눌러서 크게 보기', onClick: open }, storedImage(tab, a.file, a._url));
+        if (a.kind === 'video') {
+          return h(
+            'button',
+            { class: 'att-img video', type: 'button', title: a.name + ' — 눌러서 보낸 장면 보기', onClick: open },
+            storedImage(tab, a.frames[0].file, a._urls?.[0]),
+            h('span', { class: 'att-badge' }, icon('video', 12), `${clock(a.seconds || 0)} · 장면 ${a.frames.length}장`)
+          );
+        }
+        return h('button', { class: 'att-file', type: 'button', title: '눌러서 모델이 읽는 글 보기', onClick: open }, icon('file', 18), h('span', { class: 'att-name' }, a.name), h('span', { class: 'att-sub' }, docSub(a)));
+      })
+    );
+  }
+
+  const isMedia = (x) => x.kind === 'image' || x.kind === 'video';
+
+  // 그림을 읽는 파일이 있는지 알아본다(그림을 붙였을 때만 — Hugging Face 에 묻는다)
+  async function checkVision() {
+    if (['checking', 'ready', 'pulling'].includes(vision.state)) return;
+    vision = { state: 'checking' };
+    drawStrips();
+    try {
+      vision = await api.attach.visionInfo(model);
+    } catch (e) {
+      vision = { state: 'error', why: e.message };
+    }
+    if (!disposed) drawStrips();
+  }
+
+  async function pullVision() {
+    vision = { ...vision, state: 'pulling', percent: 0 };
+    drawStrips();
+    try {
+      await api.attach.visionPull(model);
+    } catch (e) {
+      vision = { state: 'error', why: e.message };
+      drawStrips();
+    }
+  }
+
+  function drawStrips() {
+    for (const t of tabs.values()) drawStrip(t);
+  }
+
+  function visionNote() {
+    const v = vision;
+    const row = (cls, ...kids) => h('div', { class: 'vision-note ' + cls }, kids);
+    if (v.state === 'checking') return row('', h('span', { class: 'spinner tiny' }), h('span', null, '이 모델이 그림을 볼 수 있는지 확인하는 중…'));
+    if (v.state === 'available') {
+      return row(
+        'warn',
+        h('span', null, `이 모델이 그림을 보려면 추가 파일이 필요합니다(${fmtBytes(v.size)}, 한 번만 받으면 됩니다).`),
+        h('button', { class: 'btn small primary', type: 'button', dataset: { act: 'vision-pull' }, title: `${v.repo} 의 ${v.file} (Hugging Face)`, onClick: pullVision }, icon('download', 13), '받기')
+      );
+    }
+    if (v.state === 'pulling') {
+      return row(
+        '',
+        h('span', { class: 'spinner tiny' }),
+        h('span', null, `그림을 읽는 파일을 ${v.phase === 'verify' ? '확인하는' : '받는'} 중… ${Math.floor(v.percent || 0)}%${v.total ? ` (${fmtBytes(v.completed)} / ${fmtBytes(v.total)})` : ''}`),
+        h('button', { class: 'btn small ghost', type: 'button', onClick: () => api.attach.visionCancel(model).catch(() => {}) }, '취소')
+      );
+    }
+    if (v.state === 'none') return row('bad', h('span', null, v.why));
+    if (v.state === 'error') return row('bad', h('span', null, '그림을 읽는 파일을 받지 못했습니다: ' + v.why), h('button', { class: 'btn small', type: 'button', onClick: checkVision }, '다시 확인'));
+    return null;
+  }
+
+  // 입력창 위의 첨부 줄
+  function drawStrip(tab) {
+    clear(tab.strip);
+    tab.strip.hidden = !tab.drafts.length;
+    if (!tab.drafts.length) return;
+    add(
+      tab.strip,
+      h(
+        'div',
+        { class: 'draft-list' },
+        tab.drafts.map((d) =>
+          h(
+            'div',
+            { class: 'draft' + (d.busy ? ' busy' : ''), title: d.note ? d.name + '\n' + d.note : d.name },
+            d.thumb ? h('img', { src: d.thumb, alt: '' }) : h('span', { class: 'draft-ic' }, d.busy ? h('span', { class: 'spinner tiny' }) : icon('file', 18)),
+            h('div', { class: 'draft-text' }, h('div', { class: 'draft-name' }, d.name), h('div', { class: 'draft-sub' }, d.busy ? '읽는 중…' : d.sub)),
+            h('button', { class: 'icon-btn', type: 'button', title: '빼기', onClick: () => removeDraft(tab, d) }, icon('close', 12))
+          )
+        )
+      ),
+      tab.drafts.some(isMedia) ? visionNote() : null
+    );
+  }
+
+  function removeDraft(tab, d) {
+    tab.drafts = tab.drafts.filter((x) => x !== d);
+    release(d);
+    drawStrip(tab);
+    tab.input.focus();
+  }
+
+  async function attachFiles(tab, files) {
+    const list = [...files];
+    const room = MAX_ATTACH - tab.drafts.length;
+    if (list.length > room) toast(`한 번에 ${MAX_ATTACH}개까지 붙일 수 있습니다.`, 'error');
+    const added = list.slice(0, Math.max(0, room)).map((file) => ({ file, d: { busy: true, name: file.name || '붙여넣은 그림' } }));
+    tab.drafts.push(...added.map((x) => x.d));
+    drawStrip(tab);
+    // 하나씩 차례로(큰 영상 여러 개를 한꺼번에 풀지 않게)
+    for (const { file, d } of added) {
+      if (!tab.drafts.includes(d)) continue; // 읽기 전에 뺐다
+      try {
+        const r = await prepare(file);
+        if (disposed || !tab.drafts.includes(d)) {
+          release(r);
+          continue;
+        }
+        Object.assign(d, r, { busy: false });
+        if (isMedia(d)) checkVision();
+      } catch (e) {
+        tab.drafts = tab.drafts.filter((x) => x !== d);
+        toast(`${d.name}: ${e.message}`, 'error', 7000);
+      }
+      drawStrip(tab);
+    }
+  }
+
+  // 보낸 직후 화면에 그릴 모양(저장된 항목과 같은 필드에 미리보기 주소를 더한 것)
+  const shownOf = (d) =>
+    d.kind === 'image'
+      ? { kind: 'image', name: d.name, _url: d.thumb }
+      : d.kind === 'video'
+      ? { kind: 'video', name: d.name, seconds: d.payload.seconds, frames: d.payload.frames.map((f) => ({ t: f.t })), _urls: d.thumbs.map((t) => t.url) }
+      : { kind: 'file', name: d.name, format: d.payload.format, pages: d.payload.pages, total: d.payload.total, note: d.payload.note, _text: d.payload.text };
+
   function messageEl(tab, m) {
     if (m.role === 'user') {
-      return h('div', { class: 'msg user' }, h('div', { class: 'bubble' }, m.content));
+      return h('div', { class: 'msg user' }, m.attachments?.length ? attachmentsEl(tab, m.attachments) : null, m.content ? h('div', { class: 'bubble' }, m.content) : null);
     }
     const el = h('div', { class: 'msg assistant' });
     if (m.thinking) el.appendChild(thinkBlock(m.thinking).el);
@@ -463,7 +646,11 @@ export function mountWorkspace(root, model) {
     const noSearch = m.noSearch
       ? h('span', { class: 'tag warn mini', title: '웹 검색이 켜져 있지만 모델이 검색 도구를 쓰지 않고 기억으로 답했습니다. 최신 정보나 출처 주소는 틀릴 수 있습니다.' }, '검색 없이 답함')
       : null;
-    el.appendChild(h('div', { class: 'msg-foot' }, noSearch, h('span', { class: 'msg-stats' }, statsLine(m)), copyBtn, regen));
+    const cut = m.fileCut
+      ? h('span', { class: 'tag warn mini', title: `붙인 파일이 길어 파일마다 앞의 ${m.fileCut.sent.toLocaleString('ko')}자만 보냈습니다(가장 긴 파일은 ${m.fileCut.total.toLocaleString('ko')}자). 대화 설정에서 컨텍스트 길이를 늘리면 더 많이 읽습니다.` }, `파일 앞부분만 읽음(${Math.max(1, Math.round((m.fileCut.sent / m.fileCut.total) * 100))}%)`)
+      : null;
+    const oldCut = m.oldMediaCut ? h('span', { class: 'tag warn mini', title: '대화가 길어 예전에 붙인 그림은 빼고 가장 최근에 붙인 것만 보냈습니다.' }, '최근 그림만 봄') : null;
+    el.appendChild(h('div', { class: 'msg-foot' }, noSearch, cut, oldCut, h('span', { class: 'msg-stats' }, statsLine(m)), copyBtn, regen));
     return el;
   }
 
@@ -563,7 +750,7 @@ export function mountWorkspace(root, model) {
     const list = tab.session.messages.filter((m) => m.role !== 'system');
     if (!list.length) {
       tab.msgs.appendChild(
-        h('div', { class: 'chat-empty' }, h('div', { class: 'chat-empty-title' }, model), h('div', null, '무엇이든 물어보세요. Enter로 보내고, Shift+Enter로 줄을 바꿉니다.'))
+        h('div', { class: 'chat-empty' }, h('div', { class: 'chat-empty-title' }, model), h('div', null, '무엇이든 물어보세요. Enter로 보내고, Shift+Enter로 줄을 바꿉니다.'), h('div', null, '그림 · 영상 · 문서는 끌어다 놓거나 클립 단추로 붙입니다. 캡처한 그림은 Ctrl+V 로 붙여넣으세요.'))
       );
       return;
     }
@@ -741,7 +928,17 @@ export function mountWorkspace(root, model) {
 
   async function send(tab) {
     const text = tab.input.value.trim();
-    if (!text || tab.streaming) return;
+    const drafts = tab.drafts;
+    if ((!text && !drafts.length) || tab.streaming) return;
+    if (drafts.some((d) => d.busy)) {
+      toast('붙인 파일을 아직 읽는 중입니다. 잠시 뒤에 보내세요.');
+      return;
+    }
+    if (drafts.some(isMedia) && vision.state !== 'ready') {
+      const say = { pulling: '그림을 읽는 파일을 받는 중입니다. 다 받은 뒤에 보내세요.', checking: '이 모델이 그림을 볼 수 있는지 확인하는 중입니다. 잠시 뒤에 보내세요.', available: '이 모델이 그림을 보려면 추가 파일이 필요합니다. 입력창 위의 [받기]를 눌러 주세요.' };
+      toast(say[vision.state] || '이 모델은 그림을 볼 수 없습니다. 그림을 빼고 보내세요.', 'error', 5000);
+      return;
+    }
     if (!store.backend.canChat) {
       toast('엔진이 아직 설치되지 않았습니다. 모델 목록 화면에서 엔진을 내려받으세요.', 'error', 5000);
       return;
@@ -752,18 +949,27 @@ export function mountWorkspace(root, model) {
     }
     tab.input.value = '';
     autoGrow(tab.input);
+    tab.drafts = [];
+    drawStrip(tab);
     tab.streaming = true;
     updateComposer(tab);
-    const userMsg = { role: 'user', content: text, at: Date.now() };
+    const userMsg = { role: 'user', content: text, ...(drafts.length ? { attachments: drafts.map(shownOf) } : {}), at: Date.now() };
     tab.session.messages.push(userMsg);
     tab.msgs.querySelector('.chat-empty')?.remove();
-    tab.msgs.appendChild(messageEl(tab, userMsg));
+    const userEl = messageEl(tab, userMsg);
+    tab.msgs.appendChild(userEl);
     startLive(tab);
     renderTabs();
     // [보내기] 단추를 눌러 보냈으면 초점이 그 단추에 있다가 단추가 숨으면서 사라진다: 바로 이어서 칠 수 있게 입력창에 둔다
     tab.input.focus();
     try {
-      const r = await api.chat.send({ sessionId: tab.id, content: text });
+      const r = await api.chat.send({ sessionId: tab.id, content: text, attachments: drafts.map((d) => d.payload) });
+      // 이제 저장된 것으로 그린다(미리보기 주소는 놓는다)
+      if (drafts.length && r.userMessage) {
+        userMsg.attachments = r.userMessage.attachments;
+        userEl.replaceWith(messageEl(tab, userMsg));
+        drafts.forEach(release);
+      }
       if (r.title) tab.session.title = r.title;
       renderTabs();
     } catch (e) {
@@ -773,6 +979,8 @@ export function mountWorkspace(root, model) {
       tab.msgs.lastChild?.remove();
       tab.msgs.appendChild(errorEl(e.message));
       tab.input.value = text;
+      tab.drafts = [...drafts, ...tab.drafts];
+      drawStrip(tab);
       updateComposer(tab);
       renderTabs();
     }
@@ -880,6 +1088,10 @@ export function mountWorkspace(root, model) {
     const sendBtn = h('button', { class: 'btn primary send', title: '보내기 (Enter)' }, icon('send', 15));
     const stopBtn = h('button', { class: 'btn danger send', title: '생성 중지', hidden: true }, icon('stop', 15), '중지');
     const settingsBtn = h('button', { class: 'icon-btn settings' + (session.system || session.numCtx || session.think != null ? ' on' : ''), title: '대화 설정 (시스템 프롬프트 · 컨텍스트 길이)' }, icon('settings', 17));
+    const attachBtn = h('button', { class: 'icon-btn settings attach', type: 'button', title: '그림 · 영상 · 파일 붙이기 (끌어다 놓기, Ctrl+V 도 됩니다)' }, icon('clip', 17));
+    const picker = h('input', { type: 'file', multiple: true, hidden: true });
+    const strip = h('div', { class: 'attach-strip', hidden: true });
+    const dropHint = h('div', { class: 'drop-hint' }, icon('clip', 26), h('div', null, '여기에 놓으면 대화에 붙입니다'));
     const jump = h('button', { class: 'jump', hidden: true, title: '맨 아래로' }, '↓ 최신 메시지');
     const agentBtn = h('button', { class: 'chip toggle agent-toggle', type: 'button' }, icon('bot', 14), '에이전트');
     const folderText = h('span', { class: 'ellipsis' });
@@ -896,10 +1108,11 @@ export function mountWorkspace(root, model) {
       h(
         'div',
         { class: 'composer' },
-        h('div', { class: 'composer-box' }, h('div', { class: 'composer-tools' }, agentBtn, folderBtn, webBtn, webModeBtn, autoBtn, agentHint), h('div', { class: 'composer-row' }, settingsBtn, input, sendBtn, stopBtn))
-      )
+        h('div', { class: 'composer-box' }, h('div', { class: 'composer-tools' }, agentBtn, folderBtn, webBtn, webModeBtn, autoBtn, agentHint), strip, h('div', { class: 'composer-row' }, settingsBtn, attachBtn, picker, input, sendBtn, stopBtn))
+      ),
+      dropHint
     );
-    const tab = { id: session.id, session, root: rootEl, msgs, input, sendBtn, stopBtn, settingsBtn, streaming: false, live: null, pinned: true, lastStats: null, cards: new Map(), auto: new Set(), pendingCalls: null, attention: false };
+    const tab = { id: session.id, session, root: rootEl, msgs, input, sendBtn, stopBtn, settingsBtn, streaming: false, live: null, pinned: true, lastStats: null, cards: new Map(), auto: new Set(), pendingCalls: null, attention: false, drafts: [], strip };
     tab.refreshAgent = () => {
       const a = tab.session.agent || { enabled: false, cwd: '' };
       const supported = !modelInfo || canTools();
@@ -956,6 +1169,37 @@ export function mountWorkspace(root, model) {
     const last = [...session.messages].reverse().find((m) => m.role === 'assistant' && m.stats);
     if (last) tab.lastStats = last.stats;
 
+    attachBtn.addEventListener('click', () => picker.click());
+    picker.addEventListener('change', () => {
+      attachFiles(tab, picker.files);
+      picker.value = ''; // 같은 파일을 다시 고를 수 있게
+      input.focus();
+    });
+    input.addEventListener('paste', (e) => {
+      const files = [...(e.clipboardData?.files || [])];
+      // Excel · Word 에서 복사하면 글과 그림이 함께 온다: 글이 있으면 글을 붙여넣는다
+      if (!files.length || e.clipboardData.getData('text/plain')) return;
+      e.preventDefault();
+      attachFiles(tab, files);
+    });
+    let dragDepth = 0;
+    const carries = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+    rootEl.addEventListener('dragenter', (e) => {
+      if (carries(e) && ++dragDepth === 1) rootEl.classList.add('dropping');
+    });
+    rootEl.addEventListener('dragleave', (e) => {
+      if (carries(e) && --dragDepth <= 0) {
+        dragDepth = 0;
+        rootEl.classList.remove('dropping');
+      }
+    });
+    rootEl.addEventListener('drop', (e) => {
+      if (!carries(e)) return;
+      dragDepth = 0;
+      rootEl.classList.remove('dropping');
+      attachFiles(tab, e.dataTransfer.files);
+      input.focus();
+    });
     input.addEventListener('input', () => autoGrow(input));
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -1008,6 +1252,23 @@ export function mountWorkspace(root, model) {
       tab.live.text += p.content || '';
       tab.live.thinking += p.thinking || '';
       if (!tab.live.timer) tab.live.timer = setTimeout(() => renderLive(tab), liveDelay(tab.live));
+    }),
+    // 그림을 읽는 파일을 받는 진행 상태
+    api.on('vision:progress', (p) => {
+      if (p.name !== model) return;
+      if (!p.done) vision = { ...vision, ...p, state: 'pulling' };
+      else if (p.ok) {
+        vision = { state: 'ready' };
+        toast('이제 이 모델이 그림을 볼 수 있습니다.', 'ok');
+        api.models.show(model).then((info) => {
+          modelInfo = info;
+          if (!disposed) renderMeta();
+        }, () => {});
+      } else if (p.cancelled) {
+        vision = { state: 'unknown' };
+        checkVision();
+      } else vision = { state: 'error', why: p.error };
+      drawStrips();
     }),
     // 모델을 올리는 중, 다른 대화를 기다리는 중 같은 진행 상태 문구
     api.on('chat:status', (p) => {
@@ -1121,6 +1382,10 @@ export function mountWorkspace(root, model) {
     }
   };
   document.addEventListener('keydown', onKey);
+  // 대화 밖(목록 · 사이드바)에 놓은 파일을 창이 열어 버리지 않게 한다
+  const noOpen = (e) => e.preventDefault();
+  document.addEventListener('dragover', noOpen);
+  document.addEventListener('drop', noOpen);
 
   // ---------- 시작 ----------
   renderMeta();
@@ -1131,6 +1396,7 @@ export function mountWorkspace(root, model) {
     .then((info) => {
       modelInfo = info;
       if (disposed) return;
+      if ((info.capabilities || []).includes('vision')) vision = { state: 'ready' };
       renderMeta();
       for (const tab of tabs.values()) tab.refreshAgent();
     })
@@ -1157,10 +1423,13 @@ export function mountWorkspace(root, model) {
     disposed = true;
     persistTabs();
     document.removeEventListener('keydown', onKey);
+    document.removeEventListener('dragover', noOpen);
+    document.removeEventListener('drop', noOpen);
     for (const off of offs) off();
     for (const tab of tabs.values()) {
       if (tab.streaming) api.chat.stop(tab.id).catch(() => {});
       if (tab.live?.timer) clearTimeout(tab.live.timer);
+      tab.drafts.forEach(release);
     }
     monitor.dispose();
   };

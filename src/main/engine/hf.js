@@ -61,4 +61,26 @@ async function resolve(name) {
   return { repo: p.repo, quant: p.quant, revision, file: f.path, size, sha256, url: `${base()}/${p.repo}/resolve/${revision}/${f.path.split('/').map(encodeURIComponent).join('/')}` };
 }
 
-module.exports = { resolve, parseName, quantOf, getJson, base };
+// 저장소에서 그림을 읽는 파일(mmproj)을 찾는다 → { repo, revision, file, size, sha256, url } 또는 null
+//   near: 모델 파일의 경로. 한 저장소에 여러 모델이 폴더로 나뉘어 있으면 같은 폴더의 것을 고른다
+const VISION_ORDER = ['F16', 'BF16', 'Q8_0', 'F32'];
+async function resolveVision(repo, near = '') {
+  const info = await getJson(`${base()}/api/models/${repo}`, repo);
+  const revision = info.sha || 'main';
+  const tree = await getJson(`${base()}/api/models/${repo}/tree/${revision}?recursive=true`, repo);
+  const dirOf = (p) => p.slice(0, p.lastIndexOf('/') + 1);
+  const rank = (p) => {
+    const i = VISION_ORDER.indexOf(quantOf(p));
+    return i < 0 ? VISION_ORDER.length : i;
+  };
+  let list = (Array.isArray(tree) ? tree : []).filter((f) => f.type === 'file' && /mmproj/i.test(f.path) && /\.gguf$/i.test(f.path));
+  const same = list.filter((f) => dirOf(f.path) === dirOf(near));
+  if (same.length) list = same;
+  list.sort((a, b) => rank(a.path) - rank(b.path) || a.path.length - b.path.length || a.path.localeCompare(b.path));
+  const f = list[0];
+  if (!f) return null;
+  const size = (f.lfs && f.lfs.size) || f.size || 0;
+  return { repo, revision, file: f.path, size, sha256: (f.lfs && f.lfs.oid) || '', url: `${base()}/${repo}/resolve/${revision}/${f.path.split('/').map(encodeURIComponent).join('/')}` };
+}
+
+module.exports = { resolve, resolveVision, parseName, quantOf, getJson, base };

@@ -17,11 +17,17 @@ FAKE=$(cygpath -w "$(pwd)/scripts/dev/fake-sd.js")
 FAKEA=$(cygpath -w "$(pwd)/scripts/dev/fake-audio.js")
 export SLUAGENT_HOME="$(cygpath -w "$DEV/ui/home-$TAG")"
 PROFW="$(cygpath -w "$DEV/ui/profile-$TAG")"
-export SLUAGENT_HF_BASE=http://127.0.0.1:11995
+export SLUAGENT_HF_BASE="${SLUAGENT_HF_BASE:-http://127.0.0.1:11995}"
 # 앱 업데이트 시험(SLUAGENT_UPDATE_API 를 줬을 때): 설치 프로그램을 실제로 띄우지 않는다
 export SLUAGENT_UPDATE_DRYRUN="${SLUAGENT_UPDATE_DRYRUN:-1}"
 export OLLAMA_CONTEXT_LENGTH= OLLAMA_KV_CACHE_TYPE=
 export OLLAMA_MODELS="$SLUAGENT_HOME\\none"
+# 대화 시험(FAKE_CHAT=1): 대화 엔진도 가짜(fake-engine.js)로. 받은 요청은 fake-chat-<이름표>.log 에 적힌다
+if [ -n "$FAKE_CHAT" ]; then
+  export SLUAGENT_ENGINE_EXE="$NODEW"
+  export SLUAGENT_ENGINE_PREARGS="$(node -e "console.log(JSON.stringify([process.argv[1]]))" "$(cygpath -w "$(pwd)/scripts/dev/fake-engine.js")")"
+  export FAKE_CHAT_LOG="$(cygpath -w "$DEV/ui/fake-chat-$TAG.log")"
+fi
 if [ "$2" = "real" ]; then
   export SLUAGENT_ENGINE_VARIANT=cpu SLUAGENT_MEDIA_BASE=http://127.0.0.1:11994
 else

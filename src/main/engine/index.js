@@ -9,7 +9,7 @@
 //   loaded()  → [{ name, state, size, sizeVram, sizeHost, contextLength, expiresAt, gpuLayers, partial, busy }]
 //   unload(name)   hold(model) → release()
 //   chat({ model, messages, tools, think, numCtx }, { onChunk, onStatus }, signal) → { stats, toolCalls }
-//        messages:  { role: 'system' | 'user', content }
+//        messages:  { role: 'system' | 'user', content, media?: [{ text } | { url(data:), w, h }] }
 //                   { role: 'assistant', content, toolCalls: [{ id, name, args }] }
 //                   { role: 'tool', name, callId, content }
 //   shutdown()   procFilter() → { names: [...], pids: () => [...] }
@@ -21,6 +21,7 @@ const server = require('./server');
 const chatApi = require('./chat');
 const Think = require('./think');
 const download = require('./download');
+const vision = require('./vision');
 
 const KV_TYPES = ['f16', 'q8_0', 'q4_0'];
 let ready = null;
@@ -83,6 +84,8 @@ function applyConfig(extra = {}) {
   const c = readConfig();
   // 시험용: SLUAGENT_ENGINE_ARGS="-t 4 --prio -1" 처럼 엔진 인자를 덧붙인다
   const extraArgs = String(process.env.SLUAGENT_ENGINE_ARGS || '').split(/\s+/).filter(Boolean);
+  // 시험용: 실행 파일이 node 일 때(SLUAGENT_ENGINE_EXE) 바로 뒤에 붙일 가짜 엔진 스크립트(JSON 배열)
+  if (process.env.SLUAGENT_ENGINE_EXE && process.env.SLUAGENT_ENGINE_PREARGS) server.configure({ preArgs: JSON.parse(process.env.SLUAGENT_ENGINE_PREARGS) });
   server.configure({ kvType: c.kvType, defaultCtx: c.defaultCtx, idleMs: c.idleMinutes * 60000, extraArgs, ...extra });
   return c;
 }
@@ -136,11 +139,15 @@ async function remove(name) {
   return store.remove(name);
 }
 
-async function chat({ model, messages, tools, think, numCtx }, { onChunk, onStatus } = {}, signal) {
+//   precheck: 붙인 파일이 있어 길 수 있는 요청. 보내기 전에 세어 보고 답을 쓸 자리가 모자라면 'context' 오류(pre)를 낸다 —
+//   부르는 쪽이 파일을 줄여 다시 보낸다. 엔진은 넘쳐야만 오류를 내서, 겨우 들어간 요청은 답이 몇 글자 만에 끊긴다.
+async function chat({ model, messages, tools, think, numCtx, precheck }, { onChunk, onStatus } = {}, signal) {
   await init();
   const m = await store.get(model);
-  const lease = await server.acquire(model, { numCtx, onStatus, signal });
+  const hasImages = messages.some((x) => (x.media || []).some((p) => p.url));
+  const lease = await server.acquire(model, { numCtx, vision: hasImages, onStatus, signal });
   try {
+    if (hasImages && !lease.sees) throw new Error('이 모델은 그림을 볼 수 없습니다. 그림을 뺀 새 대화에서 물어보거나 그림을 보는 모델을 쓰세요.');
     // 엔진이 템플릿을 실제로 읽어 본 판정으로 "도구 지원" 기록을 바로잡는다
     if (typeof lease.toolsSupported === 'boolean') await store.setToolsSupport(model, lease.toolsSupported).catch(() => {});
     if (tools && tools.length && lease.toolsSupported === false) {
@@ -149,7 +156,11 @@ async function chat({ model, messages, tools, think, numCtx }, { onChunk, onStat
       e.code = 'no-tools';
       throw e;
     }
-    if (onStatus) onStatus(lease.loadMs ? '응답을 기다리는 중…' : '');
+    if (precheck) {
+      const n = await Think.promptSize((text) => chatApi.countTokens(lease, text), messages, tools);
+      if (n > lease.ctx * 0.8) throw chatApi.contextError(n, lease.ctx, true);
+    }
+    if (onStatus) onStatus(hasImages ? '그림을 읽는 중…' : lease.loadMs ? '응답을 기다리는 중…' : '');
     // Ollama 에서 가져온 모델에 기본 시스템 프롬프트가 있었다면, 대화에 시스템 메시지가 없을 때만 쓴다
     let msgs = messages;
     if (m.defaults && m.defaults.system && !messages.some((x) => x.role === 'system')) msgs = [{ role: 'system', content: m.defaults.system }, ...messages];
@@ -267,6 +278,10 @@ module.exports = {
   show: (name) => store.show(name),
   remove,
   pull: (name, onProgress, signal) => download.pull(name, onProgress, signal),
+  // 그림을 읽는 추가 파일: 있는지 알아보기 · 받기(vision.js)
+  imageTokens: Think.imageTokens,
+  visionInfo: (name) => vision.info(name),
+  visionPull: (name, onProgress, signal) => vision.pull(name, onProgress, signal),
   loaded: async () => server.loaded(),
   unload: (name) => server.unload(name),
   hold: async (name) => server.hold(name),

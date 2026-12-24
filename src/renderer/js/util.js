@@ -62,6 +62,7 @@ const ICONS = {
   panel: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/>',
   check: '<path d="M5 12l5 5 9-10"/>',
   filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
+  clip: '<path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.6 1.6 0 0 1-2.3-2.3l7.6-7.6"/>',
   up: '<path d="M6 15l6-6 6 6"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
   eject: '<path d="M6 14l6-8 6 8H6zM6 18h12"/>',

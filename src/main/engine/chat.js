@@ -26,11 +26,26 @@ function toOpenAI(messages) {
       out.push(o);
     } else if (m.role === 'tool') {
       out.push({ role: 'tool', tool_call_id: shortId(m.callId), content: wellFormed(String(m.content ?? '')) });
+    } else if (m.media && m.media.length) {
+      // 그림 · 영상 장면이 붙은 질문: 그림(data: 주소)과 글을 차례로 담는다
+      const parts = m.media.map((p) => (p.url ? { type: 'image_url', image_url: { url: p.url } } : { type: 'text', text: wellFormed(p.text || '') }));
+      if (m.content) parts.push({ type: 'text', text: wellFormed(m.content) });
+      out.push({ role: m.role, content: parts });
     } else {
       out.push({ role: m.role, content: wellFormed(m.content) });
     }
   }
   return out;
+}
+
+// 컨텍스트를 넘었다는 오류. pre: 보내기 전에 미리 세어 보고 낸 것(그대로 보내면 될 수도 있다)
+function contextError(promptTokens, ctx, pre = false) {
+  const e = new Error(`대화가 컨텍스트 길이를 넘었습니다 (보낼 내용 ${promptTokens} 토큰 / 한계 ${ctx} 토큰). 대화 설정에서 컨텍스트 길이를 늘리거나 새 대화를 시작하세요.`);
+  e.code = 'context';
+  e.promptTokens = promptTokens;
+  e.ctx = ctx;
+  e.pre = pre;
+  return e;
 }
 
 // 엔진이 돌려준 오류를 사용자가 읽을 말로 바꾼다
@@ -40,15 +55,9 @@ function explain(status, body) {
     err = JSON.parse(body).error;
   } catch {}
   const msg = (err && (err.message || err)) || String(body || '').slice(0, 300);
-  if (err && err.type === 'exceed_context_size_error') {
-    const e = new Error(
-      `대화가 컨텍스트 길이를 넘었습니다 (보낼 내용 ${err.n_prompt_tokens} 토큰 / 한계 ${err.n_ctx} 토큰). 대화 설정에서 컨텍스트 길이를 늘리거나 새 대화를 시작하세요.`
-    );
-    e.code = 'context';
-    e.promptTokens = err.n_prompt_tokens;
-    e.ctx = err.n_ctx;
-    return e;
-  }
+  if (err && err.type === 'exceed_context_size_error') return contextError(err.n_prompt_tokens, err.n_ctx);
+  if (/image input is not supported/i.test(msg)) return new Error('이 모델은 그림을 볼 수 없습니다. 그림을 뺀 새 대화에서 물어보거나 그림을 보는 모델을 쓰세요.');
+  if (/failed to load image|failed to decode .*image/i.test(msg)) return new Error('엔진이 붙인 그림을 읽지 못했습니다. 다른 형식(JPG · PNG)으로 저장해 다시 붙여 보세요.');
   if (status === 401) return new Error('엔진이 요청을 거부했습니다(인증 오류). 앱을 다시 시작해 보세요.');
   if (status === 503) return new Error('엔진이 아직 모델을 올리는 중입니다. 잠시 뒤 다시 보내세요.');
   return new Error(`엔진 오류 (HTTP ${status}): ${String(msg).slice(0, 400)}`);
@@ -222,4 +231,4 @@ function abort() {
   return e;
 }
 
-module.exports = { chat, countTokens, toOpenAI, createParser, explain, shortId };
+module.exports = { chat, countTokens, toOpenAI, createParser, explain, contextError, shortId };
