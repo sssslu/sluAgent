@@ -380,6 +380,31 @@ async function addModel(id, kind, recipe, slots) {
     await assert.rejects(() => media.generate({ model: REF, prompt: 'x', refImages: ['data:text/html;base64,AAAA'] }), /PNG · JPEG · WebP/);
   });
 
+  await T.test('그림 고치기: 고칠 그림은 참고 그림으로 보낸다(밑그림 방식과 섞지 않는다)', async () => {
+    const EDIT = 'sd/qwen-image-edit-2511/Q4_0';
+    const OLD = 'sd/qwen-image-21/Q4_0';
+    const enc = { diffusion_model: 'diffusion_models/a__e/qe-Q4_0.gguf', llm: 'text_encoders/a__e/enc.gguf', vae: 'vae/a__e/v.safetensors' };
+    await addModel(EDIT, 'image', 'qwen-image-edit-2511', enc);
+    await addModel(OLD, 'image', 'qwen-image-21', enc); // 0.8.0 까지의 설치: 그림을 읽는 파일이 없다
+    const first = await media.generate({ model: EDIT, prompt: '옷만 검은색으로', refImages: [png1, png1, png1, png1], initImage: png1, strength: 0.5 });
+    assert.strictEqual(first.params.task, 'edit');
+    assert.strictEqual(first.params.refImages, undefined, '큰 입력을 상태에 실었다');
+    const j = await finish();
+    assert.strictEqual(j.status, 'done', j.error);
+    assert.deepStrictEqual([j.outputs[0].task, j.outputs[0].refs, j.outputs[0].kind], ['edit', 3, 'image'], '이 모델은 석 장까지');
+    const b = lastSubmit().body;
+    assert.deepStrictEqual([b.ref_images.length, b.init_image, b.strength, b.model.recipe, b.sample_params.flow_shift, b.sample_params.guidance.txt_cfg], [3, undefined, undefined, 'qwen-image-edit-2511', 3, 4]);
+    await assert.rejects(() => media.generate({ model: EDIT, prompt: 'x' }), /고칠 그림을 넣어/);
+    await assert.rejects(() => media.generate({ model: OLD, prompt: 'x', refImages: [png1] }), /빠져 있습니다/);
+    // 밑그림 방식은 예전 그대로 된다
+    const i2i = jobs.normalizeSd({ prompt: 'x', initImage: png1, strength: 0.4 }, await store.get(OLD));
+    assert.deepStrictEqual([i2i.task, i2i.refImages.length, i2i.strength], ['i2i', 0, 0.4]);
+    // 참고 그림을 모르는 모델에는 보내지 않는다
+    assert.strictEqual(jobs.normalizeSd({ prompt: 'x', refImages: [png1] }, await store.get(IMG)).refImages.length, 0);
+    await media.removeModel(EDIT);
+    await media.removeModel(OLD);
+  });
+
   await T.test('결과: 지우기 · 전용 주소는 결과 폴더 밖을 내주지 않는다', async () => {
     const list = await media.listOutputs('image', { limit: 2 });
     assert.strictEqual(list.items.length, 2);

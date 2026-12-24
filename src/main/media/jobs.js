@@ -77,9 +77,18 @@ function normalizeSd(payload, m) {
     p.task = p.refImages.length ? 'r2v' : p.initImage ? 'i2v' : 't2v';
   } else {
     p.count = int(payload.count, 1, 8, 1);
-    p.initImage = feats.has('img2img') ? image(payload.initImage) : '';
+    // 그림 고치기: 고칠 그림을 참고 그림으로 넘긴다. 엔진이 그림을 "읽고" 시킨 것만 바꾼다.
+    // (예전에는 이런 모델에도 아래의 img2img 만 썼다 — 원래 그림을 흐려 놓고 다시 그리는 방식이라, 시킨 것과 상관없이 그림이 뭉개지거나 그대로였다)
+    const fam = catalog.family(m.family);
+    const refs = Array.isArray(payload.refImages) ? payload.refImages.filter(Boolean) : [];
+    if (refs.length && feats.has('ref_images')) {
+      if (catalog.visionSlot(recipe) && !(fam && fam.visionInside) && !(m.slots && m.slots.llm_vision)) throw new Error('그림 고치기에 쓰는 파일이 빠져 있습니다. 왼쪽의 [빠진 파일 받기]를 눌러 받은 뒤 다시 하세요.');
+      p.refImages = refs.slice(0, (it && it.limits && it.limits.maxRefs) || 4).map(image);
+    } else p.refImages = [];
+    if (fam && fam.noText && !p.refImages.length) throw new Error('이 모델은 그림을 고치는 모델입니다. 고칠 그림을 넣어 주세요.');
+    p.initImage = !p.refImages.length && feats.has('img2img') ? image(payload.initImage) : '';
     p.strength = num(payload.strength, 0.05, 1, 0.75);
-    p.task = p.initImage ? 'i2i' : 't2i';
+    p.task = p.refImages.length ? 'edit' : p.initImage ? 'i2i' : 't2i';
   }
   return p;
 }
@@ -106,7 +115,7 @@ async function runSd(job, m, p, { onProgress, signal }) {
     recs.push(await outputs.save({ kind: 'video', ext: out.format, data: out.video, id: job.id, poster, meta: { ...meta, seed: p.seed, frames, fps, seconds: fps ? frames / fps : 0, sound, refs: p.refImages.length } }));
   } else {
     for (let i = 0; i < out.images.length; i++) {
-      recs.push(await outputs.save({ kind: 'image', ext: out.format === 'jpeg' ? 'jpg' : out.format, data: out.images[i], id: i ? `${job.id}-${i + 1}` : job.id, meta: { ...meta, seed: p.seed + i } }));
+      recs.push(await outputs.save({ kind: 'image', ext: out.format === 'jpeg' ? 'jpg' : out.format, data: out.images[i], id: i ? `${job.id}-${i + 1}` : job.id, meta: { ...meta, seed: p.seed + i, ...(p.refImages.length ? { refs: p.refImages.length } : {}) } }));
     }
   }
   return recs;
@@ -150,6 +159,8 @@ function push(force) {
 
 const state = () => pub(cur);
 const busy = () => !!(cur && !cur.endedAt);
+// 이 엔진의 작업이 시작됐는가. 엔진이 돌기 전(대화 모델을 내리고 엔진을 띄우는 몇 초)도 포함한다
+const busyWith = (engine) => busy() && cur.engine === engine;
 
 // 만들기 시작 → 작업 상태(바로 돌아온다. 그 뒤는 media:job 알림으로)
 async function start(payload) {
@@ -160,7 +171,7 @@ async function start(payload) {
   if (!runner) throw new Error('이 모델을 돌릴 엔진이 없습니다.');
   const p = await runner.normalize(payload || {}, m);
   const { initImage, endImage, audio, voiceRef, refImages, ...shown } = p; // 큰 입력은 상태에 싣지 않는다
-  const job = { id: outputs.newId(), kind: m.kind, model: m.id, modelName: m.name, status: 'running', stage: 'waiting', text: '준비 중', step: 0, steps: 0, unit: '', percent: 0, preview: null, startedAt: Date.now(), endedAt: 0, error: '', outputs: [], params: shown, ctrl: new AbortController() };
+  const job = { id: outputs.newId(), engine: m.engine, kind: m.kind, model: m.id, modelName: m.name, status: 'running', stage: 'waiting', text: '준비 중', step: 0, steps: 0, unit: '', percent: 0, preview: null, startedAt: Date.now(), endedAt: 0, error: '', outputs: [], params: shown, ctrl: new AbortController() };
   cur = job;
   push(true);
   (async () => {
@@ -205,4 +216,4 @@ function cancel() {
   return true;
 }
 
-module.exports = { setEmitter, register, start, cancel, state, busy, normalizeSd };
+module.exports = { setEmitter, register, start, cancel, state, busy, busyWith, normalizeSd };

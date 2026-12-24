@@ -196,7 +196,8 @@ function buildBody(m, p, opt = {}) {
   } else {
     body.batch_count = p.count || 1;
     body.output_format = 'png';
-    if (p.initImage) {
+    if (p.refImages && p.refImages.length) body.ref_images = p.refImages.map(b64); // 그림 고치기
+    else if (p.initImage) {
       body.init_image = b64(p.initImage);
       body.strength = p.strength;
     }

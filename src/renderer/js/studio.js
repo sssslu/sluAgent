@@ -1,7 +1,7 @@
 // 만들기 화면(이미지 · 영상): 왼쪽에 무엇을 만들지 적는 칸, 오른쪽에 진행 상황과 만든 것들.
 // 만들기 작업은 메인 프로세스가 하나씩 돌린다(media/jobs.js). 이 화면을 나갔다 들어와도 이어서 보인다.
 import { api, h, add, clear, icon, fmtBytes, fmtDuration, timeAgo, toast, confirmDialog, modal, copyText } from './util.js';
-import { store, navigate, refreshMediaStatus, refreshMediaModels, refreshMediaLoras, installMediaEngine } from './app.js';
+import { store, navigate, refreshMediaStatus, refreshMediaModels, refreshMediaLoras, installMediaEngine, installMediaModel } from './app.js';
 import { loraField, loraText } from './studio-lora.js';
 import { kindOf, ENGINE_NAME } from './kinds.js';
 import { aviPlayer } from './aviplayer.js';
@@ -108,6 +108,7 @@ export function mountStudio(root, { kind, model }) {
   let gallery = { total: 0, items: [], loading: false };
   let lastJobId = '';
   let galleryTimer = null;
+  let lastSlots = '';
 
   const models = () => M.models.filter((m) => m.kind === kind && !m.broken);
   const current = () => models().find((m) => m.id === modelId) || null;
@@ -127,6 +128,13 @@ export function mountStudio(root, { kind, model }) {
       canInit: isVideo ? feats.has('init_image') : feats.has('img2img'),
       needInit: isVideo && it && !(it.tasks || []).includes('t2v'),
       canRef: isVideo && feats.has('ref_images'), // 참고 그림을 받는 모델
+      // 그림을 넣어 말로 고치는 이미지 모델. editOnly: 고치기만 하는 모델, noVision: 고치기에 쓰는 파일이 빠진 채 설치된 모델(0.8.0 까지의 Qwen Image 2.1)
+      canEdit: !isVideo && !!it && (it.tasks || []).includes('edit'),
+      editOnly: !isVideo && !!it && (it.tasks || []).includes('edit') && !(it.tasks || []).includes('t2i'),
+      noVision: !isVideo && !!it && (it.tasks || []).includes('edit') && (it.parts || []).some((p) => p.slot === 'llm_vision') && !(m.slots && m.slots.llm_vision),
+      maxRefs: isVideo ? MAX_REFS : lim.maxRefs || 4,
+      quality: (it && Array.isArray(it.quality) && it.quality.length === 3 && it.quality) || null,
+      english: !!(it && it.english),
       sound: !!(it && it.sound), // 소리까지 만드는 모델
       fixedSteps: lim.fixedSteps || 0, // 단계 수가 정해진 모델
     };
@@ -135,7 +143,7 @@ export function mountStudio(root, { kind, model }) {
   const formKey = (id) => 'studio:form:' + id;
   function loadForm(m) {
     const { d } = specOf(m);
-    const base = { prompt: '', negative: '', width: d.width, height: d.height, steps: d.steps, cfg: d.cfg, seed: '', count: 1, sampler: '', strength: 0.75, frames: d.frames || 33, fps: d.fps || 16, format: 'auto', more: false, loras: [] };
+    const base = { prompt: '', negative: d.negative || '', mode: 'edit', width: d.width, height: d.height, steps: d.steps, cfg: d.cfg, seed: '', count: 1, sampler: '', strength: 0.75, frames: d.frames || 33, fps: d.fps || 16, format: 'auto', more: false, loras: [] };
     try {
       const saved = JSON.parse(localStorage.getItem(formKey(m.id)) || 'null');
       if (saved && typeof saved === 'object') return { ...base, ...saved };
@@ -143,7 +151,7 @@ export function mountStudio(root, { kind, model }) {
     // 처음 쓰는 모델: 같은 종류에서 마지막으로 쓴 글을 가져온다
     try {
       const p = JSON.parse(localStorage.getItem('studio:prompt:' + kind) || 'null');
-      if (p) return { ...base, prompt: p.prompt || '', negative: p.negative || '' };
+      if (p) return { ...base, prompt: p.prompt || '', negative: p.negative || base.negative };
     } catch {}
     return base;
   }
@@ -154,6 +162,9 @@ export function mountStudio(root, { kind, model }) {
       localStorage.setItem('studio:prompt:' + kind, JSON.stringify({ prompt: form.prompt, negative: form.negative }));
     } catch {}
   }
+
+  // 이미지 모델에 그림을 넣었을 때: 말로 고치기(true)인가, 밑그림으로 다시 그리기인가
+  const editing = (s) => s.canEdit && (s.editOnly || !s.canInit || !form || form.mode !== 'init');
 
   // ---------- 뼈대 ----------
   const modelSel = h('select', { class: 'select model-select', title: '만들 때 쓸 모델', onChange: (e) => pickModel(e.target.value) });
@@ -227,7 +238,9 @@ export function mountStudio(root, { kind, model }) {
       return;
     }
     if (!form) form = loadForm(m);
-    const { d, lim, feats, canInit, needInit, canRef, sound, fixedSteps } = specOf(m);
+    const spec = specOf(m);
+    const { d, lim, feats, canInit, needInit, canRef, sound, fixedSteps } = spec;
+    const isEdit = editing(spec);
     const mult = lim.sizeMultiple || 8;
     // LoRA 를 받는 모델에만 칸을 보인다
     const loraUi = feats.has('lora')
@@ -264,12 +277,13 @@ export function mountStudio(root, { kind, model }) {
     const prompt = h('textarea', {
       class: 'input prompt',
       rows: 5,
-      placeholder: isVideo ? '만들 영상을 적어 주세요. 예: 노을 지는 바닷가를 천천히 걷는 강아지, 카메라가 따라간다' : '만들 그림을 적어 주세요. 예: 눈 덮인 산장, 창문에 따뜻한 불빛, 사진',
+      placeholder: isEdit && (spec.editOnly || refImages.length) ? '무엇을 바꿀지 적어 주세요. 예: 얼굴과 구도는 그대로 두고 옷만 검은 재킷으로 바꿔 줘' : isVideo ? '만들 영상을 적어 주세요. 예: 노을 지는 바닷가를 천천히 걷는 강아지, 카메라가 따라간다' : '만들 그림을 적어 주세요. 예: 눈 덮인 산장, 창문에 따뜻한 불빛, 사진',
       'data-f': 'prompt',
       onInput: (e) => {
         form.prompt = e.target.value;
         saveForm();
         syncGo();
+        syncLang();
       },
       onKeydown: (e) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -279,6 +293,10 @@ export function mountStudio(root, { kind, model }) {
       },
     });
     prompt.value = form.prompt;
+    // 한글을 모르는 모델에 한글로 적으면 엉뚱한 그림이 나온다 — 모델이 나쁜 것으로 오해하기 쉬워서 그 자리에서 알린다
+    const langHint = h('div', { class: 'note warn lang-note', hidden: true }, '이 모델은 한글을 알아듣지 못해 엉뚱한 그림이 나옵니다. 영어로 적어 주세요.');
+    const syncLang = () => (langHint.hidden = !(spec.english && /[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(form.prompt || '')));
+    syncLang();
     const negative = h('textarea', {
       class: 'input negative',
       rows: 2,
@@ -343,7 +361,7 @@ export function mountStudio(root, { kind, model }) {
 
     // 시작 그림
     let initBox = null;
-    if (canInit) {
+    if (canInit && !isEdit) {
       initBox = h('div', { class: 'init-box' });
       const fileIn = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', style: { display: 'none' }, onChange: (e) => takeFile(e.target.files && e.target.files[0]) });
       const takeFile = async (file) => {
@@ -456,24 +474,42 @@ export function mountStudio(root, { kind, model }) {
     }
 
     // 참고 그림: 그림 속 인물 · 물건을 영상에 등장시킨다(MiniMax H3 Ref2VA). 글에서 <Picture 1> 처럼 부른다.
+    // 이미지에서는 "고칠 그림"이다: 모델이 그림을 읽고, 적은 대로 고친다.
     let refBox = null;
-    if (canRef) {
+    const maxRefs = spec.maxRefs;
+    const tagged = isVideo || !!lim.refTag; // 글에서 <Picture 1> 처럼 부르는 모델
+    if (canRef || isEdit) {
       refBox = h('div', { class: 'init-box', 'data-box': 'refs' });
       const refIn = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', multiple: true, style: { display: 'none' }, onChange: (e) => takeRefs(e.target.files) });
       const takeRefs = async (files) => {
         for (const file of Array.from(files || [])) {
-          if (refImages.length >= MAX_REFS) {
-            toast(`참고 그림은 ${MAX_REFS}장까지 넣을 수 있습니다.`, 'error', 4000);
+          if (refImages.length >= maxRefs) {
+            toast(`${isEdit ? '그림은' : '참고 그림은'} ${maxRefs}장까지 넣을 수 있습니다.`, 'error', 4000);
             break;
           }
           try {
-            refImages.push(await shrinkImage(await readImageFile(file), 1024));
+            const src = await shrinkImage(await readImageFile(file), isEdit ? 1536 : 1024);
+            if (isEdit && !refImages.length) await sizeLike(src); // 고칠 그림의 비율 그대로 만든다
+            refImages.push(src);
           } catch (e) {
             toast(e.message, 'error', 5000);
           }
         }
         refIn.value = '';
         drawRefs();
+        syncGo();
+      };
+      const sizeLike = async (src) => {
+        const img = await loadImage(src);
+        const r = img.naturalWidth / img.naturalHeight;
+        const area = d.width * d.height;
+        form.width = snapTo(clamp(Math.sqrt(area * r), 64, 4096), mult);
+        form.height = snapTo(clamp(Math.sqrt(area / r), 64, 4096), mult);
+        wIn.value = form.width;
+        hIn.value = form.height;
+        saveForm();
+        drawPresets();
+        syncSizeNote();
       };
       const insertTag = (n) => {
         const tag = `<Picture ${n}>`;
@@ -486,6 +522,20 @@ export function mountStudio(root, { kind, model }) {
       const drawRefs = () => {
         clear(refBox);
         refBox.appendChild(refIn);
+        if (spec.noVision) {
+          // 예전 버전에서 설치한 모델: 그림을 읽는 파일이 없다
+          const part = itemOf(m).parts.find((p) => p.slot === 'llm_vision');
+          const st = M.pulls.get(m.id);
+          refBox.appendChild(
+            h(
+              'div',
+              { class: 'note warn vision-missing' },
+              h('div', null, st ? `빠진 파일을 받는 중… ${Math.floor(st.percent || 0)}%` : `이 모델로 그림을 고치려면 파일 하나(${fmtBytes(part.size)})가 더 필요합니다. 나머지는 이미 있어서 이것만 받습니다.`),
+              st ? null : h('button', { class: 'btn small primary', type: 'button', 'data-act': 'get-vision', onClick: () => installMediaModel(m.family, m.quant) }, icon('download', 13), '빠진 파일 받기')
+            )
+          );
+          return;
+        }
         if (refImages.length) {
           refBox.appendChild(
             h(
@@ -495,8 +545,8 @@ export function mountStudio(root, { kind, model }) {
                 h(
                   'div',
                   { class: 'ref-item', 'data-ref': i + 1 },
-                  h('img', { src, alt: `참고 그림 ${i + 1}` }),
-                  h('button', { class: 'ref-tag', type: 'button', title: '눌러서 글에 이 이름을 넣습니다', onClick: () => insertTag(i + 1) }, `<Picture ${i + 1}>`),
+                  h('img', { src, alt: `${isEdit ? '고칠' : '참고'} 그림 ${i + 1}` }),
+                  tagged ? h('button', { class: 'ref-tag', type: 'button', title: '눌러서 글에 이 이름을 넣습니다', onClick: () => insertTag(i + 1) }, `<Picture ${i + 1}>`) : refImages.length > 1 ? h('span', { class: 'ref-tag' }, `그림 ${i + 1}`) : null,
                   h(
                     'button',
                     {
@@ -506,6 +556,7 @@ export function mountStudio(root, { kind, model }) {
                       onClick: () => {
                         refImages.splice(i, 1);
                         drawRefs();
+                        syncGo();
                       },
                     },
                     icon('close', 11)
@@ -515,7 +566,7 @@ export function mountStudio(root, { kind, model }) {
             )
           );
         }
-        if (refImages.length < MAX_REFS) {
+        if (refImages.length < maxRefs) {
           refBox.appendChild(
             h(
               'button',
@@ -536,16 +587,78 @@ export function mountStudio(root, { kind, model }) {
                 },
               },
               icon('upload', 16),
-              refImages.length ? `참고 그림 더 넣기 (${refImages.length}/${MAX_REFS})` : '참고 그림 고르기 (선택)',
+              isEdit ? (refImages.length ? `그림 더 넣기 (${refImages.length}/${maxRefs})` : spec.editOnly ? '고칠 그림 고르기 (필요)' : '고칠 그림 고르기 (선택)') : refImages.length ? `참고 그림 더 넣기 (${refImages.length}/${maxRefs})` : '참고 그림 고르기 (선택)',
               h('span', { class: 'drop-sub' }, '여기에 끌어다 놓거나, 복사한 그림을 붙여 넣어도 됩니다')
             )
           );
+        }
+        if (isEdit) {
+          refBox.appendChild(h('span', { class: 'fld-hint' }, (refImages.length ? '위의 칸에 무엇을 바꾸고 무엇을 남길지 적으세요. 예: 얼굴과 구도는 그대로 두고 옷만 검은 재킷으로 바꿔 줘' : '그림을 넣으면 적은 대로 그 그림을 고칩니다. 넣지 않으면 새로 그립니다.') + (tagged && refImages.length ? ' 그림은 글에서 <Picture 1> 처럼 부릅니다.' : '')));
+          return;
         }
         refBox.appendChild(h('span', { class: 'fld-hint' }, '그림 속 인물 · 물건을 영상에 등장시킵니다. 글에서 <Picture 1>, <Picture 2> 처럼 불러 주세요. 예: <Picture 1> 의 여자가 카페에서 커피를 마신다'));
       };
       drawRefs();
       refBox._take = (file) => takeRefs([file]);
+      refBox._draw = drawRefs;
     }
+    // 두 방식을 다 할 수 있는 모델: 어느 쪽인지 고른다
+    const modeBox =
+      spec.canEdit && canInit && !spec.editOnly
+        ? h(
+            'div',
+            { class: 'chips edit-mode' },
+            [
+              ['edit', '말로 고치기', '그림을 읽고 시킨 것만 바꿉니다.'],
+              ['init', '밑그림으로 다시 그리기', '그림을 흐리게 만든 뒤 그 위에 새로 그립니다. 구도만 빌리고 싶을 때 씁니다.'],
+            ].map(([v, t, tip]) =>
+              h(
+                'button',
+                {
+                  class: 'chip toggle' + ((v === 'edit') === isEdit ? ' on' : ''),
+                  type: 'button',
+                  title: tip,
+                  'data-mode': v,
+                  onClick: () => {
+                    form.mode = v;
+                    saveForm();
+                    renderForm();
+                  },
+                },
+                t
+              )
+            )
+          )
+        : null;
+
+    // 품질: 단계 수를 세 가지로(값은 [자세히]의 단계 칸과 같다)
+    const qualityBox = spec.quality && !fixedSteps ? h('div', { class: 'chips', 'data-box': 'quality' }) : null;
+    const drawQuality = () => {
+      if (!qualityBox) return;
+      clear(qualityBox);
+      ['빠르게', '표준', '높음'].forEach((t, i) => {
+        const n = spec.quality[i];
+        qualityBox.appendChild(
+          h(
+            'button',
+            {
+              class: 'chip toggle' + (Number(form.steps) === n ? ' on' : ''),
+              type: 'button',
+              'data-quality': n,
+              onClick: () => {
+                form.steps = n;
+                const s = formBox.querySelector('[data-f=steps]');
+                if (s) s.value = n;
+                saveForm();
+                drawQuality();
+              },
+            },
+            `${t} · ${n}단계`
+          )
+        );
+      });
+    };
+    drawQuality();
 
     // 자세히
     const seedIn = numInput('seed', { min: 0, max: 2147483646, width: 150, placeholder: '무작위' });
@@ -588,7 +701,7 @@ export function mountStudio(root, { kind, model }) {
         { class: 'more-grid' },
         fixedSteps
           ? field('단계', h('input', { class: 'input num', type: 'number', value: fixedSteps, disabled: true, style: { width: '84px' }, 'data-f': 'steps' }), `이 모델은 ${fixedSteps}단계로 정해져 있습니다.`)
-          : field('단계', numInput('steps', { min: 1, max: 200 }), `기본 ${d.steps}. 많을수록 오래 걸립니다.`),
+          : field('단계', numInput('steps', { min: 1, max: 200, onDone: drawQuality }), `기본 ${d.steps}. 많을수록 오래 걸립니다.`),
         field('CFG', numInput('cfg', { min: 0, max: 30, step: 0.5, onDone: syncNegHint }), `기본 ${d.cfg}. 글을 얼마나 따를지.`),
         field('시드', h('div', { class: 'seed-row' }, seedIn, h('button', { class: 'icon-btn', type: 'button', title: '무작위로', onClick: () => ((form.seed = ''), (seedIn.value = ''), saveForm()) }, icon('dice', 16))), '같은 시드와 설정이면 같은 결과가 나옵니다.'),
         field('샘플러', sampler)
@@ -602,10 +715,14 @@ export function mountStudio(root, { kind, model }) {
     const scroll = h('div', { class: 'form-scroll' });
     add(
       scroll,
-      field(isVideo ? '만들 영상' : '만들 그림', prompt),
+      field(isVideo ? '만들 영상' : isEdit && (spec.editOnly || refImages.length) ? '어떻게 고칠까요' : '만들 그림', prompt),
+      langHint,
+      // 고치기만 하는 모델은 그림이 먼저다
+      ...(spec.editOnly && refBox ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '고칠 그림'), refBox)] : []),
       h('label', { class: 'fld' }, h('span', { class: 'fld-label' }, '빼고 싶은 것'), negative, negHint),
-      ...(initBox ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '시작 그림'), initBox)] : []),
-      ...(refBox ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '참고 그림'), refBox)] : []),
+      ...(initBox ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, modeBox ? '그림 넣기' : '시작 그림'), modeBox, initBox)] : []),
+      ...(refBox && !spec.editOnly ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, isEdit ? '그림 넣기' : '참고 그림'), isEdit ? modeBox : null, refBox)] : []),
+      ...(qualityBox ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '품질'), qualityBox, h('span', { class: 'fld-hint' }, '단계가 많을수록 세부가 살아나고, 그만큼 오래 걸립니다.'))] : []),
       h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '크기'), presetBox, h('div', { class: 'size-row' }, wIn, h('span', { class: 'x' }, '×'), hIn, h('span', { class: 'unit' }, '픽셀')), sizeNote),
       isVideo
         ? h(
@@ -676,18 +793,22 @@ export function mountStudio(root, { kind, model }) {
       goBtn.append(icon('stop', 15), '중지');
       return;
     }
-    const need = m && specOf(m).needInit && !initImage;
+    const s = m && specOf(m);
+    const noPic = s && s.editOnly && !refImages.length;
+    const need = s && ((s.needInit && !initImage) || noPic);
     const ready = e && e.state === 'ready';
     goBtn.disabled = !ready || !form || !String(form.prompt || '').trim() || need;
-    goBtn.title = !ready ? '엔진을 먼저 내려받아야 합니다' : need ? '이 모델은 시작 그림이 있어야 합니다' : '';
-    goBtn.append(icon('wand', 15), K.make);
+    goBtn.title = !ready ? '엔진을 먼저 내려받아야 합니다' : noPic ? '고칠 그림을 먼저 넣어 주세요' : need ? '이 모델은 시작 그림이 있어야 합니다' : '';
+    goBtn.append(icon('wand', 15), s && editing(s) && refImages.length && !s.noVision ? '그림 고치기' : K.make);
   }
 
   async function start() {
     const m = current();
     if (!m || !form || running()) return;
     if (!String(form.prompt || '').trim()) return toast('무엇을 만들지 적어 주세요.', 'error');
-    const { d, lim, fixedSteps, canRef } = specOf(m);
+    const spec = specOf(m);
+    const { d, lim, fixedSteps, canRef, maxRefs } = spec;
+    const isEdit = editing(spec);
     const mult = lim.sizeMultiple || 8;
     const width = snapTo(clamp(Number(form.width) || d.width, 64, 4096), mult);
     const height = snapTo(clamp(Number(form.height) || d.height, 64, 4096), mult);
@@ -703,11 +824,11 @@ export function mountStudio(root, { kind, model }) {
       sampler: form.sampler || '',
     };
     if (isVideo) Object.assign(payload, { frames: Number(form.frames) || d.frames, fps: Number(form.fps) || d.fps, format: VIDEO_FORMATS.includes(form.format) ? form.format : 'auto' });
-    if (canRef && refImages.length) payload.refImages = refImages.slice(0, MAX_REFS);
     else Object.assign(payload, { count: Number(form.count) || 1, strength: form.strength });
+    if ((canRef || (isEdit && !spec.noVision)) && refImages.length) payload.refImages = refImages.slice(0, maxRefs);
     if (specOf(m).feats.has('lora') && Array.isArray(form.loras) && form.loras.length) payload.loras = form.loras;
     try {
-      if (initImage) payload.initImage = await fitImage(initImage, width, height);
+      if (initImage && !isEdit) payload.initImage = await fitImage(initImage, width, height);
       goBtn.disabled = true;
       M.job = await api.media.generate(payload);
       store.emit('media:job');
@@ -875,6 +996,33 @@ export function mountStudio(root, { kind, model }) {
       close();
       toast('이 결과의 설정을 왼쪽에 채웠습니다. 시드도 같아서 그대로 만들면 같은 결과가 나옵니다.', 'ok', 5000);
     };
+    // 이 그림을 고칠 그림으로 넣는다. 지금 모델이 고치지 못하는 모델이면 고칠 수 있는 모델로 바꾼다
+    const editThis = async () => {
+      const able = (m) => m && specOf(m).canEdit && !specOf(m).noVision;
+      const target = able(current()) ? current() : models().find(able);
+      if (!target) return toast('설치된 모델 가운데 그림을 고치는 모델이 없습니다. 이미지 목록의 [제작자 추천]에서 Qwen Image Edit 을 설치하면 됩니다.', 'error', 8000);
+      try {
+        const bytes = await api.media.outputBytes(o.kind, o.id);
+        const src = await readImageFile(new File([bytes], o.file, { type: o.mime || 'image/png' }));
+        if (target.id !== modelId) {
+          saveForm();
+          modelId = target.id;
+          renderModels();
+        }
+        const spec = specOf(target);
+        const mult = spec.lim.sizeMultiple || 8;
+        const area = spec.d.width * spec.d.height;
+        form = { ...loadForm(target), mode: 'edit', prompt: '', seed: '', width: snapTo(Math.sqrt((area * o.width) / o.height), mult), height: snapTo(Math.sqrt((area * o.height) / o.width), mult) };
+        refImages = [await shrinkImage(src, 1536)];
+        saveForm();
+        renderForm();
+        close();
+        formBox.querySelector('[data-f=prompt]')?.focus();
+        toast(`${target.name} 에 이 그림을 넣었습니다. 무엇을 바꿀지 적어 주세요.`, 'ok', 5000);
+      } catch (e) {
+        toast('그림을 가져오지 못했습니다: ' + e.message, 'error', 6000);
+      }
+    };
     const body = h(
       'div',
       { class: 'viewer' },
@@ -891,7 +1039,7 @@ export function mountStudio(root, { kind, model }) {
           row('크기', o.width ? `${o.width}×${o.height}` : ''),
           row('길이', o.frames ? `${o.frames}프레임 · ${o.fps}장/초 · ${(o.seconds || 0).toFixed(1)}초` : ''),
           row('소리', o.kind === 'video' && o.sound ? '있음' : ''),
-          row('참고 그림', o.refs ? `${o.refs}장` : ''),
+          row(o.kind === 'image' ? '넣은 그림' : '참고 그림', o.refs ? `${o.refs}장` : ''),
           row('단계 · CFG', o.steps ? `${o.steps} · ${o.cfg}` : ''),
           row('시드', o.seed),
           row('샘플러', o.sampler),
@@ -903,6 +1051,7 @@ export function mountStudio(root, { kind, model }) {
         h(
           'div',
           { class: 'viewer-actions' },
+          o.kind === 'image' ? h('button', { class: 'btn primary', 'data-act': 'edit-this', onClick: editThis }, icon('edit', 14), '이 그림 고치기') : null,
           h('button', { class: 'btn', onClick: reuse }, icon('refresh', 14), '이 설정으로 다시'),
           h('button', { class: 'btn', onClick: (e) => copyText(o.prompt || '', e.currentTarget) }, icon('copy', 14), '글 복사'),
           h(
@@ -965,7 +1114,11 @@ export function mountStudio(root, { kind, model }) {
     } else if (what === 'media:models') {
       const had = modelId;
       renderModels();
-      if (modelId !== had || !formBox.firstChild || !current()) {
+      const slots = JSON.stringify((current() || {}).slots || null);
+      const more = slots !== lastSlots; // 빠진 파일을 받았다
+      lastSlots = slots;
+      if (more && modelId === had && current() && formBox.firstChild) renderForm();
+      else if (modelId !== had || !formBox.firstChild || !current()) {
         form = current() ? loadForm(current()) : null;
         renderForm();
       }
@@ -981,6 +1134,8 @@ export function mountStudio(root, { kind, model }) {
         lastJobId = j.id;
         loadGallery(true);
       }
+    } else if (what === 'media:pulls') {
+      if (formBox._refs && formBox._refs._draw && current() && specOf(current()).noVision) formBox._refs._draw(); // 빠진 파일을 받는 진행률
     } else if (what === 'media:loras') {
       if (formBox._lora) formBox._lora.render(); // 지워진 파일은 "파일 없음"으로
     } else if (what === 'media:outputs') {

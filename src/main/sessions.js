@@ -168,8 +168,21 @@ async function create(model, init) {
   return s;
 }
 
+// 대화의 앞부분(메시지 count 개)을 다른 모델의 새 대화로 옮겨 적는다. onCopy(새 대화 id, 메시지들): 붙은 파일을 복사할 때
+async function fork(id, model, count, onCopy) {
+  const src = await get(id);
+  const now = Date.now();
+  // 다른 모델의 속도 · 토큰 수는 새 대화의 것이 아니므로 버린다
+  const messages = (src.messages || []).slice(0, Math.max(0, count)).map(({ stats, elapsedMs, fileCut, oldMediaCut, ...m }) => m);
+  const s = { ...src, id: crypto.randomUUID(), model, createdAt: now, updatedAt: now, agent: cleanAgent(src.agent), messages };
+  if (onCopy) await onCopy(s.id, messages);
+  await save(s);
+  return s;
+}
+
 async function update(id, patch) {
   const s = await edit(id, (cur) => {
+    if (typeof patch.model === 'string' && patch.model && !cur.messages.length) cur.model = patch.model; // 아직 아무 말도 하지 않은 대화만 모델을 바꿀 수 있다
     for (const k of ['title', 'system', 'numCtx', 'think']) {
       if (patch[k] !== undefined) cur[k] = patch[k];
     }
@@ -194,4 +207,4 @@ function remove(id) {
 
 const isGone = (id) => gone.has(id);
 
-module.exports = { init, list, counts, get, save, edit, create, update, remove, isGone, metaOf };
+module.exports = { init, list, counts, get, save, edit, create, fork, update, remove, isGone, metaOf };

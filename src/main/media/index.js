@@ -34,8 +34,10 @@ function init(opts = {}) {
   if (ready) return ready;
   jobs.setEmitter((ch, payload) => send(ch, payload));
   sd.configure({ lowVram });
-  gpu.register('sd', { busy: () => sd.busy(), release: () => sd.stop(), busyText: '이미지(영상)를 만드는 중입니다. 끝나거나 중지한 뒤에 다시 하세요.' });
-  gpu.register('audio', { busy: () => audio.busy(), release: () => audio.stop(), busyText: '소리를 만드는 중입니다. 끝나거나 중지한 뒤에 다시 하세요.' });
+  // 작업을 시작한 때부터 쓰는 중으로 친다. 예전에는 엔진이 돌기 시작해야 쓰는 중이어서, 대화 모델을 내리는 몇 초 사이에
+  // 대화를 보내면 두 모델이 함께 올라가 메모리가 넘칠 수 있었다.
+  gpu.register('sd', { busy: () => sd.busy() || jobs.busyWith('sd'), release: () => sd.stop(), busyText: '이미지(영상)를 만드는 중입니다. 끝나거나 중지한 뒤에 다시 하세요.' });
+  gpu.register('audio', { busy: () => audio.busy() || jobs.busyWith('audio'), release: () => audio.stop(), busyText: '소리를 만드는 중입니다. 끝나거나 중지한 뒤에 다시 하세요.' });
   if (engine) {
     gpu.register('chat', {
       busy: () => engine.busy(),

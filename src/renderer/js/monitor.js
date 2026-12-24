@@ -60,7 +60,8 @@ function meter() {
   };
 }
 
-export function createMonitor({ model }) {
+export function createMonitor({ model: first }) {
+  let model = first; // 지금 보고 있는 대화의 모델(setModel 로 바뀐다)
   let running = false;
   let off = null;
   let lastStats = null;
@@ -249,6 +250,12 @@ export function createMonitor({ model }) {
 
   return {
     el,
+    setModel(name) {
+      if (name === model) return;
+      model = name;
+      for (const [n, r] of loadedRows) r.el.classList.toggle('current', n === model);
+      renderDisk();
+    },
     start() {
       if (running) return;
       running = true;

@@ -1,14 +1,15 @@
 {
- "version": 3,
- "fetchedAt": 1797434005703,
+ "version": 4,
+ "fetchedAt": 1798137243057,
  "arena": {
   "ok": true,
   "error": "",
-  "fetchedAt": 1797434013059,
+  "fetchedAt": 1798137244491,
   "dates": {
-   "t2v": "2026-11-30",
-   "i2v": "2026-11-30",
-   "t2i": "2026-12-08"
+   "t2i": "2026-12-16",
+   "edit": "2026-12-16",
+   "i2v": "2026-12-22",
+   "t2v": "2026-12-22"
   }
  },
  "items": [
@@ -18,7 +19,7 @@
    "engine": "sd",
    "name": "Z-Image Turbo",
    "maker": "Alibaba · Tongyi-MAI",
-   "about": "8단계 만에 그리는 빠른 모델입니다. 사진 같은 그림과 글자 넣기에 강하고, 그래픽카드 메모리가 4GB 정도여도 돌아갑니다.",
+   "about": "8단계 만에 그리는 빠른 모델입니다. 사진 같은 그림과 글자 넣기에 강하고, 그래픽카드 메모리가 4GB 정도여도 돌아갑니다. \"빼고 싶은 것\"은 듣지 않습니다.",
    "license": "apache-2.0",
    "url": "https://huggingface.co/leejet/Z-Image-Turbo-GGUF",
    "recipe": "z-image-turbo",
@@ -38,6 +39,9 @@
     "t2i",
     "i2i"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -64,6 +68,8 @@
     "frameStep": 1,
     "frameOffset": 0,
     "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -145,24 +151,24 @@
     }
    ],
    "partsBytes": 2832585508,
-   "downloads": 418467,
+   "downloads": 500134,
    "updatedAt": "2025-12-02T12:31:06.000Z",
    "score": {
     "board": "t2i",
-    "rating": 1082,
-    "rank": 66,
-    "votes": 24054,
+    "rating": 1081,
+    "rank": 67,
+    "votes": 24033,
     "name": "Z-Image-Turbo",
-    "date": "2026-12-08"
+    "date": "2026-12-16"
    },
    "scores": {
     "t2i": {
      "board": "t2i",
-     "rating": 1082,
-     "rank": 66,
-     "votes": 24054,
+     "rating": 1081,
+     "rank": 67,
+     "votes": 24033,
      "name": "Z-Image-Turbo",
-     "date": "2026-12-08"
+     "date": "2026-12-16"
     }
    },
    "unavailable": ""
@@ -173,7 +179,7 @@
    "engine": "sd",
    "name": "FLUX.2 Klein 4B",
    "maker": "Black Forest Labs",
-   "about": "4단계 만에 그리는 작고 빠른 모델입니다. 그림을 넣어 고치는 것도 됩니다.",
+   "about": "4단계 만에 그리는 작고 빠른 모델입니다. 그림을 넣어 말로 고치는 것도 됩니다. 빠른 대신 세부 묘사는 큰 모델보다 떨어집니다.",
    "license": "apache-2.0",
    "url": "https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF",
    "recipe": "flux2-klein-4b",
@@ -187,8 +193,12 @@
    ],
    "tasks": [
     "t2i",
+    "edit",
     "i2i"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -217,6 +227,8 @@
     "frameStep": 1,
     "frameOffset": 0,
     "fixedFps": 0,
+    "maxRefs": 4,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -258,24 +270,32 @@
     }
    ],
    "partsBytes": 2833492604,
-   "downloads": 278359,
+   "downloads": 310892,
    "updatedAt": "2026-01-17T06:39:12.000Z",
    "score": {
     "board": "t2i",
     "rating": 1030,
-    "rank": 77,
-    "votes": 148438,
+    "rank": 78,
+    "votes": 148297,
     "name": "FLUX.2 [klein] 4B",
-    "date": "2026-12-08"
+    "date": "2026-12-16"
    },
    "scores": {
     "t2i": {
      "board": "t2i",
      "rating": 1030,
-     "rank": 77,
-     "votes": 148438,
+     "rank": 78,
+     "votes": 148297,
      "name": "FLUX.2 [klein] 4B",
-     "date": "2026-12-08"
+     "date": "2026-12-16"
+    },
+    "edit": {
+     "board": "edit",
+     "rating": 1187,
+     "rank": 57,
+     "votes": 528225,
+     "name": "FLUX.2 [klein] 4B",
+     "date": "2026-12-16"
     }
    },
    "unavailable": ""
@@ -304,6 +324,9 @@
     "t2i",
     "i2i"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -330,6 +353,8 @@
     "frameStep": 1,
     "frameOffset": 0,
     "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -459,7 +484,7 @@
     }
    ],
    "partsBytes": 2482711380,
-   "downloads": 24223,
+   "downloads": 25916,
    "updatedAt": "2026-04-14T23:56:23.000Z",
    "score": null,
    "scores": {},
@@ -471,7 +496,7 @@
    "engine": "sd",
    "name": "Qwen Image 2.1",
    "maker": "Alibaba · Qwen",
-   "about": "긴 글과 한글 · 한자 같은 글자를 그림에 넣는 데 강한 큰 모델입니다. 20단계로 그려 느린 편이고, 연구용 라이선스입니다(상업적 이용 제한).",
+   "about": "이 목록에서 평가 점수가 가장 높은 모델입니다. 긴 글과 한글 · 한자 같은 글자를 그림에 넣는 데 강하고, 그림을 넣어 말로 고치는 것도 됩니다. 단계가 많아 느린 편이고, 연구용 라이선스입니다(상업적 이용 제한).",
    "license": "qwen-research",
    "url": "https://huggingface.co/leejet/Qwen-Image-2.1-GGUF",
    "recipe": "qwen-image-21",
@@ -489,8 +514,20 @@
    ],
    "tasks": [
     "t2i",
+    "edit",
     "i2i"
    ],
+   "quality": [
+    20,
+    30,
+    40
+   ],
+   "english": false,
+   "pick": {
+    "order": 1,
+    "use": "그림 그리기",
+    "why": "이 목록에서 사람들이 매긴 점수가 가장 높습니다. 한글로 적어도 알아듣고, 그림 속 글자도 잘 씁니다."
+   },
    "sound": false,
    "features": [
     "cache",
@@ -507,7 +544,7 @@
    "defaults": {
     "width": 1024,
     "height": 1024,
-    "steps": 20,
+    "steps": 30,
     "cfg": 6,
     "sampler": "euler",
     "scheduler": "",
@@ -518,6 +555,8 @@
     "frameStep": 1,
     "frameOffset": 0,
     "fixedFps": 0,
+    "maxRefs": 3,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -589,6 +628,15 @@
      "sha256": "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2"
     },
     {
+     "slot": "llm_vision",
+     "label": "그림을 읽는 파일 (고치기용)",
+     "category": "text_encoders",
+     "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+     "path": "mmproj-Qwen3VL-8B-Instruct-F16.gguf",
+     "size": 1159029824,
+     "sha256": "ca524100ebf825c9a870db1c580d03879e0da0ab2541697e2458e64891cf9d38"
+    },
+    {
      "slot": "vae",
      "label": "VAE",
      "category": "vae",
@@ -598,25 +646,33 @@
      "sha256": "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"
     }
    ],
-   "partsBytes": 5703294488,
-   "downloads": 336206,
+   "partsBytes": 6862324312,
+   "downloads": 398204,
    "updatedAt": "2026-11-14T11:43:10.000Z",
    "score": {
     "board": "t2i",
     "rating": 1227,
-    "rank": 24,
-    "votes": 17744,
+    "rank": 25,
+    "votes": 17742,
     "name": "Qwen-Image-2.1",
-    "date": "2026-12-08"
+    "date": "2026-12-16"
    },
    "scores": {
     "t2i": {
      "board": "t2i",
      "rating": 1227,
-     "rank": 24,
-     "votes": 17744,
+     "rank": 25,
+     "votes": 17742,
      "name": "Qwen-Image-2.1",
-     "date": "2026-12-08"
+     "date": "2026-12-16"
+    },
+    "edit": {
+     "board": "edit",
+     "rating": 1363,
+     "rank": 25,
+     "votes": 37851,
+     "name": "Qwen-Image-2.1",
+     "date": "2026-12-16"
     }
    },
    "unavailable": ""
@@ -627,7 +683,7 @@
    "engine": "sd",
    "name": "Qwen Image 2.1 Turbo",
    "maker": "Alibaba · Qwen",
-   "about": "Qwen Image 2.1 을 8단계로 줄인 빠른 판입니다. 연구용 라이선스입니다(상업적 이용 제한).",
+   "about": "Qwen Image 2.1 을 8단계로 줄인 빠른 판입니다. 그림을 넣어 말로 고치는 것도 됩니다. 연구용 라이선스입니다(상업적 이용 제한).",
    "license": "qwen-research",
    "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
    "recipe": "qwen-image-21-turbo",
@@ -638,8 +694,12 @@
    ],
    "tasks": [
     "t2i",
+    "edit",
     "i2i"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -666,6 +726,8 @@
     "frameStep": 1,
     "frameOffset": 0,
     "fixedFps": 0,
+    "maxRefs": 3,
+    "refTag": false,
     "fixedSteps": 8
    },
    "variants": [
@@ -689,6 +751,15 @@
      "sha256": "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2"
     },
     {
+     "slot": "llm_vision",
+     "label": "그림을 읽는 파일 (고치기용)",
+     "category": "text_encoders",
+     "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+     "path": "mmproj-Qwen3VL-8B-Instruct-F16.gguf",
+     "size": 1159029824,
+     "sha256": "ca524100ebf825c9a870db1c580d03879e0da0ab2541697e2458e64891cf9d38"
+    },
+    {
      "slot": "vae",
      "label": "VAE",
      "category": "vae",
@@ -698,11 +769,645 @@
      "sha256": "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"
     }
    ],
-   "partsBytes": 5703294488,
-   "downloads": 9796041,
+   "partsBytes": 6862324312,
+   "downloads": 10821061,
    "updatedAt": "2026-10-29T23:54:55.000Z",
    "score": null,
    "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "chroma1-hd",
+   "kind": "image",
+   "engine": "sd",
+   "name": "Chroma1-HD",
+   "maker": "lodestones",
+   "about": "28단계로 차근차근 그리는 모델입니다. 사진 같은 그림과 여러 그림체에 두루 강하고 \"빼고 싶은 것\"을 잘 듣습니다. LMArena 에서 평가한 적이 없어 순위에는 들어가지 않습니다. 영어로 적어야 합니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/lodestones/Chroma1-HD",
+   "recipe": "chroma",
+   "checked": "run",
+   "arena": [],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_K_M",
+    "Q5_K_S",
+    "Q4_K_M",
+    "Q4_K_S",
+    "Q4_0"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "quality": [
+    16,
+    28,
+    40
+   ],
+   "english": true,
+   "pick": {
+    "order": 2,
+    "use": "사진 · 그림체",
+    "why": "제작자의 다른 앱 ChromaMotion 이 쓰는 모델과 설정(28단계 · CFG 3.5) 그대로입니다. 영어로 적어 주세요."
+   },
+   "sound": false,
+   "features": [
+    "cache",
+    "cache_dit",
+    "flow_shift",
+    "img2img",
+    "lora",
+    "mask_image",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 28,
+    "cfg": 3.5,
+    "sampler": "euler",
+    "scheduler": "beta",
+    "flowShift": null,
+    "negative": "blur, low quality, watermark, distorted details"
+   },
+   "limits": {
+    "sizeMultiple": 8,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
+    "fixedSteps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "Chroma1-HD-Q2_K.gguf",
+     "size": 3414855840,
+     "sha256": "7cb8e4c31045e2e1c57966b656f47d374e3078137ab47e3408318e9025241d74",
+     "more": [],
+     "bytes": 3414855840
+    },
+    {
+     "quant": "Q3_K_S",
+     "path": "Chroma1-HD-Q3_K_S.gguf",
+     "size": 4288975008,
+     "sha256": "a10e178f122213efa49d6c6ad3564b891adf756db61e3a62f9eaa73b4e70d14f",
+     "more": [],
+     "bytes": 4288975008
+    },
+    {
+     "quant": "Q4_0",
+     "path": "Chroma1-HD-Q4_0.gguf",
+     "size": 5432053920,
+     "sha256": "1aa9f3c059a415320bb9b8b6231ea14e118df26653b5bb937c92e00cf0cc127e",
+     "more": [],
+     "bytes": 5432053920
+    },
+    {
+     "quant": "Q4_K_S",
+     "path": "Chroma1-HD-Q4_K_S.gguf",
+     "size": 5432053920,
+     "sha256": "4443db48850a45bb7f163a0582ea0e9f9d449db1aa56632c8572515e8e83acc8",
+     "more": [],
+     "bytes": 5432053920
+    },
+    {
+     "quant": "Q4_K_M",
+     "path": "Chroma1-HD-Q4_K_M.gguf",
+     "size": 5566533792,
+     "sha256": "086f561e371d442b82b2c3689149da75046754c62a35293932cda397fc2bf9d2",
+     "more": [],
+     "bytes": 5566533792
+    },
+    {
+     "quant": "Q4_1",
+     "path": "Chroma1-HD-Q4_1.gguf",
+     "size": 5969973408,
+     "sha256": "75dead227ce05ec9955a1540c5d164611800da969a45a169aa02082216b5ab13",
+     "more": [],
+     "bytes": 5969973408
+    },
+    {
+     "quant": "Q5_0",
+     "path": "Chroma1-HD-Q5_0.gguf",
+     "size": 6507892896,
+     "sha256": "a3cb54718f13aa249f2b04bc348f59896785cd05c9b40e337a5f1481df133dea",
+     "more": [],
+     "bytes": 6507892896
+    },
+    {
+     "quant": "Q5_K_S",
+     "path": "Chroma1-HD-Q5_K_S.gguf",
+     "size": 6507892896,
+     "sha256": "db423e0026e7a70996e467ce2717cfa53fa338f2016f6efb94a150e95fe3bed4",
+     "more": [],
+     "bytes": 6507892896
+    },
+    {
+     "quant": "Q5_K_M",
+     "path": "Chroma1-HD-Q5_K_M.gguf",
+     "size": 6650777760,
+     "sha256": "1fed865d923ae85e01f91bede250dd7040408168e5ea4f63db6f0e0195079351",
+     "more": [],
+     "bytes": 6650777760
+    },
+    {
+     "quant": "Q5_1",
+     "path": "Chroma1-HD-Q5_1.gguf",
+     "size": 7045812384,
+     "sha256": "74b82b05759c99114b0f6ad58f488961ef2b46962667862154e0f650bb29c545",
+     "more": [],
+     "bytes": 7045812384
+    },
+    {
+     "quant": "Q6_K",
+     "path": "Chroma1-HD-Q6_K.gguf",
+     "size": 7650971808,
+     "sha256": "53d3619d77acfa8ee78c700cca1eb45a6c856e6d9563301140a3a04957657379",
+     "more": [],
+     "bytes": 7650971808
+    },
+    {
+     "quant": "Q8_0",
+     "path": "Chroma1-HD-Q8_0.gguf",
+     "size": 9735409824,
+     "sha256": "8c8d66177bfc584573dd21584399ebc1f00bde60acbbc48ac3cc8f58f10c6094",
+     "more": [],
+     "bytes": 9735409824
+    }
+   ],
+   "parts": [
+    {
+     "slot": "t5xxl",
+     "label": "글 인코더 (T5-XXL)",
+     "category": "text_encoders",
+     "repo": "comfyanonymous/flux_text_encoders",
+     "path": "t5xxl_fp8_e4m3fn_scaled.safetensors",
+     "size": 5157348688,
+     "sha256": "a498f0485dc9536735258018417c3fd7758dc3bccc0a645feaa472b34955557a"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE",
+     "category": "vae",
+     "repo": "Comfy-Org/Z-Image-Turbo",
+     "path": "split_files/vae/ae.safetensors",
+     "size": 335304388,
+     "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
+    }
+   ],
+   "partsBytes": 5492653076,
+   "downloads": 83835,
+   "updatedAt": "2025-09-17T18:47:36.000Z",
+   "score": null,
+   "scores": {},
+   "unavailable": ""
+  },
+  {
+   "id": "qwen-image-2512",
+   "kind": "image",
+   "engine": "sd",
+   "name": "Qwen Image 2512",
+   "maker": "Alibaba · Qwen",
+   "about": "Qwen Image 의 2025년 12월 판입니다. 한글로 적어도 알아듣고, 상업적으로도 자유롭게 쓸 수 있습니다. 모델이 커서(20B) 그래픽카드 메모리가 넉넉해야 합니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/Qwen/Qwen-Image-2512",
+   "recipe": "qwen-image",
+   "checked": "docs",
+   "arena": [
+    "Qwen-Image (2512)"
+   ],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_K_M",
+    "Q5_K_S",
+    "Q4_K_M",
+    "Q4_K_S",
+    "Q4_0",
+    "Q3_K_M"
+   ],
+   "tasks": [
+    "t2i",
+    "i2i"
+   ],
+   "quality": [
+    20,
+    30,
+    50
+   ],
+   "english": false,
+   "pick": null,
+   "sound": false,
+   "features": [
+    "cache",
+    "cache_dit",
+    "flow_shift",
+    "img2img",
+    "lora",
+    "mask_image",
+    "preview",
+    "preview_tae",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 30,
+    "cfg": 4,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": 3
+   },
+   "limits": {
+    "sizeMultiple": 8,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
+    "fixedSteps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "qwen-image-2512-Q2_K.gguf",
+     "size": 7737166368,
+     "sha256": "2d50776a528ad3e29e01441f36fe97467652b09f2c3ddb5c342cee678ab55f34",
+     "more": [],
+     "bytes": 7737166368
+    },
+    {
+     "quant": "Q3_K_M",
+     "path": "qwen-image-2512-Q3_K_M.gguf",
+     "size": 9012955680,
+     "sha256": "3c9d3d83e0cd5729ef10e75cf1be9168d3565f855881b8697e07eeaf55d4f2d2",
+     "more": [],
+     "bytes": 9012955680
+    },
+    {
+     "quant": "Q3_K_S",
+     "path": "qwen-image-2512-Q3_K_S.gguf",
+     "size": 9279482400,
+     "sha256": "f75867eab8f683248ad539bab0c9c931fe9deed66f8caf11f001bff15675e26e",
+     "more": [],
+     "bytes": 9279482400
+    },
+    {
+     "quant": "Q4_0",
+     "path": "qwen-image-2512-Q4_0.gguf",
+     "size": 11852773920,
+     "sha256": "7835880e53ef12f335396917799e3e97eb4f0d6fcc29424e6847173c7c67cdcd",
+     "more": [],
+     "bytes": 11852773920
+    },
+    {
+     "quant": "Q4_K_S",
+     "path": "qwen-image-2512-Q4_K_S.gguf",
+     "size": 12322974240,
+     "sha256": "d0599c73ce5ac83458497d3758596e6d7ca2a83203fea034de2b65e52dfd8d33",
+     "more": [],
+     "bytes": 12322974240
+    },
+    {
+     "quant": "Q4_1",
+     "path": "qwen-image-2512-Q4_1.gguf",
+     "size": 12843678240,
+     "sha256": "c7c6e609f81d0014a4fce66d63189101034583c1323c4855ebe9f76e56a70e65",
+     "more": [],
+     "bytes": 12843678240
+    },
+    {
+     "quant": "Q4_K_M",
+     "path": "qwen-image-2512-Q4_K_M.gguf",
+     "size": 13299575328,
+     "sha256": "134aa66a4cb27b46e7528486a37d87736a03e48cea6ba88e5de2068543ec6bcc",
+     "more": [],
+     "bytes": 13299575328
+    },
+    {
+     "quant": "Q5_K_S",
+     "path": "qwen-image-2512-Q5_K_S.gguf",
+     "size": 14298184224,
+     "sha256": "11404689c287be4f497704e177c6a2d3dc94cf7bf3ce79c6358877c0011d4355",
+     "more": [],
+     "bytes": 14298184224
+    },
+    {
+     "quant": "Q5_0",
+     "path": "qwen-image-2512-Q5_0.gguf",
+     "size": 14400813600,
+     "sha256": "688cf477f2c0b0d8164242df5f309b9ffa2477ca4ea2386e1c0b9d2b423fe13e",
+     "more": [],
+     "bytes": 14400813600
+    },
+    {
+     "quant": "Q5_1",
+     "path": "qwen-image-2512-Q5_1.gguf",
+     "size": 15391717920,
+     "sha256": "3e252432cd7ea8cb421503cd2aeb449b36407b6b1e336cd9b00f3e6726077a47",
+     "more": [],
+     "bytes": 15391717920
+    },
+    {
+     "quant": "Q5_K_M",
+     "path": "qwen-image-2512-Q5_K_M.gguf",
+     "size": 15395441184,
+     "sha256": "2accd8aee680ae760bad9db5bf45a54ab336910a4716c77de515c24525b2213f",
+     "more": [],
+     "bytes": 15395441184
+    },
+    {
+     "quant": "Q6_K",
+     "path": "qwen-image-2512-Q6_K.gguf",
+     "size": 17948936736,
+     "sha256": "05f541bf5c61590fe59cc0e9d9dfa7f75fa8042ab1ff47f22323f782e056d3d9",
+     "more": [],
+     "bytes": 17948936736
+    },
+    {
+     "quant": "Q8_0",
+     "path": "qwen-image-2512-Q8_0.gguf",
+     "size": 22354590240,
+     "sha256": "be8144b3c6983dec6c6c3fe8c383d41ce92ed0bf40f288ebb8fd403d02cdab76",
+     "more": [],
+     "bytes": 22354590240
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen2.5-VL 7B)",
+     "category": "text_encoders",
+     "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+     "path": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+     "size": 9384670680,
+     "sha256": "cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE",
+     "category": "vae",
+     "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+     "path": "split_files/vae/qwen_image_vae.safetensors",
+     "size": 253806246,
+     "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f"
+    }
+   ],
+   "partsBytes": 9638476926,
+   "downloads": 568770,
+   "updatedAt": "2026-10-29T10:37:34.000Z",
+   "score": {
+    "board": "t2i",
+    "rating": 1124,
+    "rank": 52,
+    "votes": 94998,
+    "name": "Qwen-Image (2512)",
+    "date": "2026-12-16"
+   },
+   "scores": {
+    "t2i": {
+     "board": "t2i",
+     "rating": 1124,
+     "rank": 52,
+     "votes": 94998,
+     "name": "Qwen-Image (2512)",
+     "date": "2026-12-16"
+    }
+   },
+   "unavailable": ""
+  },
+  {
+   "id": "qwen-image-edit-2511",
+   "kind": "image",
+   "engine": "sd",
+   "name": "Qwen Image Edit 2511",
+   "maker": "Alibaba · Qwen",
+   "about": "그림을 넣고 \"옷만 검은 재킷으로 바꿔 줘\"처럼 말로 고치는 모델입니다. 얼굴 · 구도 · 배경을 남기고 시킨 것만 바꿉니다. 한글로 적어도 됩니다. 그림을 새로 그리는 모델은 아닙니다.",
+   "license": "apache-2.0",
+   "url": "https://huggingface.co/Qwen/Qwen-Image-Edit-2511",
+   "recipe": "qwen-image-edit-2511",
+   "checked": "run",
+   "arena": [
+    "Qwen-Image-Edit (2511)"
+   ],
+   "prefer": [
+    "Q8_0",
+    "Q6_K",
+    "Q5_K_M",
+    "Q5_K_S",
+    "Q4_K_M",
+    "Q4_K_S",
+    "Q4_0",
+    "Q3_K_L",
+    "Q3_K_M"
+   ],
+   "tasks": [
+    "edit"
+   ],
+   "quality": [
+    12,
+    20,
+    40
+   ],
+   "english": false,
+   "pick": {
+    "order": 3,
+    "use": "그림 고치기",
+    "why": "제작자의 다른 앱 ChromaMotion 이 쓰는 모델입니다. 얼굴과 구도를 남기고 시킨 것만 바꿉니다."
+   },
+   "sound": false,
+   "features": [
+    "cache",
+    "cache_dit",
+    "flow_shift",
+    "img2img",
+    "img_cfg",
+    "lora",
+    "mask_image",
+    "preview",
+    "preview_tae",
+    "ref_images",
+    "vae_tiling"
+   ],
+   "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 20,
+    "cfg": 4,
+    "sampler": "euler",
+    "scheduler": "",
+    "flowShift": 3
+   },
+   "limits": {
+    "sizeMultiple": 8,
+    "frameStep": 1,
+    "frameOffset": 0,
+    "fixedFps": 0,
+    "maxRefs": 3,
+    "refTag": false,
+    "fixedSteps": 0
+   },
+   "variants": [
+    {
+     "quant": "Q2_K",
+     "path": "qwen-image-edit-2511-Q2_K.gguf",
+     "size": 7736355424,
+     "sha256": "088f48caa6a6a6049f30949579f0fe0a9ec98a95170c3bb5d5c0cd04e6610999",
+     "more": [],
+     "bytes": 7736355424
+    },
+    {
+     "quant": "Q3_K_S",
+     "path": "qwen-image-edit-2511-Q3_K_S.gguf",
+     "size": 9274468960,
+     "sha256": "09c10b8bc3fb24dbcd0b30a058f2d1bbbb4fda28241160552ad8f71101b182d7",
+     "more": [],
+     "bytes": 9274468960
+    },
+    {
+     "quant": "Q3_K_M",
+     "path": "qwen-image-edit-2511-Q3_K_M.gguf",
+     "size": 9920805472,
+     "sha256": "5631fd3a407880e1fb541dc47696628633c898565136c128d5a2741d4b84e9e9",
+     "more": [],
+     "bytes": 9920805472
+    },
+    {
+     "quant": "Q3_K_L",
+     "path": "qwen-image-edit-2511-Q3_K_L.gguf",
+     "size": 10581408352,
+     "sha256": "b11f4df3ce1d11e8462f1c15b669c4d3c60f6a4f014fcab9234706cd2cb78a19",
+     "more": [],
+     "bytes": 10581408352
+    },
+    {
+     "quant": "Q4_0",
+     "path": "qwen-image-edit-2511-Q4_0.gguf",
+     "size": 11852773984,
+     "sha256": "6ee1da2e39fd3acdf7b0d86a160273548346d45e4f8592def8d96f7514bef60e",
+     "more": [],
+     "bytes": 11852773984
+    },
+    {
+     "quant": "Q4_K_S",
+     "path": "qwen-image-edit-2511-Q4_K_S.gguf",
+     "size": 12466227808,
+     "sha256": "0eb6f323ab2bcbfee5cca60d2aad59071401a767895ea585c7cf2c72568dda24",
+     "more": [],
+     "bytes": 12466227808
+    },
+    {
+     "quant": "Q4_K_M",
+     "path": "qwen-image-edit-2511-Q4_K_M.gguf",
+     "size": 12842830432,
+     "sha256": "07951f61941a81e236cbd4a9b6f250d49626b3ba518f260135bf2e01a87cf1c8",
+     "more": [],
+     "bytes": 12842830432
+    },
+    {
+     "quant": "Q4_1",
+     "path": "qwen-image-edit-2511-Q4_1.gguf",
+     "size": 12843678304,
+     "sha256": "cd4cae9046085e1cea98f4a84fcdeb11debeca21775cf6f86d3976e703265c09",
+     "more": [],
+     "bytes": 12843678304
+    },
+    {
+     "quant": "Q5_K_S",
+     "path": "qwen-image-edit-2511-Q5_K_S.gguf",
+     "size": 14381017696,
+     "sha256": "53c43079396f1e7a3aeb78d5373f3f00ce0e380838331b434809e22758279d8e",
+     "more": [],
+     "bytes": 14381017696
+    },
+    {
+     "quant": "Q5_0",
+     "path": "qwen-image-edit-2511-Q5_0.gguf",
+     "size": 14400813664,
+     "sha256": "31e20aca40efe1f028e1ad94ba8cf72c048bb5b5a86dd0d71301598eda2b17dc",
+     "more": [],
+     "bytes": 14400813664
+    },
+    {
+     "quant": "Q5_1",
+     "path": "qwen-image-edit-2511-Q5_1.gguf",
+     "size": 15391717984,
+     "sha256": "fafa6e7e5c86f5d8d54c977c089b641d63cb9c346f3634d4c21910f75dd5284a",
+     "more": [],
+     "bytes": 15391717984
+    },
+    {
+     "quant": "Q5_K_M",
+     "path": "qwen-image-edit-2511-Q5_K_M.gguf",
+     "size": 15395662432,
+     "sha256": "7e5bf7f00b5e219a855641e7a10d5a8b2668423409718e92dfddd6542828f9b6",
+     "more": [],
+     "bytes": 15395662432
+    },
+    {
+     "quant": "Q6_K",
+     "path": "qwen-image-edit-2511-Q6_K.gguf",
+     "size": 17947757152,
+     "sha256": "5107c54a85d8e3ac76615612dee244268b53270d2091b525e325fc05cc84d8fd",
+     "more": [],
+     "bytes": 17947757152
+    },
+    {
+     "quant": "Q8_0",
+     "path": "qwen-image-edit-2511-Q8_0.gguf",
+     "size": 22354590304,
+     "sha256": "0bf71797bf27dac40e3d8c1dc344309cb53f2a08beed6a96120dd77164b3806f",
+     "more": [],
+     "bytes": 22354590304
+    }
+   ],
+   "parts": [
+    {
+     "slot": "llm",
+     "label": "글 인코더 (Qwen2.5-VL 7B)",
+     "category": "text_encoders",
+     "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+     "path": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+     "size": 9384670680,
+     "sha256": "cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4"
+    },
+    {
+     "slot": "vae",
+     "label": "VAE",
+     "category": "vae",
+     "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+     "path": "split_files/vae/qwen_image_vae.safetensors",
+     "size": 253806246,
+     "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f"
+    }
+   ],
+   "partsBytes": 9638476926,
+   "downloads": 1062667,
+   "updatedAt": "2026-10-29T10:15:39.000Z",
+   "score": {
+    "board": "edit",
+    "rating": 1233,
+    "rank": 47,
+    "votes": 471092,
+    "name": "Qwen-Image-Edit (2511)",
+    "date": "2026-12-16"
+   },
+   "scores": {
+    "edit": {
+     "board": "edit",
+     "rating": 1233,
+     "rank": 47,
+     "votes": 471092,
+     "name": "Qwen-Image-Edit (2511)",
+     "date": "2026-12-16"
+    }
+   },
    "unavailable": ""
   },
   {
@@ -724,6 +1429,9 @@
     "t2i",
     "i2i"
    ],
+   "quality": null,
+   "english": true,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -750,6 +1458,8 @@
     "frameStep": 1,
     "frameOffset": 0,
     "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -774,7 +1484,7 @@
     }
    ],
    "partsBytes": 334641162,
-   "downloads": 4720435,
+   "downloads": 4917685,
    "updatedAt": "2023-10-30T16:03:47.000Z",
    "score": null,
    "scores": {},
@@ -800,6 +1510,9 @@
     "t2i",
     "i2i"
    ],
+   "quality": null,
+   "english": true,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -826,6 +1539,8 @@
     "frameStep": 1,
     "frameOffset": 0,
     "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -848,7 +1563,7 @@
    ],
    "parts": [],
    "partsBytes": 0,
-   "downloads": 29659,
+   "downloads": 32860,
    "updatedAt": "2024-11-25T11:37:38.000Z",
    "score": null,
    "scores": {},
@@ -876,6 +1591,9 @@
     "t2i",
     "i2i"
    ],
+   "quality": null,
+   "english": true,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -902,6 +1620,8 @@
     "frameStep": 1,
     "frameOffset": 0,
     "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -948,7 +1668,7 @@
    ],
    "parts": [],
    "partsBytes": 0,
-   "downloads": 99476,
+   "downloads": 101499,
    "updatedAt": "2024-11-22T06:47:59.000Z",
    "score": null,
    "scores": {},
@@ -978,6 +1698,9 @@
     "t2v",
     "i2v"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -1005,6 +1728,8 @@
     "frameStep": 4,
     "frameOffset": 1,
     "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -1134,7 +1859,7 @@
     }
    ],
    "partsBytes": 5555279840,
-   "downloads": 788965,
+   "downloads": 985478,
    "updatedAt": "2025-07-31T14:34:56.000Z",
    "score": null,
    "scores": {},
@@ -1158,6 +1883,9 @@
    "tasks": [
     "t2v"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -1184,6 +1912,8 @@
     "frameStep": 4,
     "frameOffset": 1,
     "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -1217,8 +1947,8 @@
     }
    ],
    "partsBytes": 4399694198,
-   "downloads": 6695268,
-   "updatedAt": "2026-11-18T22:00:19.000Z",
+   "downloads": 7780734,
+   "updatedAt": "2026-12-22T10:21:42.000Z",
    "score": null,
    "scores": {},
    "unavailable": ""
@@ -1248,6 +1978,9 @@
    "tasks": [
     "t2v"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -1275,6 +2008,8 @@
     "frameStep": 4,
     "frameOffset": 1,
     "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -1521,24 +2256,24 @@
     }
    ],
    "partsBytes": 4399694198,
-   "downloads": 318088,
+   "downloads": 314656,
    "updatedAt": "2025-07-29T13:04:15.000Z",
    "score": {
     "board": "t2v",
     "rating": 1132,
-    "rank": 45,
+    "rank": 47,
     "votes": 10458,
     "name": "Wan 2.2 A14B",
-    "date": "2026-11-30"
+    "date": "2026-12-22"
    },
    "scores": {
     "t2v": {
      "board": "t2v",
      "rating": 1132,
-     "rank": 45,
+     "rank": 47,
      "votes": 10458,
      "name": "Wan 2.2 A14B",
-     "date": "2026-11-30"
+     "date": "2026-12-22"
     }
    },
    "unavailable": ""
@@ -1568,6 +2303,9 @@
    "tasks": [
     "i2v"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -1597,6 +2335,8 @@
     "frameStep": 4,
     "frameOffset": 1,
     "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -1809,24 +2549,24 @@
     }
    ],
    "partsBytes": 4399694198,
-   "downloads": 1492420,
+   "downloads": 1818348,
    "updatedAt": "2025-07-29T13:04:00.000Z",
    "score": {
     "board": "i2v",
-    "rating": 1171,
-    "rank": 46,
+    "rating": 1172,
+    "rank": 48,
     "votes": 27054,
     "name": "Wan 2.2 A14B",
-    "date": "2026-11-30"
+    "date": "2026-12-22"
    },
    "scores": {
     "i2v": {
      "board": "i2v",
-     "rating": 1171,
-     "rank": 46,
+     "rating": 1172,
+     "rank": 48,
      "votes": 27054,
      "name": "Wan 2.2 A14B",
-     "date": "2026-11-30"
+     "date": "2026-12-22"
     }
    },
    "unavailable": ""
@@ -1855,6 +2595,9 @@
     "t2v",
     "i2v"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -1883,6 +2626,8 @@
     "frameStep": 8,
     "frameOffset": 1,
     "fixedFps": 0,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -2021,7 +2766,7 @@
     }
    ],
    "partsBytes": 11196630482,
-   "downloads": 521671,
+   "downloads": 579277,
    "updatedAt": "2026-04-20T01:59:13.000Z",
    "score": null,
    "scores": {},
@@ -2052,8 +2797,12 @@
    ],
    "tasks": [
     "t2i",
+    "edit",
     "i2i"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -2079,6 +2828,8 @@
     "frameStep": 1,
     "frameOffset": 0,
     "fixedFps": 0,
+    "maxRefs": 9,
+    "refTag": true,
     "fixedSteps": 6
    },
    "variants": [
@@ -2176,24 +2927,32 @@
     }
    ],
    "partsBytes": 6289375816,
-   "downloads": 767119,
+   "downloads": 948069,
    "updatedAt": "2026-11-19T06:40:25.000Z",
    "score": {
     "board": "t2i",
     "rating": 1200,
-    "rank": 25,
-    "votes": 3307,
+    "rank": 26,
+    "votes": 3295,
     "name": "MiniMax H3-Image",
-    "date": "2026-12-08"
+    "date": "2026-12-16"
    },
    "scores": {
     "t2i": {
      "board": "t2i",
      "rating": 1200,
-     "rank": 25,
-     "votes": 3307,
+     "rank": 26,
+     "votes": 3295,
      "name": "MiniMax H3-Image",
-     "date": "2026-12-08"
+     "date": "2026-12-16"
+    },
+    "edit": {
+     "board": "edit",
+     "rating": 1358,
+     "rank": 27,
+     "votes": 5110,
+     "name": "MiniMax H3-Image",
+     "date": "2026-12-16"
     }
    },
    "unavailable": ""
@@ -2215,8 +2974,12 @@
    ],
    "tasks": [
     "t2i",
+    "edit",
     "i2i"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": false,
    "features": [
     "cache",
@@ -2242,6 +3005,8 @@
     "frameStep": 1,
     "frameOffset": 0,
     "fixedFps": 0,
+    "maxRefs": 9,
+    "refTag": true,
     "fixedSteps": 8
    },
    "variants": [
@@ -2275,7 +3040,7 @@
     }
    ],
    "partsBytes": 10679907184,
-   "downloads": 754872,
+   "downloads": 736419,
    "updatedAt": "2026-11-20T13:48:07.000Z",
    "score": null,
    "scores": {},
@@ -2305,6 +3070,9 @@
     "t2v",
     "i2v"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": true,
    "features": [
     "cache",
@@ -2333,6 +3101,8 @@
     "frameStep": 17,
     "frameOffset": 5,
     "fixedFps": 24,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -2375,32 +3145,32 @@
     }
    ],
    "partsBytes": 24031128328,
-   "downloads": 397602,
+   "downloads": 514505,
    "updatedAt": "2026-11-14T11:42:05.000Z",
    "score": {
     "board": "t2v",
-    "rating": 1456,
-    "rank": 11,
-    "votes": 39543,
+    "rating": 1453,
+    "rank": 14,
+    "votes": 49191,
     "name": "MiniMax H3",
-    "date": "2026-11-30"
+    "date": "2026-12-22"
    },
    "scores": {
     "t2v": {
      "board": "t2v",
-     "rating": 1456,
-     "rank": 11,
-     "votes": 39543,
+     "rating": 1453,
+     "rank": 14,
+     "votes": 49191,
      "name": "MiniMax H3",
-     "date": "2026-11-30"
+     "date": "2026-12-22"
     },
     "i2v": {
      "board": "i2v",
-     "rating": 1495,
-     "rank": 3,
-     "votes": 152480,
+     "rating": 1498,
+     "rank": 4,
+     "votes": 179080,
      "name": "MiniMax H3",
-     "date": "2026-11-30"
+     "date": "2026-12-22"
     }
    },
    "unavailable": ""
@@ -2429,6 +3199,9 @@
     "t2v",
     "i2v"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": true,
    "features": [
     "cache",
@@ -2457,6 +3230,8 @@
     "frameStep": 17,
     "frameOffset": 5,
     "fixedFps": 24,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -2539,7 +3314,7 @@
     }
    ],
    "partsBytes": 10933933808,
-   "downloads": 3814214,
+   "downloads": 3538793,
    "updatedAt": "2026-10-16T12:52:16.000Z",
    "score": null,
    "scores": {},
@@ -2569,6 +3344,9 @@
     "t2v",
     "i2v"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": true,
    "features": [
     "cache",
@@ -2597,6 +3375,8 @@
     "frameStep": 17,
     "frameOffset": 5,
     "fixedFps": 24,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 6
    },
    "variants": [
@@ -2679,7 +3459,7 @@
     }
    ],
    "partsBytes": 10933933808,
-   "downloads": 733947,
+   "downloads": 503523,
    "updatedAt": "2026-11-14T09:27:03.000Z",
    "score": null,
    "scores": {},
@@ -2709,6 +3489,9 @@
     "t2v",
     "r2v"
    ],
+   "quality": null,
+   "english": false,
+   "pick": null,
    "sound": true,
    "features": [
     "cache",
@@ -2739,6 +3522,8 @@
     "frameStep": 17,
     "frameOffset": 5,
     "fixedFps": 24,
+    "maxRefs": 0,
+    "refTag": false,
     "fixedSteps": 0
    },
    "variants": [
@@ -2821,7 +3606,7 @@
     }
    ],
    "partsBytes": 18915224328,
-   "downloads": 3814214,
+   "downloads": 3538793,
    "updatedAt": "2026-10-16T12:52:16.000Z",
    "score": null,
    "scores": {},

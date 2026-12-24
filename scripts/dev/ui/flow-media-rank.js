@@ -60,21 +60,32 @@
   // ---------- 이미지: 점수순 ----------
   await goKind('image', 8);
   const cat = (await window.api.media.catalog()).data;
-  const scored = cat.items.filter((i) => i.kind === 'image' && i.score).sort((a, b) => b.score.rating - a.score.rating);
-  const unscored = cat.items.filter((i) => i.kind === 'image' && !i.score);
-  check('이미지: 제목이 "이미지 모델 순위"이고 무엇으로 줄을 세웠는지 적는다', /이미지 모델 순위/.test(text($('.sec:last-child .sec-head'))) && /LMArena 점수가 높은 순/.test(text($('.sec:last-child .sec-sub'))), text($('.sec:last-child .sec-head')));
-  check('이미지: 점수가 있는 모델이 점수가 높은 순으로 위에, 없는 모델은 그 뒤에 원래 순서로', scored.length >= 3 && rowIds().join(',') === [...scored, ...unscored].map((i) => i.id).join(','), rowIds());
+  const images = cat.items.filter((i) => i.kind === 'image');
+  const N = images.length;
+  const scored = images.filter((i) => i.score && i.score.board === 't2i').sort((a, b) => b.score.rating - a.score.rating);
+  const editOnly = images.filter((i) => i.score && i.score.board !== 't2i'); // 고치기만 하는 모델: 점수의 판이 달라 그리기 순위에 넣지 않는다
+  const unscored = images.filter((i) => !i.score);
+  const rated = [...scored, ...editOnly];
+  check('이미지: 제목이 "이미지 모델 순위"이고 무엇으로 줄을 세웠는지 적는다', /이미지 모델 순위/.test(text($('.home-main > .sec:last-child .sec-head'))) && /LMArena 점수가 높은 순/.test(text($('.home-main > .sec:last-child .sec-sub'))), text($('.home-main > .sec:last-child .sec-head')));
+  check('이미지: 점수가 있는 모델이 점수가 높은 순으로 위에, 없는 모델은 그 뒤에 원래 순서로', scored.length >= 3 && rowIds().join(',') === [...scored, ...images.filter((i) => !scored.includes(i))].map((i) => i.id).join(','), rowIds());
   check('순위 번호는 점수가 있는 모델에만(없으면 –)', scored.every((i, n) => rank(i.id) === String(n + 1)) && unscored.every((i) => rank(i.id) === '–'), rowIds().map((id) => rank(id)));
   check('점수 꼬리표: 몇 점인지, 없으면 "평가 없음"', scored.every((i) => new RegExp('LMArena ' + i.score.rating).test($('.score-tag', row(i.id)).textContent)) && unscored.every((i) => /평가 없음/.test(text($('.score-none', row(i.id))))), text(row(scored[0].id)));
+  check('고치기만 하는 모델: 점수를 보여 주되 그리기 순위에는 넣지 않고 까닭을 적는다', editOnly.length >= 1 && editOnly.every((i) => rank(i.id) === '–' && /그림 고치기/.test(text($('.score-tag', row(i.id)))) && /판의 것이라/.test($('.rec-rank', row(i.id)).title)), editOnly.map((i) => text(row(i.id)).slice(0, 80)));
+  $('.task-chips [data-task=edit]').click();
+  await w(200);
+  const byEdit = images.filter((i) => i.scores && i.scores.edit).sort((a, b) => b.scores.edit.rating - a.scores.edit.rating);
+  check('[그림 고치기]만 볼 때는 고치기 점수로 줄을 세운다', byEdit.length >= 3 && rowIds().slice(0, byEdit.length).join(',') === byEdit.map((i) => i.id).join(',') && byEdit.every((i, n) => rank(i.id) === String(n + 1) && text($('.score-tag', row(i.id))).includes(String(i.scores.edit.rating))) && /그림 고치기 판/.test($('.home-main > .sec:last-child .sec-sub').title), rowIds());
+  $('.task-chips [data-task=all]').click();
+  await w(200);
   const tip = $('.score-tag', row(scored[0].id)).title;
   check('점수 설명: 어느 판 · 어떤 이름 · 전체 몇 위 · 발표 날짜', /글 → 이미지 판/.test(tip) && tip.includes(scored[0].score.name) && /전체 \d+위/.test(tip) && /\d{4}-\d{2}-\d{2} 발표/.test(tip), tip);
   check('점수 없는 모델의 설명: 다른 모델의 점수를 끌어다 쓰지 않는다고 적는다', /끌어다 쓰지 않습니다/.test($('.score-none', row(unscored[0].id)).title));
 
   // ---------- 이름 검색 ----------
   await type('qwen');
-  check('이름 검색: 치는 대로 걸러진다', rowIds().length === 2 && rowIds().every((id) => /qwen/.test(id)), rowIds());
+  check('이름 검색: 치는 대로 걸러진다', rowIds().length === 4 && rowIds().every((id) => /qwen/.test(id)), rowIds());
   check('검색해도 순위 번호는 그대로다', rank('qwen-image-21') === '1' && rank('qwen-image-21-turbo') === '–');
-  check('검색 칸: 지우기 단추와 강조, 요약 줄에 검색어', !$('.rec-search-clear').hidden && $('.rec-search').classList.contains('on') && /2개 \/ 전체 10개/.test(text($('.facet-summary'))) && /이름 · qwen/.test(text($('.facet-summary'))), text($('.facet-summary')));
+  check('검색 칸: 지우기 단추와 강조, 요약 줄에 검색어', !$('.rec-search-clear').hidden && $('.rec-search').classList.contains('on') && /4개 \/ 전체 13개/.test(text($('.facet-summary'))) && /이름 · qwen/.test(text($('.facet-summary'))), text($('.facet-summary')));
   check('검색 칸의 초점과 글자가 그대로다', document.activeElement === search() && search().value === 'qwen');
   await type('QWEN image 2.1 turbo');
   check('낱말을 띄어 쓰면 모두 들어 있는 모델만', rowIds().join(',') === 'qwen-image-21-turbo', rowIds());
@@ -84,11 +95,11 @@
   check('맞는 것이 없으면 알려 주고 풀 수 있다', $$('.media-rec').length === 0 && /에 맞는 이미지 모델이 없습니다/.test(text($('.rec-list'))) && !!$('[data-act=clear-all]'), text($('.rec-list')));
   $('[data-act=clear-all]').click();
   await w(200);
-  check('모두 풀기: 전부 다시 보이고 검색 칸이 빈다', rowIds().length === 10 && search().value === '' && $('.rec-search-clear').hidden && !$('.facet-summary'));
+  check('모두 풀기: 전부 다시 보이고 검색 칸이 빈다', rowIds().length === N && search().value === '' && $('.rec-search-clear').hidden && !$('.facet-summary'));
   await type('flux');
   search().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await w(200);
-  check('Esc 로 검색어를 지운다', search().value === '' && rowIds().length === 10);
+  check('Esc 로 검색어를 지운다', search().value === '' && rowIds().length === N);
   document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyF', key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
   check('Ctrl+F 로 검색 칸에 간다', document.activeElement === search());
 
@@ -96,14 +107,14 @@
   check('필터 판은 접혀 있다가 단추로 편다', !$('.facets') && $('[data-act=filter-toggle]').getAttribute('aria-expanded') === 'false');
   await openFilters();
   check('필터 묶음 넷(내 PC에서 · 받는 양 · 라이선스 · 순위 자료)', $$('.facet-label').map((e) => e.textContent).join(',') === '내 PC에서,받는 양,라이선스,순위 자료', $$('.facet-label').map((e) => e.textContent));
-  check('선택지 옆 숫자: 점수 있음 ' + scored.length + ' · 평가 없음 ' + unscored.length, fcount(facet('basis:scored')) === scored.length && fcount(facet('basis:none')) === unscored.length, [fcount(facet('basis:scored')), fcount(facet('basis:none'))]);
+  check('선택지 옆 숫자: 점수 있음 ' + scored.length + ' · 평가 없음 ' + unscored.length, fcount(facet('basis:scored')) === rated.length && fcount(facet('basis:none')) === unscored.length, [fcount(facet('basis:scored')), fcount(facet('basis:none'))]);
   const nFree = cat.items.filter((i) => i.kind === 'image' && ['apache-2.0', 'mit'].includes(i.license)).length;
-  check('라이선스 숫자가 목록과 맞는다', fcount(facet('lic:free')) === nFree && fcount(facet('lic:free')) + fcount(facet('lic:terms')) + fcount(facet('lic:nc')) === 10, [fcount(facet('lic:free')), fcount(facet('lic:terms')), fcount(facet('lic:nc'))]);
+  check('라이선스 숫자가 목록과 맞는다', fcount(facet('lic:free')) === nFree && fcount(facet('lic:free')) + fcount(facet('lic:terms')) + fcount(facet('lic:nc')) === N, [fcount(facet('lic:free')), fcount(facet('lic:terms')), fcount(facet('lic:nc'))]);
   facet('basis:scored').click();
   await w(200);
-  check('조건 하나: 점수 있는 모델만', rowIds().join(',') === scored.map((i) => i.id).join(',') && facet('basis:scored').getAttribute('aria-pressed') === 'true', rowIds());
-  check('필터 단추에 고른 수, 요약 줄에 조건', /1/.test(text($('[data-act=filter-toggle] .seg-count'))) && /순위 자료 · LMArena 점수 있음/.test(text($('.facet-summary'))) && new RegExp(scored.length + '개 / 전체 10개').test(text($('.facet-summary'))), text($('.facet-summary')));
-  const freeInScored = scored.filter((i) => ['apache-2.0', 'mit'].includes(i.license)).length;
+  check('조건 하나: 점수 있는 모델만', rowIds().join(',') === rated.map((i) => i.id).join(',') && facet('basis:scored').getAttribute('aria-pressed') === 'true', rowIds());
+  check('필터 단추에 고른 수, 요약 줄에 조건', /1/.test(text($('[data-act=filter-toggle] .seg-count'))) && /순위 자료 · LMArena 점수 있음/.test(text($('.facet-summary'))) && new RegExp(rated.length + '개 / 전체 ' + N + '개').test(text($('.facet-summary'))), text($('.facet-summary')));
+  const freeInScored = rated.filter((i) => ['apache-2.0', 'mit'].includes(i.license)).length;
   check('다른 묶음의 숫자는 고른 조건 안에서 센다', fcount(facet('lic:free')) === freeInScored && fcount(facet('basis:none')) === unscored.length, [fcount(facet('lic:free')), freeInScored]);
   facet('lic:free').click();
   await w(200);
@@ -111,8 +122,8 @@
   facet('lic:nc').click();
   await w(200);
   // 점수 있는 것 가운데 '조건부 이용'(예: MiniMax H3 Image)은 빠진다
-  const freeOrNc = scored.filter((i) => window.MediaFacets.licenseClass(i.license) !== 'terms').length;
-  check('같은 묶음에서 둘을 고르면 하나라도 맞는 것', rowIds().length === freeOrNc && freeOrNc < scored.length, rowIds());
+  const freeOrNc = rated.filter((i) => window.MediaFacets.licenseClass(i.license) !== 'terms').length;
+  check('같은 묶음에서 둘을 고르면 하나라도 맞는 것', rowIds().length === freeOrNc && freeOrNc < rated.length, rowIds());
   await type('z-image');
   check('검색어도 조건 위에 겹친다', rowIds().join(',') === 'z-image-turbo' && /이름 · z-image/.test(text($('.facet-summary'))), rowIds());
   $('[data-sel="q"]').click();
@@ -142,7 +153,7 @@
   await w(200);
   check('조건 모두 풀기: 하는 일 칩은 그대로 두고 필터만 푼다', !$('.facet-summary') && $('.task-chips [data-task=i2i]').classList.contains('on') && $$('.fopt.on').length === 0);
   await clearAll();
-  check('전체로 돌아온다', rowIds().length === 10);
+  check('전체로 돌아온다', rowIds().length === N);
 
   // ---------- 영상 ----------
   await goKind('video', 5);
@@ -157,7 +168,7 @@
 
   // ---------- 소리 ----------
   await goKind('audio', 14);
-  check('소리: 순위 번호 · 점수 꼬리표가 없고, 순위가 아니라고 적는다', $$('.rec-rank').length === 0 && $$('.score-tag, .score-none').length === 0 && /순위가 없습니다/.test(text($('.media-home'))) && /소리 모델 목록/.test(text($('.sec:last-child .sec-head'))));
+  check('소리: 순위 번호 · 점수 꼬리표가 없고, 순위가 아니라고 적는다', $$('.rec-rank').length === 0 && $$('.score-tag, .score-none').length === 0 && /순위가 없습니다/.test(text($('.media-home'))) && /소리 모델 목록/.test(text($('.home-main > .sec:last-child .sec-head'))));
   await openFilters();
   check('소리: 필터에 "순위 자료" 묶음이 없다', $$('.facet-label').map((e) => e.textContent).join(',') === '내 PC에서,받는 양,라이선스', $$('.facet-label').map((e) => e.textContent));
   await type('받아쓰기');

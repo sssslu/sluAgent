@@ -3488,3 +3488,175 @@ audio {
 .chat.dropping .drop-hint {
   display: flex;
 }
+
+/* ---------- 이미지: 제작자 추천 · 그림 고치기 ---------- */
+.pick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 12px;
+}
+.pick-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+}
+.pick-use {
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.pick-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 650;
+}
+.pick-why {
+  flex: 1;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.pick-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.pick-card .actions {
+  margin-top: 4px;
+}
+.edit-mode {
+  margin-bottom: 8px;
+}
+.lang-note {
+  margin: -4px 0 12px;
+}
+.vision-missing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.vision-missing > div {
+  flex: 1;
+}
+span.ref-tag {
+  cursor: default;
+}
+
+/* ---------- 대화 화면: 모델 줄 · 여러 모델의 탭 ---------- */
+.model-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  overflow-x: auto;
+}
+.model-strip::-webkit-scrollbar {
+  height: 0;
+}
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  max-width: 270px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.model-chip:hover {
+  color: var(--text);
+  border-color: var(--dim);
+}
+.model-chip.on {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+.model-chip.add {
+  background: transparent;
+  border-style: dashed;
+}
+.chip-count {
+  min-width: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 17px;
+  text-align: center;
+}
+.tab-model {
+  flex: none;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: 11px;
+}
+.scope {
+  display: flex;
+  gap: 2px;
+  margin: 14px 4px 8px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+.scope-btn {
+  flex: 1;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.scope-btn.on {
+  background: var(--panel-3);
+  color: var(--text);
+}
+.session-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.other-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 56vh;
+  overflow: auto;
+}
+.other-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.other-row > .ellipsis {
+  flex: 1;
+  min-width: 0;
+}

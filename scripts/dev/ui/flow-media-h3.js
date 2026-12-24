@@ -223,7 +223,7 @@
   await until(() => card('sd/minimax-h3-image/Q4_0'), 60000);
   $('[data-act=open]', card('sd/minimax-h3-image/Q4_0')).click();
   await until(() => $('.studio') && f('steps'));
-  check('H3 Image: 1024×1024 · 6단계 고정 · 그림을 넣어 고칠 수 있다', f('width').value === '1024' && f('steps').value === '6' && f('steps').disabled === true && !!$('[data-act=pick-init]'), [f('width').value, f('steps').value, f('steps').disabled]);
+  check('H3 Image: 1024×1024 · 6단계 고정 · 그림을 넣어 고칠 수 있다', f('width').value === '1024' && f('steps').value === '6' && f('steps').disabled === true && !!$('[data-act=pick-ref]') && $('[data-mode=edit]').classList.contains('on'), [f('width').value, f('steps').value, f('steps').disabled]);
   setVal(f('prompt'), '빨간 사과');
   setVal(f('seed'), '3');
   go().click();

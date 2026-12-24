@@ -4,7 +4,7 @@
     "kind": "image",
     "name": "Z-Image Turbo",
     "maker": "Alibaba · Tongyi-MAI",
-    "about": "8단계 만에 그리는 빠른 모델입니다. 사진 같은 그림과 글자 넣기에 강하고, 그래픽카드 메모리가 4GB 정도여도 돌아갑니다.",
+    "about": "8단계 만에 그리는 빠른 모델입니다. 사진 같은 그림과 글자 넣기에 강하고, 그래픽카드 메모리가 4GB 정도여도 돌아갑니다. \"빼고 싶은 것\"은 듣지 않습니다.",
     "license": "apache-2.0",
     "url": "https://huggingface.co/leejet/Z-Image-Turbo-GGUF",
     "recipe": "z-image-turbo",
@@ -52,7 +52,7 @@
     "kind": "image",
     "name": "FLUX.2 Klein 4B",
     "maker": "Black Forest Labs",
-    "about": "4단계 만에 그리는 작고 빠른 모델입니다. 그림을 넣어 고치는 것도 됩니다.",
+    "about": "4단계 만에 그리는 작고 빠른 모델입니다. 그림을 넣어 말로 고치는 것도 됩니다. 빠른 대신 세부 묘사는 큰 모델보다 떨어집니다.",
     "license": "apache-2.0",
     "url": "https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF",
     "recipe": "flux2-klein-4b",
@@ -137,7 +137,7 @@
     "kind": "image",
     "name": "Qwen Image 2.1",
     "maker": "Alibaba · Qwen",
-    "about": "긴 글과 한글 · 한자 같은 글자를 그림에 넣는 데 강한 큰 모델입니다. 20단계로 그려 느린 편이고, 연구용 라이선스입니다(상업적 이용 제한).",
+    "about": "이 목록에서 평가 점수가 가장 높은 모델입니다. 긴 글과 한글 · 한자 같은 글자를 그림에 넣는 데 강하고, 그림을 넣어 말로 고치는 것도 됩니다. 단계가 많아 느린 편이고, 연구용 라이선스입니다(상업적 이용 제한).",
     "license": "qwen-research",
     "url": "https://huggingface.co/leejet/Qwen-Image-2.1-GGUF",
     "recipe": "qwen-image-21",
@@ -157,6 +157,13 @@
         "path": "Qwen3VL-8B-Instruct-Q4_K_M.gguf"
       },
       {
+        "slot": "llm_vision",
+        "label": "그림을 읽는 파일 (고치기용)",
+        "category": "text_encoders",
+        "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+        "path": "mmproj-Qwen3VL-8B-Instruct-F16.gguf"
+      },
+      {
         "slot": "vae",
         "label": "VAE",
         "category": "vae",
@@ -165,7 +172,8 @@
       }
     ],
     "params": {
-      "cfg": 6
+      "cfg": 6,
+      "steps": 30
     },
     "prefer": [
       "Q8_0",
@@ -178,14 +186,25 @@
     "checked": "docs",
     "arena": [
       "Qwen-Image-2.1"
-    ]
+    ],
+    "quality": [
+      20,
+      30,
+      40
+    ],
+    "pick": {
+      "order": 1,
+      "use": "그림 그리기",
+      "why": "이 목록에서 사람들이 매긴 점수가 가장 높습니다. 한글로 적어도 알아듣고, 그림 속 글자도 잘 씁니다."
+    },
+    "maxRefs": 3
   },
   {
     "id": "qwen-image-21-turbo",
     "kind": "image",
     "name": "Qwen Image 2.1 Turbo",
     "maker": "Alibaba · Qwen",
-    "about": "Qwen Image 2.1 을 8단계로 줄인 빠른 판입니다. 연구용 라이선스입니다(상업적 이용 제한).",
+    "about": "Qwen Image 2.1 을 8단계로 줄인 빠른 판입니다. 그림을 넣어 말로 고치는 것도 됩니다. 연구용 라이선스입니다(상업적 이용 제한).",
     "license": "qwen-research",
     "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
     "recipe": "qwen-image-21-turbo",
@@ -205,6 +224,13 @@
         "path": "Qwen3VL-8B-Instruct-Q4_K_M.gguf"
       },
       {
+        "slot": "llm_vision",
+        "label": "그림을 읽는 파일 (고치기용)",
+        "category": "text_encoders",
+        "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+        "path": "mmproj-Qwen3VL-8B-Instruct-F16.gguf"
+      },
+      {
         "slot": "vae",
         "label": "VAE",
         "category": "vae",
@@ -216,7 +242,185 @@
     "prefer": [
       "INT8"
     ],
-    "checked": "docs"
+    "checked": "docs",
+    "maxRefs": 3
+  },
+  {
+    "id": "chroma1-hd",
+    "kind": "image",
+    "name": "Chroma1-HD",
+    "maker": "lodestones",
+    "about": "28단계로 차근차근 그리는 모델입니다. 사진 같은 그림과 여러 그림체에 두루 강하고 \"빼고 싶은 것\"을 잘 듣습니다. LMArena 에서 평가한 적이 없어 순위에는 들어가지 않습니다. 영어로 적어야 합니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/lodestones/Chroma1-HD",
+    "recipe": "chroma",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "silveroxides/Chroma1-HD-GGUF",
+      "dir": "",
+      "match": "^Chroma1-HD-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "t5xxl",
+        "label": "글 인코더 (T5-XXL)",
+        "category": "text_encoders",
+        "repo": "comfyanonymous/flux_text_encoders",
+        "path": "t5xxl_fp8_e4m3fn_scaled.safetensors"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE",
+        "category": "vae",
+        "repo": "Comfy-Org/Z-Image-Turbo",
+        "path": "split_files/vae/ae.safetensors"
+      }
+    ],
+    "params": {
+      "steps": 28,
+      "cfg": 3.5,
+      "scheduler": "beta",
+      "negative": "blur, low quality, watermark, distorted details"
+    },
+    "quality": [
+      16,
+      28,
+      40
+    ],
+    "english": true,
+    "pick": {
+      "order": 2,
+      "use": "사진 · 그림체",
+      "why": "제작자의 다른 앱 ChromaMotion 이 쓰는 모델과 설정(28단계 · CFG 3.5) 그대로입니다. 영어로 적어 주세요."
+    },
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_K_M",
+      "Q5_K_S",
+      "Q4_K_M",
+      "Q4_K_S",
+      "Q4_0"
+    ],
+    "checked": "run"
+  },
+  {
+    "id": "qwen-image-2512",
+    "kind": "image",
+    "name": "Qwen Image 2512",
+    "maker": "Alibaba · Qwen",
+    "about": "Qwen Image 의 2025년 12월 판입니다. 한글로 적어도 알아듣고, 상업적으로도 자유롭게 쓸 수 있습니다. 모델이 커서(20B) 그래픽카드 메모리가 넉넉해야 합니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/Qwen/Qwen-Image-2512",
+    "recipe": "qwen-image",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "unsloth/Qwen-Image-2512-GGUF",
+      "dir": "",
+      "match": "^qwen-image-2512-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen2.5-VL 7B)",
+        "category": "text_encoders",
+        "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+        "path": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE",
+        "category": "vae",
+        "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+        "path": "split_files/vae/qwen_image_vae.safetensors"
+      }
+    ],
+    "params": {
+      "steps": 30
+    },
+    "quality": [
+      20,
+      30,
+      50
+    ],
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_K_M",
+      "Q5_K_S",
+      "Q4_K_M",
+      "Q4_K_S",
+      "Q4_0",
+      "Q3_K_M"
+    ],
+    "checked": "docs",
+    "arena": [
+      "Qwen-Image (2512)"
+    ]
+  },
+  {
+    "id": "qwen-image-edit-2511",
+    "kind": "image",
+    "name": "Qwen Image Edit 2511",
+    "maker": "Alibaba · Qwen",
+    "about": "그림을 넣고 \"옷만 검은 재킷으로 바꿔 줘\"처럼 말로 고치는 모델입니다. 얼굴 · 구도 · 배경을 남기고 시킨 것만 바꿉니다. 한글로 적어도 됩니다. 그림을 새로 그리는 모델은 아닙니다.",
+    "license": "apache-2.0",
+    "url": "https://huggingface.co/Qwen/Qwen-Image-Edit-2511",
+    "recipe": "qwen-image-edit-2511",
+    "main": {
+      "slot": "diffusion_model",
+      "category": "diffusion_models",
+      "repo": "unsloth/Qwen-Image-Edit-2511-GGUF",
+      "dir": "",
+      "match": "^qwen-image-edit-2511-(Q[0-9A-Z_]+)\\.gguf$"
+    },
+    "parts": [
+      {
+        "slot": "llm",
+        "label": "글 인코더 (Qwen2.5-VL 7B)",
+        "category": "text_encoders",
+        "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+        "path": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
+      },
+      {
+        "slot": "vae",
+        "label": "VAE",
+        "category": "vae",
+        "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+        "path": "split_files/vae/qwen_image_vae.safetensors"
+      }
+    ],
+    "noText": true,
+    "maxRefs": 3,
+    "params": {},
+    "quality": [
+      12,
+      20,
+      40
+    ],
+    "pick": {
+      "order": 3,
+      "use": "그림 고치기",
+      "why": "제작자의 다른 앱 ChromaMotion 이 쓰는 모델입니다. 얼굴과 구도를 남기고 시킨 것만 바꿉니다."
+    },
+    "prefer": [
+      "Q8_0",
+      "Q6_K",
+      "Q5_K_M",
+      "Q5_K_S",
+      "Q4_K_M",
+      "Q4_K_S",
+      "Q4_0",
+      "Q3_K_L",
+      "Q3_K_M"
+    ],
+    "checked": "run",
+    "arena": [
+      "Qwen-Image-Edit (2511)"
+    ],
+    "visionInside": true
   },
   {
     "id": "sdxl",
@@ -250,7 +454,8 @@
     "prefer": [
       "FP16"
     ],
-    "checked": "docs"
+    "checked": "docs",
+    "english": true
   },
   {
     "id": "sd-turbo",
@@ -274,7 +479,8 @@
       "Q8_0",
       "F16"
     ],
-    "checked": "community"
+    "checked": "community",
+    "english": true
   },
   {
     "id": "sd15",
@@ -302,7 +508,8 @@
       "Q4_1",
       "Q4_0"
     ],
-    "checked": "run"
+    "checked": "run",
+    "english": true
   },
   {
     "id": "wan22-ti2v-5b",
@@ -596,7 +803,10 @@
     "checked": "community",
     "arena": [
       "MiniMax H3-Image"
-    ]
+    ],
+    "visionInside": true,
+    "maxRefs": 9,
+    "refTag": true
   },
   {
     "id": "p-h3-image",
@@ -634,7 +844,10 @@
     "prefer": [
       "INT8"
     ],
-    "checked": "docs"
+    "checked": "docs",
+    "visionInside": true,
+    "maxRefs": 9,
+    "refTag": true
   },
   {
     "id": "minimax-h3",

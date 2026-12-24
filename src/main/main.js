@@ -709,6 +709,18 @@ function registerIpc() {
     send('sessions:changed', { meta });
     return meta;
   });
+  // 같은 질문을 다른 모델에게: 대화의 앞부분을 그 모델의 새 대화로 옮긴다. 도구를 못 쓰는 모델이면 에이전트 · 웹 검색은 끈다
+  h('sessions:fork', async (id, model, count) => {
+    const name = String(model);
+    const caps = (await engine.show(name)).capabilities || []; // 설치되지 않은 모델이면 여기서 끝난다
+    const s = await sessions.fork(String(id), name, Number(count) || 0, (to, messages) => attachments.copyTo(String(id), to, messages));
+    if (!caps.includes('tools') && s.agent && (s.agent.enabled || s.agent.web)) {
+      s.agent = { ...s.agent, enabled: false, web: false };
+      await sessions.update(s.id, { agent: s.agent });
+    }
+    send('sessions:changed', { meta: sessions.metaOf(s) });
+    return s;
+  });
   h('sessions:remove', async (id) => {
     const c = chats.get(id);
     if (c) c.abort();

@@ -44,7 +44,7 @@
   check('대화 홈에 종류 전환이 있다', $$('.kind-tabs .seg-btn').map((b) => b.textContent).join(',') === '대화,이미지,영상,소리' && !!$('.rec-search-input'));
   $('.kind-tabs [data-kind=image]').click();
   await until(() => $$('.media-rec').length >= 8);
-  check('이미지 홈: 목록 10개', $$('.media-rec').length === 10, $$('.media-rec').length);
+  check('이미지 홈: 목록 13개', $$('.media-rec').length === 13, $$('.media-rec').length);
   check('이미지 홈: 고른 종류가 표시된다', $('.kind-tabs .seg-btn.on').dataset.kind === 'image');
   check('이미지 홈: 엔진 상태', /엔진 · stable-diffusion\.cpp/.test(text($('.status-chips'))), text($('.status-chips')));
   check('처음에는 설치된 모델이 없다', /아직 설치된 이미지 모델이 없습니다/.test(text($('.sec .empty'))), text($('.sec .empty')));

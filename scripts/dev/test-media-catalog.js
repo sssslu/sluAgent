@@ -21,6 +21,9 @@ const FAMILIES = [
   fam('img-b', 'image', 'z-image-turbo', ['FLUX.9 [tiny] 4B']),
   fam('img-closed', 'image', 'z-image-turbo', ['Closed One']), // 비공개 모델로 올라 있다
   fam('img-late', 'image', 'z-image-turbo', ['Late Model']), // 둘째 쪽(100번째 뒤)에 있다
+  fam('img-both', 'image', 'flux2-klein-4b', ['Model Both']), // 그리기도 하고 말로 고치기도 하는 모델(그림을 읽는 파일이 따로 필요 없다)
+  fam('img-edit', 'image', 'qwen-image-edit-2511', ['Model Edit'], { noText: true, visionInside: true, maxRefs: 3 }), // 고치기만 하는 모델
+  fam('img-novision', 'image', 'qwen-image-21', ['Model NoVision']), // 고치기에 쓰는 파일이 계열표에 없다
   fam('vid-t2v', 'video', 'wan21-t2v', ['Vid X']),
   fam('vid-i2v', 'video', 'wan22-i2v', ['Vid X'], { noText: true, extra: [] }),
   fam('vid-both', 'video', 'wan22-ti2v-5b', ['Vid Both']),
@@ -45,12 +48,16 @@ const BOARD = {
     row('flux.9 (tiny) 4b', 1030.2, 77),
     ...Array.from({ length: 104 }, (_, i) => row('Filler ' + i, 1000 - i, 100 + i)),
     row('Late Model', 700, 300),
+    row('Model Both', 900, 90),
+    row('Model NoVision', 800, 95),
   ],
+  image_edit: [row('Model Edit', 1233, 47), row('Model Both', 1187, 57), row('Model NoVision', 1363, 25), row('Model-A', 1100, 60)],
   text_to_video: [row('Vid X', 1132, 45, { leaderboard_publish_date: '2026-11-30' }), row('Vid Both', 1100, 50, { leaderboard_publish_date: '2026-11-30' })],
   image_to_video: [row('Vid X', 1171, 46, { leaderboard_publish_date: '2026-11-30' }), row('Vid Both', 1190, 40, { leaderboard_publish_date: '2026-11-30' })],
 };
 const seen = [];
 let failMode = false;
+let failBoard = ''; // 이 판만 받지 못하게 한다
 const arenaServer = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   seen.push(url);
@@ -58,7 +65,7 @@ const arenaServer = http.createServer((req, res) => {
     res.writeHead(status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(obj));
   };
-  if (failMode) return send(500, { error: 'down' });
+  if (failMode || (failBoard && url.searchParams.get('config') === failBoard)) return send(500, { error: 'down' });
   if (url.pathname !== '/filter' || url.searchParams.get('dataset') !== 'lmarena-ai/leaderboard-dataset' || url.searchParams.get('split') !== 'latest') return send(404, { error: 'not found' });
   const where = url.searchParams.get('where') || '';
   let rows = (BOARD[url.searchParams.get('config')] || []).slice();
@@ -96,7 +103,7 @@ const GB = 1e9;
     const data = await catalog.refresh();
     assert.strictEqual(data.version, catalog.VERSION);
     assert.strictEqual(data.arena.ok, true);
-    assert.deepStrictEqual(data.arena.dates, { t2i: '2026-12-08', t2v: '2026-11-30', i2v: '2026-11-30' });
+    assert.deepStrictEqual(data.arena.dates, { t2i: '2026-12-08', edit: '2026-12-08', t2v: '2026-11-30', i2v: '2026-11-30' });
     const a = byId(data, 'img-a');
     assert.deepStrictEqual(a.score, { board: 't2i', rating: 1227, rank: 24, votes: 1024, name: 'Model-A', date: '2026-12-08' });
     assert.strictEqual(byId(data, 'img-b').score.rating, 1030, '기호 · 대소문자가 달라도 같은 이름');
@@ -108,7 +115,14 @@ const GB = 1e9;
     // 요청에 조건이 들어 있다
     const q = seen.filter((u) => u.searchParams.get('config') === 'text_to_image');
     assert.ok(q.length >= 2 && q.every((u) => /"category"='overall'/.test(u.searchParams.get('where')) && /"license"<>'Proprietary'/.test(u.searchParams.get('where'))));
-    assert.ok(!seen.some((u) => u.searchParams.get('config') === 'image_edit'), '이미지 고치기 판은 쓰지 않는다');
+    // 고치기 점수는 말로 고칠 수 있는 모델에만, 그리기 점수와 따로 붙는다
+    const both = byId(data, 'img-both');
+    assert.deepStrictEqual([both.tasks, both.score.board, both.scores.edit.rating], [['t2i', 'edit', 'i2i'], 't2i', 1187]);
+    const ed = byId(data, 'img-edit');
+    assert.deepStrictEqual([ed.tasks, ed.score.board, ed.score.rating, ed.limits.maxRefs], [['edit'], 'edit', 1233, 3]);
+    const nv = byId(data, 'img-novision');
+    assert.deepStrictEqual([nv.tasks, Object.keys(nv.scores), nv.limits.maxRefs], [['t2i', 'i2i'], ['t2i'], 0], '그림을 읽는 파일이 없으면 고치기를 내세우지 않는다');
+    assert.deepStrictEqual(Object.keys(a.scores), ['t2i'], '고치지 못하는 모델에 고치기 점수를 붙이지 않는다');
   });
 
   await T.test('영상: 그 모델이 하는 일의 판 점수를 쓴다', async () => {
@@ -124,13 +138,24 @@ const GB = 1e9;
     assert.deepStrictEqual([both.score.board, both.score.rating, Object.keys(both.scores).sort()], ['t2v', 1100, ['i2v', 't2v']], '둘 다 하면 글 → 영상 점수가 순위에 쓰인다');
   });
 
+  await T.test('한 판만 못 받으면 그 판은 지난번 점수를 쓴다', async () => {
+    failBoard = 'text_to_video';
+    const data = await catalog.refresh();
+    failBoard = '';
+    assert.deepStrictEqual([data.arena.ok, data.arena.missing, data.arena.dates.t2v], [true, ['t2v'], '2026-11-30']);
+    assert.strictEqual(byId(data, 'vid-t2v').score.rating, 1132, '점수가 사라지면 안 된다');
+    assert.strictEqual(byId(data, 'vid-both').score.board, 't2v', '다른 판의 점수로 바뀌면 안 된다');
+    assert.strictEqual(byId(data, 'img-a').score.rating, 1227);
+    assert.strictEqual((await catalog.refresh()).arena.missing, undefined);
+  });
+
   await T.test('순위 자료를 못 받으면 지난번 점수를 그대로 쓰고, 목록은 새로 받는다', async () => {
     failMode = true;
     const data = await catalog.refresh();
     failMode = false;
     assert.strictEqual(data.arena.ok, false);
     assert.ok(/HTTP 500/.test(data.arena.error), data.arena.error);
-    assert.deepStrictEqual(data.arena.dates, { t2i: '2026-12-08', t2v: '2026-11-30', i2v: '2026-11-30' });
+    assert.deepStrictEqual(data.arena.dates, { t2i: '2026-12-08', edit: '2026-12-08', t2v: '2026-11-30', i2v: '2026-11-30' });
     assert.strictEqual(byId(data, 'img-a').score.rating, 1227);
     assert.strictEqual(byId(data, 'img-a-turbo').score, null);
     assert.strictEqual(byId(data, 'img-a').variants.length, 2);
@@ -152,8 +177,13 @@ const GB = 1e9;
 
   await T.test('줄 세우기: 점수가 높은 순, 점수 없는 모델은 뒤에 원래 순서대로, 순위는 점수 있는 것만', async () => {
     const data = catalog.cached();
-    const img = MF.sortByScore(data.items.filter((i) => i.kind === 'image'));
-    assert.deepStrictEqual(img.map((x) => [x.it.id, x.rank]), [['img-a', 1], ['img-b', 2], ['img-late', 3], ['img-plain', 0], ['img-a-turbo', 0], ['img-closed', 0]]);
+    const images = data.items.filter((i) => i.kind === 'image');
+    const img = MF.sortByScore(images, MF.boardFor('image', ''));
+    // 고치기만 하는 모델(1233점)이 그리기 1227점 위로 올라가지 않는다: 판이 다르면 견줄 수 없다
+    assert.deepStrictEqual(img.map((x) => [x.it.id, x.rank]), [['img-a', 1], ['img-b', 2], ['img-both', 3], ['img-novision', 4], ['img-late', 5], ['img-plain', 0], ['img-a-turbo', 0], ['img-closed', 0], ['img-edit', 0]]);
+    const edit = MF.sortByScore(images, MF.boardFor('image', 'edit')).filter((x) => x.rank);
+    assert.deepStrictEqual(edit.map((x) => [x.it.id, x.rank]), [['img-edit', 1], ['img-both', 2]], '고치기만 볼 때는 고치기 점수로');
+    assert.strictEqual(MF.boardFor('video', 't2v'), '');
     const vid = MF.sortByScore(data.items.filter((i) => i.kind === 'video'));
     assert.deepStrictEqual(vid.map((x) => [x.it.id, x.rank]), [['vid-i2v', 1], ['vid-t2v', 2], ['vid-both', 3]]);
     // 같은 점수면 원래 순서
@@ -226,7 +256,7 @@ const GB = 1e9;
     const c = MF.counts(rows, { ...MF.empty(), pc: ['fast'], lic: ['free'] }, G, 'image');
     assert.deepStrictEqual(c.pc, { fast: 1, slow: 0, no: 0 }, '라이선스 조건 안에서 센다');
     assert.deepStrictEqual(c.lic, { free: 1, terms: 1, nc: 1 }, '내 PC 조건 안에서 센다');
-    assert.deepStrictEqual(c.task, { '': 1, t2i: 1, i2i: 0 });
+    assert.deepStrictEqual(c.task, { '': 1, t2i: 1, edit: 0, i2i: 0 });
     const c2 = MF.counts(rows, { ...MF.empty(), q: 'alibaba' }, G, 'image');
     assert.deepStrictEqual([c2.task[''], c2.basis.scored, c2.basis.none, c2.size['10']], [2, 2, 0, 1]);
     // 저장해 둔 값이 이상해도 깨지지 않는다
@@ -254,10 +284,27 @@ const GB = 1e9;
       const f = real.find((x) => x.id === i.id);
       if (i.score) {
         assert.ok((f.arena || []).some((n) => arena.norm(n) === arena.norm(i.score.name)), `${i.id}: 점수의 이름이 계열표와 다르다`);
-        assert.ok(i.score.rating > 500 && i.score.rating < 2500 && ['t2i', 't2v', 'i2v'].includes(i.score.board));
-        assert.ok((i.kind === 'image') === (i.score.board === 't2i'));
+        assert.ok(i.score.rating > 500 && i.score.rating < 2500 && ['t2i', 'edit', 't2v', 'i2v'].includes(i.score.board));
+        assert.ok((i.kind === 'image') === ['t2i', 'edit'].includes(i.score.board));
       } else assert.ok(i.score === null);
     }
+    // 말로 고칠 수 있다고 내세우는 모델: 그림을 읽는 파일이 딸려 있거나(llm_vision) 글 인코더에 들어 있거나 필요 없는 레시피여야 한다
+    for (const i of seed.items.filter((x) => x.tasks.includes('edit'))) {
+      const f = real.find((x) => x.id === i.id);
+      const r = catalog.recipeOf(i.recipe);
+      assert.ok(r.features.includes('ref_images') && (!catalog.visionSlot(r) || f.visionInside || i.parts.some((p) => p.slot === 'llm_vision')), i.id);
+      assert.ok(i.limits.maxRefs >= 1, i.id);
+    }
+    const edits = seed.items.filter((x) => x.tasks.includes('edit')).map((x) => x.id);
+    for (const id of ['qwen-image-21', 'qwen-image-21-turbo', 'flux2-klein-4b', 'qwen-image-edit-2511']) assert.ok(edits.includes(id), id);
+    // 제작자 추천: 순서대로, 받을 수 있는 것. Chroma 는 ChromaMotion 과 같은 설정
+    const picks = seed.items.filter((x) => x.pick).sort((a, b) => a.pick.order - b.pick.order);
+    assert.deepStrictEqual(picks.map((x) => x.id), ['qwen-image-21', 'chroma1-hd', 'qwen-image-edit-2511']);
+    assert.ok(picks.every((x) => !x.unavailable && x.variants.length && x.pick.use && x.pick.why));
+    const chroma = picks[1];
+    assert.deepStrictEqual([chroma.defaults.steps, chroma.defaults.cfg, chroma.defaults.scheduler, chroma.english, chroma.quality], [28, 3.5, 'beta', true, [16, 28, 40]]);
+    assert.ok(/low quality/.test(chroma.defaults.negative));
+    assert.deepStrictEqual(picks[2].tasks, ['edit']);
     // MiniMax H3 계열: 전부 목록에 있고, 영상은 소리 포함, 줄인 판은 단계 수가 정해져 있다
     const by = (id) => seed.items.find((i) => i.id === id);
     for (const id of ['minimax-h3', 'minimax-h3-pruned', 'hyperflow-h3-flash', 'minimax-h3-ref2va-pruned']) {

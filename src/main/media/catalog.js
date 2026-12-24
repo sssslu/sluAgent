@@ -13,7 +13,7 @@ const { writeFileAtomic } = require('../atomic');
 
 const RECIPES = require('../../../assets/sd-recipes.json').recipes;
 const SEED_FILE = path.join(__dirname, '..', '..', '..', 'assets', 'media-seed.json');
-const VERSION = 3; // 2: 항목에 순위 점수(score · scores), 목록에 arena(순위 자료를 받은 때 · 발표 날짜)  3: 소리가 붙는 영상(sound) · 고정 단계(limits.fixedSteps) · 참고 그림(r2v)
+const VERSION = 4; // 4: 그림 고치기(edit)와 그 판의 점수 · 품질 단계(quality) · 제작자 추천(pick)  2: 항목에 순위 점수(score · scores), 목록에 arena(순위 자료를 받은 때 · 발표 날짜)  3: 소리가 붙는 영상(sound) · 고정 단계(limits.fixedSteps) · 참고 그림(r2v)
 const TTL_MS = 24 * 3600 * 1000;
 
 let cacheFile = null;
@@ -87,6 +87,21 @@ function fixedStepsOf(recipe) {
   return Array.isArray(s) && s.length >= 2 ? s.length - 1 : 0;
 }
 
+// 그림을 넣어 말로 고칠 수 있는가: 레시피가 참고 그림을 받고, 그림을 읽는 파일(llm_vision)이 따로 필요한 레시피면 그 파일이 딸려 있어야 한다.
+// 이 파일이 없으면 엔진은 참고 그림을 제대로 읽지 못한다(엔진 문서: "Vision weights are required").
+const visionSlot = (recipe) => ((recipe && recipe.slots) || []).some((s) => s.id === 'llm_vision');
+function canEdit(f, recipe) {
+  if (!f || f.kind !== 'image' || !((recipe && recipe.features) || []).includes('ref_images')) return false;
+  return !visionSlot(recipe) || !!f.visionInside || (f.parts || []).some((p) => p.slot === 'llm_vision');
+}
+const tasksOf = (f, recipe) => {
+  const feats = new Set((recipe && recipe.features) || []);
+  if (f.kind === 'video') return [...(f.noText ? [] : ['t2v']), ...(feats.has('init_image') ? ['i2v'] : []), ...(feats.has('ref_images') ? ['r2v'] : [])];
+  return [...(f.noText ? [] : ['t2i']), ...(canEdit(f, recipe) ? ['edit'] : []), ...(feats.has('img2img') && !f.noText ? ['i2i'] : [])];
+};
+// 계열표에만 적혀 있는 것(파일을 확인하지 않아도 안다)
+const extrasOf = (f) => ({ quality: f.quality || null, english: !!f.english, pick: f.pick || null });
+
 // 계열 하나 → 목록 항목. 파일을 못 찾으면 unavailable 에 까닭을 적는다(목록에서는 설치 단추를 막는다).
 async function buildItem(f, look) {
   const recipe = recipeOf(f.recipe);
@@ -104,7 +119,8 @@ async function buildItem(f, look) {
     checked: f.checked || '', // 'run' = 이 엔진으로 실제 돌려 봄, 'docs' = 엔진 문서가 가리키는 파일, 'community' = 문서에 없는 변환본
     arena: f.arena || [],
     prefer: f.prefer || [],
-    tasks: f.kind === 'video' ? [...(f.noText ? [] : ['t2v']), ...(feats.has('init_image') ? ['i2v'] : []), ...(feats.has('ref_images') ? ['r2v'] : [])] : ['t2i', ...(feats.has('img2img') ? ['i2i'] : [])],
+    tasks: tasksOf(f, recipe),
+    ...extrasOf(f), // quality: [빠르게, 표준, 높음] 단계 수, english: 영어만 알아듣는 모델, pick: 제작자 추천
     sound: f.kind === 'video' && (f.parts || []).some((p) => p.slot === 'audio_vae'), // 소리까지 함께 만드는 영상 모델
     features: [...feats],
     defaults: defaultsOf(recipe, f.params),
@@ -113,6 +129,8 @@ async function buildItem(f, look) {
       frameStep: (recipe && recipe.video && recipe.video.frame_step) || 1,
       frameOffset: (recipe && recipe.video && recipe.video.frame_offset) || 0,
       fixedFps: (recipe && recipe.video && recipe.video.fixed_fps) || 0,
+      maxRefs: f.maxRefs || (canEdit(f, recipe) ? 4 : 0), // 한 번에 넣을 수 있는 그림 수(그림 고치기)
+      refTag: !!f.refTag, // 글에서 <Picture 1> 처럼 부르는 모델
       fixedSteps: fixedStepsOf(recipe), // 레시피가 단계표(sigmas)를 정해 둔 모델은 단계 수를 바꿀 수 없다
     },
     variants: [],
@@ -200,8 +218,11 @@ async function attachScores(items, { log } = {}) {
   if (!arena.enabled()) return keep('');
   try {
     const data = await arena.fetchAll({ log });
-    for (const it of items) Object.assign(it, arena.scoreFor(it, data));
-    return arena.summary(data);
+    // 여러 판 가운데 일부만 받았으면 못 받은 판은 지난번 점수를 그대로 쓴다(예전에는 그 판의 점수가 조용히 사라져 순위가 뒤바뀌었다)
+    const byId = new Map(((prev && prev.items) || []).map((i) => [i.id, i]));
+    for (const it of items) Object.assign(it, arena.scoreFor(it, data, (byId.get(it.id) || {}).scores));
+    const sum = arena.summary(data);
+    return { ...sum, dates: { ...((prev && prev.arena && prev.arena.dates) || {}), ...sum.dates }, ...(data.missing.length ? { missing: data.missing } : {}) };
   } catch (e) {
     return keep(String((e && e.message) || e));
   }
@@ -219,7 +240,7 @@ function readJson(file) {
 // 계열표에서 빠진 항목은 버리고, 새로 생긴 계열은 아직 확인 전인 항목으로 넣는다
 function reconcile(data) {
   const byId = new Map(data.items.map((i) => [i.id, i]));
-  const items = families.map((f) => byId.get(f.id) || { id: f.id, kind: f.kind, engine: 'sd', name: f.name, maker: f.maker || '', about: f.about || '', license: f.license || '', url: f.url || '', recipe: f.recipe, tasks: [], features: [], defaults: defaultsOf(recipeOf(f.recipe), f.params), limits: { sizeMultiple: 8, frameStep: 1, frameOffset: 0, fixedFps: 0, fixedSteps: 0 }, variants: [], parts: [], partsBytes: 0, sound: false, unavailable: '아직 확인하지 못했습니다. [새로 고침]을 눌러 주세요.' });
+  const items = families.map((f) => byId.get(f.id) || { id: f.id, kind: f.kind, engine: 'sd', name: f.name, maker: f.maker || '', about: f.about || '', license: f.license || '', url: f.url || '', recipe: f.recipe, tasks: tasksOf(f, recipeOf(f.recipe)), ...extrasOf(f), features: [], defaults: defaultsOf(recipeOf(f.recipe), f.params), limits: { sizeMultiple: 8, maxRefs: 0, refTag: false, frameStep: 1, frameOffset: 0, fixedFps: 0, fixedSteps: 0 }, variants: [], parts: [], partsBytes: 0, sound: false, unavailable: '아직 확인하지 못했습니다. [새로 고침]을 눌러 주세요.' });
   return { ...data, items };
 }
 
@@ -265,4 +286,4 @@ function plan(it, quant) {
   return files;
 }
 
-module.exports = { init, cached, isStale, refresh, build, item, family, plan, recipeOf, listDir, lookup, defaultsOf, fixedStepsOf, TTL_MS, SEED_FILE, VERSION };
+module.exports = { init, cached, isStale, refresh, build, item, family, plan, recipeOf, canEdit, visionSlot, listDir, lookup, defaultsOf, fixedStepsOf, TTL_MS, SEED_FILE, VERSION };

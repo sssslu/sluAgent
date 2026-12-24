@@ -84,6 +84,7 @@ contextBridge.exposeInMainWorld('api', {
     get: (id) => call('sessions:get', id),
     create: (model, init) => call('sessions:create', model, init),
     update: (id, patch) => call('sessions:update', id, patch),
+    fork: (id, model, count) => call('sessions:fork', id, model, count),
     remove: (id) => call('sessions:remove', id),
   },
   chat: {

@@ -61,6 +61,7 @@ export function mountMediaHome(root, kind) {
   const statusBox = h('div', { class: 'status-chips' });
   const banner = h('div');
   const installedBox = h('div');
+  const pickBox = h('div');
   const listHead = h('div');
   const listBox = h('div', { class: 'rec-list' });
   const progressEls = new Map(); // 모델 id -> 진행 표시를 고치는 함수들
@@ -77,7 +78,7 @@ export function mountMediaHome(root, kind) {
       kindTabs(kind),
       h('div', { class: 'topbar-right' }, statusBox, settingsBtn)
     ),
-    h('main', { class: 'home-main' }, banner, h('section', { class: 'sec' }, installedBox), h('section', { class: 'sec' }, listHead, listBox))
+    h('main', { class: 'home-main' }, banner, h('section', { class: 'sec' }, installedBox), pickBox, h('section', { class: 'sec' }, listHead, listBox))
   );
   root.appendChild(view);
 
@@ -400,11 +401,13 @@ export function mountMediaHome(root, kind) {
   // 점수순으로 세운 줄 전부(거르기 전). rank 는 점수가 있는 모델만 매긴다.
   function allRows() {
     const have = haveRels();
-    return MF.sortByScore(items()).map(({ it, rank }) => ({ ...rowOf(it, have), rank }));
+    return MF.sortByScore(items(), MF.boardFor(kind, sel.task)).map(({ it, rank }) => ({ ...rowOf(it, have), rank }));
   }
   const applySel = (next) => {
+    const boardChanged = MF.boardFor(kind, next.task) !== MF.boardFor(kind, sel.task);
     sel = next;
     savePrefs();
+    if (boardChanged) renderListHead(); // 줄 세우는 판이 바뀌었다
     renderControls();
     renderList();
   };
@@ -412,7 +415,7 @@ export function mountMediaHome(root, kind) {
   // 순위 자료가 어느 판의 언제 것인지
   function scoreBasis() {
     const a = (M.catalog && M.catalog.arena) || null;
-    const boards = kind === 'image' ? ['t2i'] : ['t2v', 'i2v'];
+    const boards = kind === 'image' ? [MF.boardFor(kind, sel.task)] : ['t2v', 'i2v'];
     const dates = boards.map((bd) => a && a.dates && a.dates[bd]).filter(Boolean);
     const when = dates.length ? ' · ' + [...new Set(dates)].sort().pop() + ' 발표' : '';
     return { text: 'LMArena 점수가 높은 순', tip: 'LMArena(사람들이 두 결과 가운데 더 나은 쪽을 고르는 공개 평가)의 ' + boards.map((bd) => MF.BOARD_LABEL[bd]).join(' · ') + ' 판 점수' + when + '.\n점수가 없는 모델은 순위를 매기지 않고 뒤에 둡니다. 이 PC 의 사양은 순서에 쓰지 않습니다.' };
@@ -540,7 +543,8 @@ export function mountMediaHome(root, kind) {
 
   // 점수 꼬리표: 어느 판의 몇 점인지, 점수가 없으면 없다고 적는다
   function scoreNode(it) {
-    const s = it.score;
+    const board = MF.boardFor(kind, sel.task);
+    const s = (board && it.scores && it.scores[board]) || it.score;
     if (!s) return h('span', { class: 'tag mini score-none', title: 'LMArena 에 이 모델의 점수가 없습니다. 그래서 순위를 매기지 않고 점수가 있는 모델 뒤에 둡니다.\n(이름이 비슷한 다른 모델의 점수를 끌어다 쓰지 않습니다)' }, '평가 없음');
     const more = Object.values(it.scores || {})
       .filter((x) => x.board !== s.board)
@@ -550,7 +554,41 @@ export function mountMediaHome(root, kind) {
       { class: 'tag accent score-tag', title: 'LMArena ' + MF.BOARD_LABEL[s.board] + ' 판 "' + s.name + '" ' + s.rating + '점' + (s.rank ? ' · 비공개 모델까지 합친 전체 ' + s.rank + '위' : '') + (s.votes ? ' · 투표 ' + fmtCount(s.votes) + '번' : '') + (s.date ? ' · ' + s.date + ' 발표' : '') + more.join('') },
       'LMArena ',
       h('strong', null, String(s.rating)),
-      kind === 'video' ? h('span', { class: 'score-board' }, MF.BOARD_LABEL[s.board]) : null
+      kind === 'video' || (board && s.board !== board) ? h('span', { class: 'score-board' }, MF.BOARD_LABEL[s.board]) : null
+    );
+  }
+
+  // 제작자 추천: 순위와는 따로, 무엇을 하려는지에 따라 하나씩. 순위 자료에 없는 모델(Chroma)도 여기서 알린다
+  function renderPicks() {
+    clear(pickBox);
+    const list = items()
+      .filter((i) => i.pick)
+      .sort((a, b) => a.pick.order - b.pick.order);
+    if (!list.length) return;
+    const have = haveRels();
+    pickBox.appendChild(
+      h(
+        'section',
+        { class: 'sec picks' },
+        h('div', { class: 'sec-head' }, h('h2', null, '제작자 추천'), h('span', { class: 'sec-sub' }, '하려는 일에 맞춰 하나씩 골랐습니다. 순위와는 따로입니다.')),
+        h(
+          'div',
+          { class: 'pick-grid' },
+          list.map((it) => {
+            const row = rowOf(it, have);
+            const fit = row.fit ? MEDIA_FIT[row.fit] : null;
+            return h(
+              'div',
+              { class: 'pick-card' + (row.installed ? ' installed' : ''), 'data-pick': it.id },
+              h('div', { class: 'pick-use' }, it.pick.use),
+              h('div', { class: 'pick-name' }, it.name, row.v ? h('span', { class: 'quant' }, row.v.quant) : null),
+              h('div', { class: 'pick-why' }, it.pick.why),
+              h('div', { class: 'pick-meta' }, fit && !it.unavailable ? h('span', { class: 'tag ' + fit.cls, title: fit.tip + '\n(파일 크기로 셈한 어림입니다)' }, fit.label) : null, row.v && !row.installed ? h('span', { class: 'muted' }, '받는 양 ' + fmtBytes(row.download)) : null, LICENSE[it.license] ? h('span', { class: 'muted', title: LICENSE[it.license][1] }, LICENSE[it.license][0]) : null),
+              actionsOf(row)
+            );
+          })
+        )
+      )
     );
   }
 
@@ -559,6 +597,7 @@ export function mountMediaHome(root, kind) {
     for (const set of progressEls.values()) set.clear();
     progressEls.clear();
     renderInstalled();
+    if (M.catalog) renderPicks();
     if (!M.catalog) {
       listBox.appendChild(h('div', { class: 'empty' }, h('span', { class: 'spinner' }), ' 목록을 불러오는 중…'));
       return;
@@ -613,7 +652,7 @@ export function mountMediaHome(root, kind) {
         h(
           'div',
           { class: 'rec media-rec' + (isAudio ? ' no-rank' : '') + (row.installed ? ' installed' : '') + (row.fit === 'no' || it.unavailable ? ' unfit' : ''), 'data-item': it.id },
-          isAudio ? null : h('div', { class: 'rec-rank' + (row.rank ? '' : ' none'), title: row.rank ? 'LMArena 점수로 매긴 순위(이 목록 안에서)' : '점수가 없어 순위를 매기지 않았습니다' }, row.rank ? String(row.rank) : '–'),
+          isAudio ? null : h('div', { class: 'rec-rank' + (row.rank ? '' : ' none'), title: row.rank ? 'LMArena 점수로 매긴 순위(이 목록 안에서)' : it.score ? '이 모델의 점수는 ' + MF.BOARD_LABEL[it.score.board] + ' 판의 것이라 여기 순위에는 넣지 않았습니다. 위의 [' + MF.BOARD_LABEL[it.score.board] + ']를 누르면 그 판의 순위로 봅니다' : '점수가 없어 순위를 매기지 않았습니다' }, row.rank ? String(row.rank) : '–'),
           h(
             'div',
             { class: 'rec-body' },

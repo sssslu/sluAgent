@@ -22,6 +22,7 @@
   const TASKS = {
     image: [
       ['t2i', '글 → 이미지'],
+      ['edit', '그림 고치기'],
       ['i2i', '이미지 → 이미지'],
     ],
     video: [
@@ -43,7 +44,7 @@
   const TASK_LABEL = Object.fromEntries([].concat(...Object.values(TASKS)));
 
   // 순위 자료의 판 이름
-  const BOARD_LABEL = { t2i: '글 → 이미지', edit: '이미지 고치기', t2v: '글 → 영상', i2v: '이미지 → 영상' };
+  const BOARD_LABEL = { t2i: '글 → 이미지', edit: '그림 고치기', t2v: '글 → 영상', i2v: '이미지 → 영상' };
 
   // 라이선스를 세 갈래로 묶는다(거르기용. 정확한 조건은 라이선스 글을 봐야 한다)
   const LICENSE_CLASS = {
@@ -115,9 +116,17 @@
 
   // ---------- 줄 세우기 ----------
   const ratingOf = (it) => (it && it.score && isFinite(it.score.rating) ? Number(it.score.rating) : null);
-  // [{ it, rank }] — rank 는 점수가 있는 모델만 1부터, 없으면 0
-  function sortByScore(items) {
-    const list = (items || []).map((it, i) => ({ it, i, r: ratingOf(it) }));
+  // 이 판에서 받은 점수. 판이 다른 점수끼리는 견줄 수 없다(고치기 1233점이 그리기 1227점보다 나은 것이 아니다)
+  const ratingIn = (it, board) => {
+    if (!board) return ratingOf(it);
+    const s = (it && it.scores && it.scores[board]) || (it && it.score && (it.score.board || board) === board ? it.score : null);
+    return s && isFinite(s.rating) ? Number(s.rating) : null;
+  };
+  // 이미지 목록에서 줄을 세울 판: "그림 고치기"만 볼 때는 고치기 점수, 아니면 그리기 점수
+  const boardFor = (kind, task) => (kind === 'image' ? (task === 'edit' ? 'edit' : 't2i') : '');
+  // [{ it, rank }] — rank 는 (그 판의) 점수가 있는 모델만 1부터, 없으면 0
+  function sortByScore(items, board) {
+    const list = (items || []).map((it, i) => ({ it, i, r: ratingIn(it, board) }));
     list.sort((a, b) => (a.r === null ? (b.r === null ? a.i - b.i : 1) : b.r === null ? -1 : b.r - a.r || a.i - b.i));
     let n = 0;
     return list.map((x) => ({ it: x.it, rank: x.r === null ? 0 : ++n }));
@@ -214,5 +223,5 @@
     return out;
   }
 
-  return { TASKS, TASK_LABEL, BOARD_LABEL, SIZES, Q_MAX, groups, licenseClass, ratingOf, sortByScore, queryWords, matchesName, empty, shape, clean, toggle, matches, passes, counts, active };
+  return { TASKS, TASK_LABEL, BOARD_LABEL, SIZES, Q_MAX, groups, licenseClass, ratingOf, ratingIn, boardFor, sortByScore, queryWords, matchesName, empty, shape, clean, toggle, matches, passes, counts, active };
 });

@@ -131,8 +131,16 @@ async function fill(sessionId, messages, cache = new Map()) {
   return out;
 }
 
+// 다른 대화로 옮겨 갈 메시지들에 붙은 파일을 그 대화 폴더로 복사한다(원래 대화를 지워도 남게)
+async function copyTo(fromId, toId, messages) {
+  const files = messages.flatMap((m) => filesOf(m.attachments));
+  if (!files.length) return;
+  await fsp.mkdir(dirOf(toId), { recursive: true });
+  for (const f of files) await fsp.copyFile(fileOf(fromId, f), fileOf(toId, f)).catch(() => {});
+}
+
 async function removeAll(sessionId) {
   await fsp.rm(dirOf(sessionId), { recursive: true, force: true }).catch(() => {});
 }
 
-module.exports = { init, save, drop, read, texts, fill, removeAll, filesOf, hasMedia, hasFiles, MAX_ITEMS };
+module.exports = { init, save, drop, read, texts, fill, copyTo, removeAll, filesOf, hasMedia, hasFiles, MAX_ITEMS };

@@ -465,6 +465,18 @@ async function addModel(itemId, quant = 'Q8_0') {
     assert.strictEqual(j.status, 'error');
     assert.ok(/대화 모델이 답하는 중/.test(j.error), j.error);
     chat.busyNow = false;
+    // 시작은 했지만 아직 대화 모델을 내리는 중(엔진이 돌기 전)일 때도 가져가지 못한다
+    const unload = chat.unload;
+    chat.loadedNow = ['slow-model'];
+    chat.unload = async (n) => {
+      await sleep(400);
+      return unload.call(chat, n);
+    };
+    await media.generate({ model: KOKORO, mode: 'tts', text: 'x' });
+    await sleep(50);
+    await assert.rejects(() => media.yieldTo('chat'), (e) => e.code === 'busy' && /소리를 만드는 중/.test(e.message), '대화 모델을 내리는 사이에 대화가 메모리를 가져갔다');
+    chat.unload = unload;
+    assert.strictEqual((await finish()).status, 'done');
     // 소리를 만드는 중에는 대화가 메모리를 가져가지 못한다
     process.env.FAKE_AUDIO_MS = '700';
     await audio.stop();
