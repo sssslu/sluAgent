@@ -98,7 +98,7 @@
   await until(() => v && v.readyState >= 2 && v.videoWidth > 0, 8000);
   check('완료: 방금 만든 영상이 재생된다', !!v && v.videoWidth === 160 && v.videoHeight === 96 && v.controls === true, v && [v.readyState, v.videoWidth, v.error && v.error.message]);
   await until(() => $$('.gallery .thumb').length === 1, 8000);
-  check('완료: 만든 것 목록에 길이와 함께 나온다', $$('.gallery .thumb').length === 1 && /1\.1초/.test(text($('.gallery .thumb .thumb-badge'))) && /1개/.test(text($('.gallery-head'))), [text($('.gallery .thumb')), text($('.gallery-head'))]);
+  check('완료: 만든 것 목록에 길이와 함께 나온다', $$('.gallery .thumb').length === 1 && /1\.1초/.test(text($('.gallery .thumb .thumb-badge'))) && /전체.*1/.test(text($('.gal-tabs'))), [text($('.gallery .thumb')), text($('.gal-tabs'))]);
   const rec = (await window.api.media.outputs('video', { limit: 1 })).items[0];
   check('기록: 영상 · webm · 17프레임 · 16장/초 · 글 → 영상', rec && rec.kind === 'video' && rec.ext === 'webm' && rec.frames === 17 && rec.fps === 16 && rec.task === 't2v' && rec.seed === 11, rec && [rec.kind, rec.ext, rec.frames, rec.fps, rec.task, rec.seed]);
   check('이미지 결과와 섞이지 않는다', (await window.api.media.outputs('image', { limit: 1 })).items.every((o) => o.kind === 'image'));
@@ -111,6 +111,13 @@
   const vv = $('#modal-root .viewer-media video');
   await until(() => vv && vv.readyState >= 2, 5000);
   check('결과 보기: 영상이 재생된다', !!vv && vv.videoWidth === 160);
+  const was = vv.paused;
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+  await w(200);
+  check('결과 보기: Space 는 재생 · 멈춤이다(단추를 누르지 않는다)', vv.isConnected && vv.paused === !was && !!$('#modal-root .viewer'), [was, vv.paused]);
+  $('[data-act=star]', $('#modal-root')).click();
+  await until(() => $('#modal-root .viewer-star.on'), 3000);
+  check('즐겨찾기를 눌러도 영상이 처음으로 돌아가지 않는다', $('#modal-root .viewer-media video') === vv);
   modalBtn('이 설정으로 다시').click();
   await w(300);
   check('이 설정으로 다시: 프레임 · 시드가 채워진다', f('frames').value === '17' && f('seed').value === '11');
@@ -157,11 +164,11 @@
   // 지우기
   $$('.gallery .thumb')[0].click();
   await until(() => $('#modal-root .viewer'), 3000);
-  modalBtn('삭제').click();
-  await until(() => $$('#modal-root .modal').length === 2, 3000);
-  $$('#modal-root .modal')[1].querySelector('.btn.danger').click();
-  await until(() => $$('.gallery .thumb').length === 1 && !$('#modal-root .viewer'), 5000);
-  check('삭제: 목록에서 사라진다', $$('.gallery .thumb').length === 1);
+  modalBtn('휴지통으로').click();
+  await until(() => $$('.gallery .thumb').length === 1, 5000);
+  if (modalBtn('닫기')) modalBtn('닫기').click(); // 다음 것을 보여 주고 있다
+  await until(() => !$('#modal-root .viewer'), 3000);
+  check('휴지통으로: 목록에서 사라진다', $$('.gallery .thumb').length === 1);
 
   $('[data-act=back]').click();
   await until(() => $('.media-home'));

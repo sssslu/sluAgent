@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, Menu, nativeTheme, dialog, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, nativeTheme, nativeImage, clipboard, dialog, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -15,13 +15,18 @@ const recommend = require('./recommend');
 const migrate = require('./migrate');
 const hardware = require('./hardware');
 const media = require('./media');
+const { create: createBackground } = require('./background');
+const { copyFiles } = require('./clipfiles');
 const updater = require('./updater');
-const mediaRuntime = require('./media/runtime');
+const { cancel } = require('./abort');
 
 const isDev = process.argv.includes('--dev');
+const HIDDEN = process.argv.includes('--hidden'); // 창을 아예 띄우지 않고 돈다(자동 시험용 — 화면은 CDP 로 본다)
 let win = null;
 let lastKeyAt = 0; // 마지막으로 자판을 누른 때(글을 쓰는 중이면 앱 업데이트가 저절로 앱을 끄지 않게)
 let engineJob = false; // 대화 엔진 파일을 받는 중인가
+let closeTimer = null;
+let zipping = null; // ZIP 으로 묶는 중이면 { ctrl, job }
 let migrated = null; // 이번 실행에서 예전 프로필의 대화를 복사해 왔다면 그 결과(화면에 한 번 알린다)
 
 // 이미 켜져 있는데 한 번 더 켠 경우: 이쪽은 아무 일도 하지 않고 끝내고, 먼저 켜진 창을 앞으로 가져온다.
@@ -33,13 +38,12 @@ if (!primary) {
 } else {
   // 그래픽카드·RAM 을 알아내는 데 1~2초 걸린다. 창이 뜨기 전에 시작해 둔다.
   hardware.detect().catch(() => {});
-  app.on('second-instance', () => {
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    }
-  });
+  app.on('second-instance', () => background.show()); // 창을 닫고 만드는 중이었으면 그 창이 다시 나온다
 }
+// 알림이 이 앱의 이름으로 뜨게(설치 파일이 만든 바로가기의 이름과 같아야 한다)
+if (app.isPackaged) app.setAppUserModelId('local.sluagent.app');
+
+const background = createBackground({ window: () => win, quit: () => app.quit(), pause: () => media.control('pause'), quiet: HIDDEN });
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -63,10 +67,13 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      offscreen: HIDDEN,
     },
   });
   // --no-focus: 다른 창의 포커스를 빼앗지 않고 띄운다(자동 시험용)
-  win.once('ready-to-show', () => (process.argv.includes('--no-focus') ? win.showInactive() : win.show()));
+  win.once('ready-to-show', () => {
+    if (!HIDDEN) process.argv.includes('--no-focus') ? win.showInactive() : win.show();
+  });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown') lastKeyAt = Date.now();
@@ -80,6 +87,15 @@ function createWindow() {
       e.preventDefault();
       openExternal(url);
     }
+  });
+  // 만드는 중에 창을 닫으면 물어본다(창만 닫고 계속 만들지, 앱을 끌지). 화면이 대답하지 않으면 그냥 끈다
+  win.on('close', (e) => {
+    if (quitting || !background.working()) return;
+    e.preventDefault();
+    background.show(); // 작업 표시줄에서 닫으면 창이 최소화되어 있을 수 있다: 묻는 것이 보이게
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(() => app.quit(), 2500);
+    send('app:closing', {});
   });
   win.on('closed', () => {
     win = null;
@@ -174,6 +190,7 @@ function startVisionPull(name) {
 
 // ---------- 채팅 · 에이전트 ----------
 const chats = new Map(); // sessionId -> AbortController
+const turns = new Set(); // 돌고 있는 차례들(답을 저장하거나 이전 답을 되돌려 놓을 때까지)
 const approvals = new Map(); // callId -> { sessionId, resolve }
 const autoApprove = new Map(); // sessionId -> Set('write' | 'command' | 'web')  (앱을 끄면 초기화)
 const MAX_AGENT_STEPS = 30;
@@ -363,7 +380,7 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
   const toolSchema = useTools ? tools.schema(mode) : undefined;
   const ctx = { cwd: wantAgent ? s.agent.cwd : '', signal: ctrl.signal, deniedKeys: new Set(), allowed: new Set(tools.names(mode)), lastQuery: '', webKey, ...webContext(s) };
 
-  (async () => {
+  const turn = (async () => {
     let finalMsg = null;
     let lastStats = null;
     let error = null;
@@ -506,8 +523,22 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
     chats.delete(sessionId);
     for (const [callId, a] of approvals) if (a.sessionId === sessionId) approvals.delete(callId);
     send('chat:done', { sessionId, message: finalMsg, stats: lastStats, stopped: ctrl.signal.aborted, error, restored });
-  })();
+  })()
+    .catch(() => {})
+    .finally(() => turns.delete(turn));
+  turns.add(turn);
   return { ok: true, userMessage: regenerate ? null : s.messages[s.messages.length - 1], title: s.title, agent: wantAgent, web: wantWeb };
+}
+
+// 하던 일을 모두 멈추고 엔진(올려 둔 모델)을 내린다. 앱을 끝내기 전과 업데이트를 설치하기 전에 부른다.
+// 받던 파일은 취소(cancel)가 아니라 그냥 멈춘다: 남겨 두었다가 다음에 이어받는다.
+// 답하던 대화가 저장을 마칠 때까지 기다린다 — 예전에는 기다리지 않아서, "다시 생성"을 누르고 답이 나오기 전에 앱을 닫으면
+// 걷어 낸 이전 답을 되돌려 놓지 못하고 끝나 그 답이 사라졌다.
+async function stopWork() {
+  for (const c of chats.values()) c.abort();
+  for (const p of [...pulls.values(), ...visionPulls.values()]) p.ctrl.abort();
+  if (zipping) zipping.ctrl.abort(); // 반쯤 쓴 파일은 스스로 치운다
+  await Promise.allSettled([engine.shutdown(), media.shutdown(), zipping && zipping.job, ...turns]);
 }
 
 // ---------- 모델 순위 ----------
@@ -526,13 +557,34 @@ async function refreshRecs() {
   }
 }
 
+// 갤러리에 보일 작은 그림
+function shrinkImage(file, max) {
+  const img = nativeImage.createFromPath(file);
+  if (img.isEmpty()) return null;
+  const { width, height } = img.getSize();
+  const s = Math.min(1, max / Math.max(width, height));
+  return (s < 1 ? img.resize({ width: Math.round(width * s), height: Math.round(height * s), quality: 'good' }) : img).toJPEG(82);
+}
+
+// 파일 · 폴더를 고르는 창. 창을 띄우지 않는 시험에서는 환경 변수로 준 것을 고른 셈 친다
+async function askSave(name, filters) {
+  if (HIDDEN) return process.env.SLUAGENT_TEST_SAVE ? path.join(process.env.SLUAGENT_TEST_SAVE, name) : null;
+  const r = await dialog.showSaveDialog(win, { title: '다른 이름으로 저장', defaultPath: path.join(app.getPath('downloads'), name), filters });
+  return r.canceled || !r.filePath ? null : r.filePath;
+}
+async function askFolder(options) {
+  if (HIDDEN) return process.env.SLUAGENT_TEST_FOLDER || null;
+  const r = await dialog.showOpenDialog(win, { ...options, properties: ['openDirectory', ...(options.properties || [])] });
+  return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+}
+
 // 만든 결과(이미지 · 영상 · 소리)를 화면이 볼 수 있게 내주는 전용 주소. 결과 폴더 안의 파일만 내준다.
 // 영상 · 소리는 중간부터 재생할 수 있게 범위 요청(Range)을 받는다.
 protocol.registerSchemesAsPrivileged([{ scheme: media.outputs.SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 function registerMediaProtocol() {
   const { Readable } = require('stream');
   protocol.handle(media.outputs.SCHEME, async (request) => {
-    const hit = media.outputs.resolveUrl(request.url);
+    const hit = await media.outputs.open(request.url).catch(() => null);
     if (!hit) return new Response('not found', { status: 404 });
     let st;
     try {
@@ -622,7 +674,7 @@ function registerIpc() {
     return runEngineJob((o) => engine.runtime.install(o), '엔진을 설치했습니다');
   });
   h('engine:cancel', () => {
-    if (engineCtrl) engineCtrl.abort();
+    if (engineCtrl) cancel(engineCtrl);
     return true;
   });
   h('engine:checkUpdate', () => engine.checkUpdate());
@@ -679,7 +731,7 @@ function registerIpc() {
   h('models:show', (name) => engine.show(name));
   h('models:remove', async (name) => {
     const vp = visionPulls.get(name);
-    if (vp) vp.ctrl.abort();
+    if (vp) cancel(vp.ctrl);
     await engine.remove(name);
     return true;
   });
@@ -687,7 +739,7 @@ function registerIpc() {
   h('models:pull', (name) => startPull(String(name)));
   h('models:cancelPull', (name) => {
     const p = pulls.get(name);
-    if (p) p.ctrl.abort();
+    if (p) cancel(p.ctrl);
     return true;
   });
   h('models:pulls', () => [...pulls.values()].map(pullState));
@@ -742,7 +794,7 @@ function registerIpc() {
   h('vision:pull', (name) => startVisionPull(String(name)));
   h('vision:cancel', (name) => {
     const p = visionPulls.get(String(name));
-    if (p) p.ctrl.abort();
+    if (p) cancel(p.ctrl);
     return true;
   });
 
@@ -752,7 +804,6 @@ function registerIpc() {
     if (c) c.abort();
     return true;
   });
-  h('chat:active', () => [...chats.keys()]);
 
   // 에이전트: 승인 응답, 자동 승인 상태, 작업 폴더 선택
   h('agent:respond', (callId, decision) => {
@@ -765,16 +816,14 @@ function registerIpc() {
     autoApprove.delete(sessionId);
     return true;
   });
-  h('agent:tools', () => tools.DEFS.map((d) => ({ name: d.name, kind: d.kind })));
-  h('agent:pickFolder', async (current) => {
-    const r = await dialog.showOpenDialog(win, {
+  h('agent:pickFolder', (current) =>
+    askFolder({
       title: '에이전트 작업 폴더 선택',
       buttonLabel: '이 폴더에서 작업',
       defaultPath: current && fs.existsSync(current) ? current : app.getPath('documents'),
-      properties: ['openDirectory', 'createDirectory'],
-    });
-    return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
-  });
+      properties: ['createDirectory'],
+    })
+  );
 
   // 웹 검색 설정: 키는 화면으로 돌려보내지 않는다(있는지 여부만)
   h('web:status', () => settings.webStatus());
@@ -811,13 +860,13 @@ function registerIpc() {
   h('media:cancelEngine', (id) => media.cancelEngine(String(id)));
   h('media:reinstallEngine', (id) => media.reinstallEngine(String(id)));
   h('media:engineLog', (id) => media.engineLog(String(id)));
-  h('media:openFolder', async (which) => {
-    const dir = media.folderOf(String(which));
+  const openDir = async (dir) => {
     await fs.promises.mkdir(dir, { recursive: true });
     const err = await shell.openPath(dir);
     if (err) throw new Error(err);
     return true;
-  });
+  };
+  h('media:openFolder', (which) => openDir(media.folderOf(String(which))));
   h('media:catalog', () => media.getCatalog());
   h('media:refreshCatalog', () => media.refreshCatalog());
   h('media:models', (kind) => media.models(kind ? String(kind) : undefined));
@@ -850,22 +899,55 @@ function registerIpc() {
   h('media:loraPull', () => media.loraPullState());
   h('media:removeLora', (file) => media.removeLora(String(file)));
   h('media:generate', (payload) => media.generate(payload && typeof payload === 'object' ? payload : {}));
-  h('media:cancel', () => media.cancel());
-  h('media:job', () => media.job());
-  h('media:outputs', (kind, page) => media.listOutputs(kind, page));
-  h('media:removeOutput', (kind, id) => media.removeOutput(kind, id));
+  h('media:control', (action, id) => media.control(action, id)); // 대기열: pause · resume · skip · drop · clear · stop
+  h('media:state', () => ({ job: media.job(), queue: media.queue() }));
+  h('media:outputs', (kind, want) => media.listOutputs(kind, want));
+  h('media:outputIds', (kind, want) => media.outputIds(kind, want));
+  h('media:outputNear', (kind, id, want) => media.outputNear(kind, id, want));
+  h('media:mark', (kind, ids, patch) => media.markOutputs(kind, ids, patch));
+  h('media:purge', (kind, ids) => media.purgeOutputs(kind, ids));
+  h('media:sourceBytes', (kind, file) => media.sourceBytes(String(kind), file));
+  // 그림을 클립보드에(다른 프로그램에 바로 붙여넣는다)
+  h('media:copyImage', async (id) => {
+    const { file } = await media.outputFile('image', id);
+    const img = nativeImage.createFromPath(file);
+    if (img.isEmpty()) throw new Error('이 형식은 그림으로 복사하지 못합니다. 파일 복사를 써 보세요.');
+    if (!HIDDEN) clipboard.writeImage(img);
+    return img.getSize();
+  });
+  // 파일째 클립보드에(탐색기에서 Ctrl+V)
+  h('media:copyFiles', async (kind, ids) => {
+    const list = await media.outputFiles(kind, ids);
+    await copyFiles(list.map((x) => x.file), { dry: HIDDEN });
+    return list.length;
+  });
+  h('media:zip', async (kind, ids) => {
+    if (zipping) throw new Error('다른 ZIP 파일을 만드는 중입니다. 끝난 뒤에 다시 하세요.');
+    const now = new Date();
+    const name = `sluAgent-${{ image: '이미지', video: '영상', audio: '소리' }[kind] || kind}-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}.zip`;
+    const dest = await askSave(name, [{ name: 'ZIP', extensions: ['zip'] }]);
+    if (!dest || zipping) return null;
+    const ctrl = new AbortController();
+    send('media:zipping', { count: ids.length });
+    const job = media.zipOutputs(kind, ids, dest, ctrl.signal);
+    zipping = { ctrl, job };
+    try {
+      return { path: dest, count: await job };
+    } finally {
+      zipping = null;
+    }
+  });
+  // 이 PC 에 있는 모델 파일 가져오기
+  h('media:adoptPlaces', () => media.adoptPlaces());
+  h('media:adoptPick', () => askFolder({ title: '모델 파일이 있는 폴더 고르기', buttonLabel: '이 폴더에서 찾기' }));
+  h('media:adoptScan', (dir) => media.adoptScan(dir));
+  h('media:adoptRun', (keys) => media.adoptRun(keys));
   h('media:revealOutput', async (kind, id) => {
     const { file } = await media.outputFile(kind, id);
     shell.showItemInFolder(file);
     return true;
   });
-  h('media:openOutputs', async (kind) => {
-    const dir = media.outputs.KINDS.includes(kind) ? media.paths.outputsDir(kind) : media.paths.outputsRoot();
-    await fs.promises.mkdir(dir, { recursive: true });
-    const err = await shell.openPath(dir);
-    if (err) throw new Error(err);
-    return true;
-  });
+  h('media:openOutputs', (kind) => openDir(media.outputs.KINDS.includes(kind) ? media.paths.outputsDir(kind) : media.paths.outputsRoot()));
   // 결과 파일을 통째로 화면에 건넨다 — 앱이 직접 풀어서 재생하는 형식(AVI)에 쓴다
   h('media:outputBytes', async (kind, id) => {
     const { file } = await media.outputFile(kind, id);
@@ -875,10 +957,9 @@ function registerIpc() {
   });
   h('media:exportOutput', async (kind, id) => {
     const { rec, file } = await media.outputFile(kind, id);
-    const r = await dialog.showSaveDialog(win, { title: '다른 이름으로 저장', defaultPath: path.join(app.getPath('downloads'), rec.file), filters: [{ name: rec.ext.toUpperCase(), extensions: [rec.ext] }] });
-    if (r.canceled || !r.filePath) return null;
-    await fs.promises.copyFile(file, r.filePath);
-    return r.filePath;
+    const dest = await askSave(rec.file, [{ name: rec.ext.toUpperCase(), extensions: [rec.ext] }]);
+    if (dest) await fs.promises.copyFile(file, dest);
+    return dest;
   });
 
   // 앱 업데이트(updater.js): 상태는 'update:state' 로도 알린다
@@ -897,6 +978,14 @@ function registerIpc() {
     openExternal(url);
     return true;
   });
+
+  // 만드는 중에 창을 닫을 때 화면이 하는 대답: seen(물어보는 중) · background(창만 닫고 계속) · quit(앱 끄기)
+  h('app:close', (answer) => {
+    clearTimeout(closeTimer);
+    if (answer === 'background') background.hide();
+    else if (answer === 'quit') app.quit();
+    return true;
+  });
 }
 
 app.whenReady().then(async () => {
@@ -909,7 +998,8 @@ app.whenReady().then(async () => {
   attachments.init(userData);
   settings.init(userData);
   recommend.init(userData);
-  media.init({ userData, send, engine });
+  media.outputs.setShrink(shrinkImage);
+  media.init({ userData, send, engine, chatting: () => chats.size > 0, onQueue: background.onQueue });
   media.applyConfig(engine.config());
   registerMediaProtocol();
   // 앱 업데이트: 무언가 하는 중(답하는 중 · 받는 중 · 만드는 중)이면 저절로 끄고 설치하지 않는다
@@ -921,12 +1011,10 @@ app.whenReady().then(async () => {
       argv: process.argv,
       notify: (s) => send('update:state', s),
       // 하는 중: 답하는 중 · 모델이나 엔진을 받는 중 · 만드는 중 · 방금(2분 안에) 글을 쓰고 있었음
-      busy: () => chats.size > 0 || pulls.size > 0 || visionPulls.size > 0 || media.busy() || media.installs().length > 0 || engineJob || mediaRuntime.IDS.some((id) => mediaRuntime.installing(id)) || Date.now() - lastKeyAt < 120000,
+      busy: () => chats.size > 0 || pulls.size > 0 || visionPulls.size > 0 || media.busy() || media.downloading() || !!zipping || engineJob || Date.now() - lastKeyAt < 120000,
       // 설치 프로그램을 띄우기 전에 엔진(올려 둔 모델)을 내린다. 설치 프로그램은 1~2초 안에 앱을 강제로 끝내므로 먼저 해 둔다.
       prepareQuit: async () => {
-        for (const c of chats.values()) c.abort();
-        for (const p of [...pulls.values(), ...visionPulls.values()]) p.ctrl.abort();
-        await Promise.race([Promise.all([engine.shutdown().catch(() => {}), media.shutdown().catch(() => {})]), new Promise((r) => setTimeout(r, 6000))]);
+        await Promise.race([stopWork(), new Promise((r) => setTimeout(r, 6000))]);
       },
       quit: () => app.quit(),
       getAuto: () => settings.get('autoUpdate', true),
@@ -952,15 +1040,11 @@ app.on('before-quit', (e) => {
   quitting = true;
   e.preventDefault();
   if (recTimer) clearInterval(recTimer);
-  for (const c of chats.values()) c.abort();
-  for (const p of [...pulls.values(), ...visionPulls.values()]) p.ctrl.abort();
   monitor.dispose();
   updater.dispose();
   const hard = setTimeout(() => app.exit(0), 6000); // 정리가 멈춰도 앱은 끝낸다
-  Promise.all([engine.shutdown().catch(() => {}), media.shutdown().catch(() => {})])
-    .catch(() => {})
-    .finally(() => {
-      clearTimeout(hard);
-      app.quit();
-    });
+  stopWork().finally(() => {
+    clearTimeout(hard);
+    app.quit();
+  });
 });

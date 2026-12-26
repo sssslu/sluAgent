@@ -74,7 +74,7 @@ export async function toWav(blob, spec = {}) {
     }
   } else chans = src.length >= 2 ? [src[0], src[1]] : [src[0], src[0]];
   const wav = encodeWav(chans, rate);
-  return { dataUrl: await blobToDataUrl(wav), blob: wav, seconds: frames / rate, rate, channels, cut: frames < decoded.length, fullSeconds };
+  return { dataUrl: await blobToDataUrl(wav), blob: wav, seconds: frames / rate, cut: frames < decoded.length, fullSeconds };
 }
 
 // 마이크 녹음을 시작한다 → { stop(): Promise<Blob>, cancel(), startedAt }

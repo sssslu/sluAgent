@@ -1,5 +1,5 @@
 // 대화에 붙일 것 준비하기: 그림은 줄여서 JPEG 로, 영상은 장면 몇 장으로, 문서는 글로 바꾼다.
-//   prepare(file) → { kind, name, size, sub(설명), thumb(미리보기 주소), payload(보낼 것) }   못 붙이는 파일이면 오류
+//   prepare(file) → { kind, name, sub(설명), thumb(미리보기 주소), payload(보낼 것) }   못 붙이는 파일이면 오류
 // 그림을 줄이는 까닭: 모델은 그림을 작은 네모로 나눠 읽는다. 큰 사진을 그대로 보내면 그것만으로 컨텍스트가 차고 읽는 데 오래 걸린다.
 import { api, fmtBytes, fmtDuration } from './util.js';
 
@@ -14,7 +14,7 @@ const VIDEO_EXT = /\.(mp4|m4v|webm|mov|mkv|avi|ogv)$/i;
 const AUDIO_EXT = /\.(mp3|wav|flac|m4a|aac|ogg|oga|opus|wma)$/i;
 
 // 확장자를 먼저 본다: .ts(TypeScript)를 Windows 가 영상(video/mp2t)이라고 알려 주는 일이 있다
-export function kindOf(file) {
+function kindOf(file) {
   const n = file.name || '';
   if (IMAGE_EXT.test(n)) return 'image';
   if (VIDEO_EXT.test(n)) return 'video';
@@ -163,7 +163,7 @@ export async function prepare(file) {
   const kind = kindOf(file);
   if (kind === 'audio') throw new Error('소리 파일은 아직 대화에 붙일 수 없습니다.');
   const r = kind === 'image' ? await image(file) : kind === 'video' ? await video(file) : await doc(file);
-  return { kind, name: r.payload.name, size: file.size, ...r };
+  return { kind, name: r.payload.name, ...r };
 }
 
 // 다 쓴 미리보기 주소를 놓는다

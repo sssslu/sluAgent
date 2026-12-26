@@ -191,7 +191,7 @@ function addModel(name) {
   ok('직접 고른 길이는 낮추지 않고 오류로 알리고, 엔진이 스스로 짧게 잡은 경우도 다시 올리지 않는다');
 
   console.log('올리는 중에');
-  process.env.FAKE_LOAD_MS = '2500';
+  process.env.FAKE_LOAD_MS = '9000'; // 다 올라가기 전에 끝나는지 본다: 바쁜 PC 에서도 넉넉하게
   let p = server.acquire(A).then(
     (l) => ({ lease: l }),
     (e) => ({ error: e })
@@ -203,8 +203,9 @@ function addModel(name) {
   await server.unload(A);
   let r = await p;
   assert.ok(r.error && r.error.kind === 'unloaded' && r.error.message === '모델을 올리는 중에 내렸습니다.', '오류: ' + (r.error && r.error.message));
-  assert.ok(Date.now() - t0 < 2000 && !alive(pid4) && !server.loaded().length && !server.inUse());
+  assert.ok(Date.now() - t0 < 7000 && !alive(pid4) && !server.loaded().length && !server.inUse());
   ok('올리는 중에 내리면 "올리는 중에 내렸습니다" 로 끝난다(가짜 실패 안내가 아니라)');
+  process.env.FAKE_LOAD_MS = '2500';
 
   // A 를 올리는 동안 B 요청이 줄을 선다. B 를 중지하면 바로 끝나고, 그 뒤에 선 요청은 A 가 끝난 다음에 차례가 온다
   const order = [];
@@ -235,6 +236,39 @@ function addModel(name) {
   assert.ok(leaseC.name === B && !alive(pidA) && server.pids().length === 1 && alive(server.pids()[0]));
   leaseC.release();
   ok('차례를 기다리는 요청은 중지하면 바로 끝나고, 뒤에 선 요청의 순서는 그대로다');
+
+  // A 가 답하는 동안 B 에게 묻고, 이어서 A 에게 더 긴 컨텍스트로 묻는다. 예전에는 B 는 A 를 붙잡은 것이 풀리기를,
+  // A 의 둘째 요청은 B 의 차례가 끝나기를 기다려서 둘 다 영영 멈췄다
+  await server.unload(B);
+  const hold1 = server.hold(A);
+  const first = await server.acquire(A, { numCtx: 8192, held: true });
+  const seq = [];
+  const chat2 = (async () => {
+    const h = server.hold(B);
+    const l = await server.acquire(B, { held: true });
+    seq.push('B');
+    await sleep(200);
+    l.release();
+    h();
+  })();
+  await sleep(50);
+  const chat3 = (async () => {
+    const h = server.hold(A);
+    const l = await server.acquire(A, { numCtx: 16384, held: true });
+    seq.push('A2:' + l.ctx);
+    l.release();
+    h();
+  })();
+  await sleep(300);
+  assert.deepStrictEqual(seq, [], '첫 응답이 끝나기 전에는 아무도 모델을 바꾸지 않는다');
+  first.release();
+  await sleep(300);
+  assert.deepStrictEqual(seq, [], '첫 대화가 아직 붙잡고 있으면(도구를 쓰는 중) 기다린다');
+  hold1();
+  await Promise.race([Promise.all([chat2, chat3]), sleep(20000).then(() => assert.fail('두 대화가 서로를 기다리며 멈췄다'))]);
+  assert.deepStrictEqual(seq, ['B', 'A2:16384']);
+  assert.strictEqual(server.inUse(), false);
+  ok('두 모델의 대화가 서로를 기다리며 멈추지 않는다');
 
   console.log('엔진 바꾸기');
   process.env.FAKE_LOAD_MS = '300';

@@ -2,14 +2,21 @@
 //   - <dest>.part 에 받고, 끊기면 Range 로 이어받는다. 무엇을 받던 중인지는 <dest>.part.json 에 적어 둔다.
 //   - 다 받으면 크기와 sha256 을 확인한 뒤 <dest> 로 이름을 바꾼다.
 //   - 일시적인 오류(연결 끊김, 5xx, 429, 멈춤)는 잠깐 쉬었다가 이어서 다시 시도한다.
+//   - 사용자가 취소하면 받던 조각을 바로 지운다. 앱을 끄느라 멈춘 것은 남겨서 다음에 이어받는다(abort.js).
 const fs = require('fs');
 const fsp = require('fs/promises');
+const path = require('path');
 const crypto = require('crypto');
 const { once } = require('events');
+const { Transform } = require('stream');
+const { pipeline } = require('stream/promises');
 
-const UA = 'sluAgent/0.3 (local desktop app)';
+const { abortError, cancelled } = require('../abort');
+const { UA } = require('../useragent');
+
 const STALL_MS = 60000;
-const MAX_TRIES = 6;
+const MAX_TRIES = 6; // 조금도 나아가지 못한 채 이만큼 실패하면 그만둔다
+const SPARE_BYTES = 1024 ** 3; // 받고 나서도 이만큼은 남아야 한다
 
 class FetchError extends Error {
   constructor(message, { retry = false, status = 0 } = {}) {
@@ -22,7 +29,7 @@ class FetchError extends Error {
 const sleep = (ms, signal) =>
   new Promise((resolve, reject) => {
     const t = setTimeout(resolve, ms);
-    if (signal) signal.addEventListener('abort', () => (clearTimeout(t), reject(abortError())), { once: true });
+    if (signal) signal.addEventListener('abort', () => (clearTimeout(t), reject(abortError('취소됨'))), { once: true });
   });
 
 // 연결하지 못한 까닭을 화면에 보일 말로. 주소를 못 찾거나 망에 닿지 못하는 것은 거의 인터넷이 끊긴 경우다
@@ -34,10 +41,36 @@ function netWhy(e) {
   return code || String((e && e.cause && e.cause.message) || (e && e.message) || e);
 }
 
-function abortError() {
-  const e = new Error('취소됨');
-  e.name = 'AbortError';
-  return e;
+const sizeOf = (file) => fsp.stat(file).then((st) => st.size, () => 0);
+const gb = (n) => (n / 1e9).toFixed(1) + 'GB';
+
+// 받을 자리가 있는지 본다. files: [{ dest, size }] — 이어받을 조각은 이미 디스크에 있으므로 뺀다
+async function checkSpace(dir, files) {
+  let need = 0;
+  for (const f of files) need += Math.max(0, f.size - (await sizeOf(f.dest + '.part')));
+  const st = await fsp.statfs(dir).catch(() => null);
+  const free = st ? Number(st.bavail) * Number(st.bsize) : Infinity;
+  if (free < need + SPARE_BYTES) throw new Error(`디스크 공간이 부족합니다. 필요 ${gb(need)} + 여유 1GB, 남은 공간 ${gb(free)}.`);
+}
+
+// 같은 파일(key)을 다루는 일을 한 번에 하나만 돌린다. 같은 모델의 다른 양자화 둘에서 그림용 파일을 동시에 받으면
+// 두 내려받기가 조각 파일 하나에 번갈아 써서 깨졌다(1GB 를 다 받은 뒤에야 체크섬이 틀렸다고 알았다).
+const lines = new Map(); // key → 지금 도는 일
+async function oneAtATime(key, signal, fn) {
+  while (lines.has(key)) {
+    await new Promise((resolve, reject) => {
+      if (signal && signal.aborted) return reject(abortError('취소됨'));
+      if (signal) signal.addEventListener('abort', () => reject(abortError('취소됨')), { once: true });
+      lines.get(key).then(resolve);
+    });
+  }
+  const job = fn();
+  lines.set(key, job.catch(() => {}));
+  try {
+    return await job;
+  } finally {
+    lines.delete(key);
+  }
 }
 
 async function readJson(file) {
@@ -54,7 +87,7 @@ function sha256File(file, onProgress, signal) {
     const hash = crypto.createHash('sha256');
     let done = 0;
     const rs = fs.createReadStream(file, { highWaterMark: 4 << 20 });
-    const onAbort = () => rs.destroy(abortError());
+    const onAbort = () => rs.destroy(abortError('취소됨'));
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     rs.on('data', (b) => {
       hash.update(b);
@@ -67,6 +100,27 @@ function sha256File(file, onProgress, signal) {
       resolve(hash.digest('hex'));
     });
   });
+}
+
+// 큰 파일을 복사한다. onProgress(지금까지 복사한 바이트)
+async function copyFile(src, dest, { onProgress, signal } = {}) {
+  let done = 0;
+  const count = new Transform({
+    transform(b, _enc, next) {
+      done += b.length;
+      if (onProgress) onProgress(done);
+      next(null, b);
+    },
+  });
+  await pipeline(fs.createReadStream(src, { highWaterMark: 4 << 20 }), count, fs.createWriteStream(dest), { signal });
+}
+
+// 하드링크로 이어도 되는가: 같은 드라이브여야 한다. OneDrive 폴더의 파일은 잇지 않고 복사한다 —
+// 이어 둔 파일은 OneDrive 가 동기화하지 못하고, "공간 확보"로 내용이 비워지면 이쪽 파일까지 비게 된다
+const oneDrives = () => ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial'].map((k) => process.env[k]).filter(Boolean).map((d) => path.resolve(d).toLowerCase() + path.sep);
+function canLink(src, toDir) {
+  const from = path.resolve(src);
+  return path.parse(from).root.toLowerCase() === path.parse(path.resolve(toDir)).root.toLowerCase() && !oneDrives().some((d) => from.toLowerCase().startsWith(d));
 }
 
 // 백신 등이 파일을 잠깐 잡고 있을 수 있어 이름 바꾸기는 몇 번 다시 해 본다
@@ -96,9 +150,9 @@ async function attempt({ url, part, size, headers, onBytes, signal }) {
   if (size && have === size) return true;
 
   const ctrl = new AbortController();
-  const onAbort = () => ctrl.abort(abortError());
+  const onAbort = () => ctrl.abort(abortError('취소됨'));
   if (signal) {
-    if (signal.aborted) throw abortError();
+    if (signal.aborted) throw abortError('취소됨');
     signal.addEventListener('abort', onAbort, { once: true });
   }
   let stall = null;
@@ -114,7 +168,7 @@ async function attempt({ url, part, size, headers, onBytes, signal }) {
     try {
       res = await fetch(url, { signal: ctrl.signal, redirect: 'follow', headers: { 'User-Agent': UA, ...(headers || {}), ...(have ? { Range: `bytes=${have}-` } : {}) } });
     } catch (e) {
-      if (signal && signal.aborted) throw abortError();
+      if (signal && signal.aborted) throw abortError('취소됨');
       if (ctrl.signal.reason instanceof FetchError) throw ctrl.signal.reason;
       throw new FetchError('서버에 연결하지 못했습니다: ' + netWhy(e), { retry: true });
     }
@@ -146,7 +200,7 @@ async function attempt({ url, part, size, headers, onBytes, signal }) {
       ctrl.abort(e);
     });
     const failed = (e) => {
-      if (signal && signal.aborted) return abortError();
+      if (signal && signal.aborted) return abortError('취소됨');
       const w = outErr || (e && e.code && /^E(NOSPC|ACCES|PERM|IO|BUSY|DQUOT)/.test(e.code) ? e : null);
       if (w) return new FetchError(w.code === 'ENOSPC' ? '디스크 공간이 부족합니다.' : '파일을 쓰지 못했습니다: ' + w.message);
       if (ctrl.signal.reason instanceof FetchError) return ctrl.signal.reason;
@@ -182,8 +236,26 @@ async function attempt({ url, part, size, headers, onBytes, signal }) {
   }
 }
 
+// 파일 · 폴더들을 지운다. 방금 끝난 프로그램이나 백신이 잠깐 잡고 있을 수 있어 몇 번 다시 해 본다. 끝내 못 지워도 오류를 내지 않는다
+async function sweep(list) {
+  for (const f of list) await fsp.rm(f, { force: true, recursive: true, maxRetries: 8, retryDelay: 150 }).catch(() => {});
+}
+
+// 받던 조각을 지운다
+const dropPartial = (dest) => sweep([dest + '.part', dest + '.part.json']);
+
 // 파일 하나를 받는다. onProgress({ phase: 'download' | 'verify', completed, total })
-async function fetchFile({ url, dest, size = 0, sha256 = '', headers, onProgress, signal, retryDelay = 1500 }) {
+//   keep(): 취소해도 조각을 남겨야 하는가(같은 파일을 기다리는 다른 설치가 있을 때)
+async function fetchFile({ keep, ...opts }) {
+  try {
+    return await download(opts);
+  } catch (e) {
+    if (cancelled(opts.signal) && !(keep && keep())) await dropPartial(opts.dest);
+    throw e;
+  }
+}
+
+async function download({ url, dest, size = 0, sha256 = '', headers, onProgress, signal, retryDelay = 1500 }) {
   const part = dest + '.part';
   const side = part + '.json';
   const want = { url, size, sha256 };
@@ -196,19 +268,23 @@ async function fetchFile({ url, dest, size = 0, sha256 = '', headers, onProgress
   await fsp.writeFile(side, JSON.stringify(want), 'utf8');
   const report = (phase, completed) => onProgress && onProgress({ phase, completed, total: size });
 
-  let lastErr = null;
-  for (let tryNo = 1; tryNo <= MAX_TRIES; tryNo++) {
+  // 받은 양이 늘고 있으면 몇 번이 끊겨도 계속한다. 예전에는 횟수를 파일 전체에 대고 세어서, 큰 모델을 밤새 받다가
+  // 여섯 번 끊기거나 인터넷이 20초쯤 끊기면 그만두었다.
+  let best = await sizeOf(part);
+  for (let tryNo = 1; ; tryNo++) {
     try {
       await attempt({ url, part, size, headers, signal, onBytes: (n) => report('download', n) });
-      lastErr = null;
       break;
     } catch (e) {
-      if (e.name === 'AbortError' || !e.retry || tryNo === MAX_TRIES) throw e;
-      lastErr = e;
-      await sleep(retryDelay * tryNo, signal);
+      if (e.name === 'AbortError' || !e.retry) throw e;
+      const now = await sizeOf(part);
+      if (now > best) {
+        best = now;
+        tryNo = 1;
+      } else if (tryNo >= MAX_TRIES) throw e;
+      await sleep(retryDelay * 2 ** (tryNo - 1), signal);
     }
   }
-  if (lastErr) throw lastErr;
 
   if (sha256) {
     report('verify', 0);
@@ -224,4 +300,4 @@ async function fetchFile({ url, dest, size = 0, sha256 = '', headers, onProgress
   return dest;
 }
 
-module.exports = { fetchFile, sha256File, renameRetry, FetchError, abortError, netWhy };
+module.exports = { fetchFile, dropPartial, sweep, sha256File, copyFile, canLink, renameRetry, checkSpace, oneAtATime, netWhy };

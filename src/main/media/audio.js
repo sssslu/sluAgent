@@ -8,6 +8,7 @@
 //     진행률과 중지가 없어서, 중지하면 엔진 프로세스를 끝낸다(다음 요청 때 다시 뜬다).
 const fs = require('fs');
 const path = require('path');
+const { abortError } = require('../abort');
 const paths = require('./paths');
 const runtime = require('./runtime');
 const proc = require('./proc');
@@ -24,8 +25,6 @@ let active = 0;
 function configure(next) {
   Object.assign(cfg, next);
 }
-
-const abortError = () => Object.assign(new Error('중지됨'), { name: 'AbortError' });
 
 // 서버 설정에 적는 항목 이름: 모델 id 와 하는 일
 const entryId = (m, mode) => `${store.safeId(m.id)}--${mode}`;

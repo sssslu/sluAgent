@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const assert = require('assert');
+const { listen } = require('./media-fakes');
 const { fetchFile } = require('../../src/main/engine/fetchfile');
 
 const DATA = crypto.randomBytes(6 * 1024 * 1024 + 123);
@@ -31,7 +32,7 @@ const server = http.createServer((req, res) => {
   const partial = range && !q.get('norange');
   res.writeHead(partial ? 206 : 200, { 'Content-Length': body.length, ...(partial ? { 'Content-Range': `bytes ${start}-${DATA.length - 1}/${DATA.length}` } : {}) });
   const drop = Number(q.get('drop')) || 0;
-  if (drop && first) {
+  if (drop && (first || q.get('always')) && drop < body.length) {
     res.write(body.subarray(0, drop));
     setTimeout(() => res.destroy(), 30); // 중간에 끊는다
     return;
@@ -53,7 +54,7 @@ const server = http.createServer((req, res) => {
 });
 
 (async () => {
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await listen(server);
   const base = `http://127.0.0.1:${server.address().port}/file`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fetchfile-test-'));
   const run = (name, query, extra = {}) => {
@@ -74,6 +75,10 @@ const server = http.createServer((req, res) => {
   assert.ok(same('b.bin'));
   assert.strictEqual(log.length, 2);
   assert.ok(log[1].range > 0 && log[1].range <= 1500000, '두 번째 요청이 Range 로 이어받지 않았습니다: ' + JSON.stringify(log));
+
+  // 2-1) 받을 때마다 끊기지만 조금씩 나아간다 → 횟수(6번)를 넘겨도 끝까지 받는다
+  await run('b2.bin', '?drop=300000&always=1', { retryDelay: 5 });
+  assert.ok(same('b2.bin') && log.length > 6, '요청 ' + log.length + '번');
 
   // 3) 서버가 Range 를 무시하고 처음부터 보내는 경우
   await run('c.bin', '?drop=900000&norange=1');

@@ -4,6 +4,7 @@
 // 응답 형식은 실제 엔진(b12774)에서 받아 둔 scripts/dev/fixtures/*.sse 를 기준으로 했다.
 const http = require('http');
 const crypto = require('crypto');
+const { abortError } = require('../abort');
 
 // 일부 템플릿은 도구 호출 id 가 짧은 영숫자여야 한다. 대화 파일의 id(UUID)를 한결같이 줄여서 쓴다.
 const shortId = (id) => 'c' + crypto.createHash('sha1').update(String(id || '')).digest('hex').slice(0, 8);
@@ -183,7 +184,7 @@ function chat(server, { messages, tools, think, thinkingToggle, sampling, reason
   const data = Buffer.from(JSON.stringify(body));
 
   return new Promise((resolve, reject) => {
-    if (signal && signal.aborted) return reject(abort());
+    if (signal && signal.aborted) return reject(abortError());
     const parser = createParser(onChunk || (() => {}));
     let settled = false;
     const finish = (fn, v) => {
@@ -197,7 +198,7 @@ function chat(server, { messages, tools, think, thinkingToggle, sampling, reason
       (res) => {
         res.setEncoding('utf8');
         // 응답을 받는 도중에 엔진이 죽으면 'end' 가 오지 않는다. 어느 쪽이든 끝은 내야 한다(그대로 두면 화면이 영영 기다린다)
-        const cutOff = (e) => finish(reject, signal && signal.aborted ? abort() : new Error('엔진과의 연결이 끊겼습니다' + (e && e.message ? ': ' + e.message : '. 엔진이 중간에 멈췄을 수 있습니다(메모리 부족 등).')));
+        const cutOff = (e) => finish(reject, signal && signal.aborted ? abortError() : new Error('엔진과의 연결이 끊겼습니다' + (e && e.message ? ': ' + e.message : '. 엔진이 중간에 멈췄을 수 있습니다(메모리 부족 등).')));
         res.on('error', cutOff);
         res.on('close', () => cutOff());
         if (res.statusCode !== 200) {
@@ -217,18 +218,12 @@ function chat(server, { messages, tools, think, thinkingToggle, sampling, reason
     );
     const onAbort = () => {
       req.destroy(); // 연결을 끊으면 엔진이 생성을 멈춘다
-      finish(reject, abort());
+      finish(reject, abortError());
     };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    req.on('error', (e) => finish(reject, signal && signal.aborted ? abort() : new Error('엔진에 연결하지 못했습니다: ' + e.message)));
+    req.on('error', (e) => finish(reject, signal && signal.aborted ? abortError() : new Error('엔진에 연결하지 못했습니다: ' + e.message)));
     req.end(data);
   });
-}
-
-function abort() {
-  const e = new Error('중지됨');
-  e.name = 'AbortError';
-  return e;
 }
 
 module.exports = { chat, countTokens, toOpenAI, createParser, explain, contextError, shortId };

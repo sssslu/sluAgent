@@ -1,10 +1,9 @@
 // llama-server 프로세스 관리: 올리기, 준비 대기, 바꾸기, 유휴 시 내리기, 종료 정리.
 //   - 모델마다 프로세스 하나, 한 번에 한 모델만 올린다. 앱의 직접 자식으로 띄운다.
 //   - 127.0.0.1 의 빈 포트에 띄우고, 실행마다 새 난수 키를 환경 변수로 넘긴다(다른 프로그램이 못 쓰게).
-//   - 종료는 PID 로만 한다. 이름(llama-server.exe)으로 죽이지 않는다 — Ollama 의 실행기도 같은 이름이다.
-const { spawn, execFile, execFileSync } = require('child_process');
+//   - 끝내기와 비정상 종료 뒤의 정리는 ../processes.js.
+const { spawn } = require('child_process');
 const http = require('http');
-const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -14,14 +13,13 @@ const runtime = require('./runtime');
 const store = require('./store');
 const hardware = require('../hardware');
 const Fit = require('../../shared/fit');
-const { writeFileAtomicSync } = require('../atomic');
-const { POWERSHELL, TASKKILL } = require('../sysbin');
+const { abortError } = require('../abort');
+const { freePort, killTree, pidLog } = require('../processes');
 
 const POLL_MS = 250;
 const LOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const LOG_LINES = 600;
 const LOG_FILE_MAX = 32 * 1024 * 1024; // 로그 파일은 여기까지만 적는다(모델을 며칠씩 올려 두면 끝없이 커진다)
-const PID_KEEP_MS = 30 * 24 * 3600 * 1000; // 확인하지 못한 프로세스 기록을 남겨 두는 기간
 const CTX_TIERS = [32768, 16384, 8192];
 const KV_BYTES = { f16: 2, q8_0: 34 / 32, q4_0: 18 / 32 };
 
@@ -41,6 +39,7 @@ let queue = Promise.resolve(); // 올리기·바꾸기는 한 번에 하나씩
 let active = 0; // 차례를 기다리거나 모델을 올리는 중인 요청 수
 let idleTimer = null;
 const holds = new Map(); // 모델 이름 → 붙잡은 수(에이전트 실행 중)
+const queued = new Map(); // 모델 이름 → 붙잡은 채 차례를 기다리는 요청 수(지금은 모델을 쓰지 않는다)
 const waiters = new Set(); // 상태가 바뀌기를 기다리는 쪽
 
 function configure(next) {
@@ -71,23 +70,6 @@ function waitChange(signal) {
       if (signal.aborted) return onAbort();
       signal.addEventListener('abort', onAbort, { once: true });
     }
-  });
-}
-
-function abortError() {
-  const e = new Error('중지됨');
-  e.name = 'AbortError';
-  return e;
-}
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.once('error', reject);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
   });
 }
 
@@ -212,99 +194,10 @@ function explainExit(log) {
   return { kind: 'other', message: '모델을 올리지 못했습니다: ' + last.slice(0, 300) };
 }
 
-// ---------- 남은 프로세스 기록 ----------
-const pidFile = () => path.join(paths.engineDir(), 'running.json');
-
-function readPids() {
-  try {
-    const j = JSON.parse(fs.readFileSync(pidFile(), 'utf8'));
-    return Array.isArray(j) ? j : [];
-  } catch {
-    return [];
-  }
-}
-
-function writePids(list) {
-  try {
-    paths.ensure(paths.engineDir());
-    writeFileAtomicSync(pidFile(), JSON.stringify(list));
-  } catch {}
-}
-
-const recordPid = (pid, exe) => writePids([...readPids().filter((p) => p.pid !== pid), { pid, exe, startedAt: Date.now() }]);
-const forgetPid = (pid) => writePids(readPids().filter((p) => p.pid !== pid));
-
-const samePath = (a, b) => path.resolve(String(a)).toLowerCase() === path.resolve(String(b)).toLowerCase();
-
-// 지난 실행이 비정상 종료해 남은 엔진을 정리한다. PID 와 실행 파일 경로가 모두 맞을 때만 끝낸다.
-//   - PowerShell 의 출력은 UTF-8 로 받는다. 기본값(한국어 Windows 는 CP949)으로 받으면 사용자 폴더 이름이 한글일 때
-//     경로가 깨져서, 남은 엔진을 "다른 프로그램"으로 보고 그대로 두었다(그 엔진이 VRAM 을 계속 차지한다).
-//   - 기록은 확인된 것만 지운다: 이미 끝났거나, 그 번호를 다른 프로그램이 쓰고 있거나, 여기서 끝낸 것.
-//     확인하지 못했으면(PowerShell 이 답하지 않음) 남겨 두고 다음 실행 때 다시 본다. 예전에는 무조건 다 지웠다.
-async function sweepOrphans() {
-  const list = readPids();
-  if (!list.length) return [];
-  const mine = new Set(pids()); // 이번 실행에서 띄운 것은 건드리지 않는다
-  const keyOf = (p) => `${p.pid}:${p.startedAt}`;
-  const drop = new Set();
-  const ids = new Set();
-  for (const p of list) {
-    const pid = Number(p.pid);
-    if (!Number.isInteger(pid) || pid <= 0 || !p.exe) drop.add(keyOf(p));
-    else if (!mine.has(pid)) ids.add(pid);
-  }
-  const killed = [];
-  if (ids.size) {
-    const script = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Process -Id ${[...ids].join(',')} -ErrorAction SilentlyContinue | ForEach-Object { '{0}|{1}' -f $_.Id, $_.Path }; '@@done'`;
-    const stdout = await new Promise((resolve) => execFile(POWERSHELL, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 20000, encoding: 'utf8' }, (err, out) => resolve(String(out || ''))));
-    const lines = stdout
-      .replace(/\uFEFF/g, '')
-      .split(/\r?\n/)
-      .map((l) => l.trim());
-    // 끝 표시가 없으면 PowerShell 이 끝까지 답하지 못한 것이다(시간 초과 등) — 아무것도 단정하지 않는다
-    if (lines.includes('@@done')) {
-      const alive = new Map();
-      for (const l of lines) {
-        const i = l.indexOf('|');
-        if (i > 0 && /^\d+$/.test(l.slice(0, i))) alive.set(Number(l.slice(0, i)), l.slice(i + 1));
-      }
-      for (const p of list) {
-        const pid = Number(p.pid);
-        if (drop.has(keyOf(p)) || mine.has(pid)) continue;
-        const exePath = alive.get(pid);
-        if (exePath && samePath(exePath, p.exe)) {
-          // 끝내지 못했으면 기록을 남겨 다음에 다시 해 본다
-          if (await killTree(pid)) {
-            killed.push(pid);
-            drop.add(keyOf(p));
-          }
-        } else {
-          drop.add(keyOf(p)); // 이미 끝났거나, 그 번호를 다른 프로그램이 쓰고 있다
-        }
-      }
-    }
-  }
-  // 그 사이에 새로 띄운 엔진의 기록까지 지우지 않게, 지금 파일에서 확인된 것만 뺀다
-  const tooOld = Date.now() - PID_KEEP_MS;
-  writePids(readPids().filter((p) => !drop.has(keyOf(p)) && !(p.startedAt < tooOld)));
-  return killed;
-}
+// 띄운 엔진의 기록(비정상 종료하면 다음 실행 때 정리한다)
+const running = pidLog({ file: () => path.join(paths.engineDir(), 'running.json'), pids: () => pids() });
 
 // ---------- 올리기 · 내리기 ----------
-// 프로세스와 그 자식들을 끝낸다 → 끝냈으면 true
-function killTree(pid, sync = false) {
-  const args = ['/PID', String(pid), '/T', '/F'];
-  if (sync) {
-    try {
-      execFileSync(TASKKILL, args, { windowsHide: true, stdio: 'ignore', timeout: 5000 });
-      return Promise.resolve(true);
-    } catch {
-      return Promise.resolve(false);
-    }
-  }
-  return new Promise((resolve) => execFile(TASKKILL, args, { windowsHide: true, timeout: 15000 }, (err) => resolve(!err)));
-}
-
 async function stop(s) {
   if (!s || s.state === 'stopped') return;
   s.state = 'stopping';
@@ -313,6 +206,8 @@ async function stop(s) {
   await killTree(s.proc.pid);
   await Promise.race([s.exitPromise, new Promise((r) => setTimeout(r, 5000))]);
 }
+
+const unloaded = () => Object.assign(new Error('모델을 올리는 중에 내렸습니다.'), { kind: 'unloaded' });
 
 //   run: { exe, gpu(GPU 빌드인가), fitTarget(MiB), devices(쓸 장치 이름들 또는 null) }
 async function launch(name, m, ctx, run, opts) {
@@ -338,7 +233,7 @@ async function launch(name, m, ctx, run, opts) {
   // 작업 폴더를 모델 폴더로 두고 파일 이름만 넘긴다(인자에 한글 경로가 들어가지 않게)
   const proc = spawn(exe, [...cfg.preArgs, ...args], { cwd: path.dirname(m.file), env: cleanEnv(key), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   // launchCtx: 엔진에 넘긴 컨텍스트 길이, askedCtx: 요청이 바란 길이(메모리가 모자라 낮춰 올렸으면 launchCtx 보다 크다)
-  const s = { name, file: m.file, fileSize: m.size, meta: m.meta || {}, proc, port, key, ctx, launchCtx: ctx, askedCtx: ctx, state: 'loading', exited: false, killed: false, exitCode: null, log: [], leases: 0, startedAt: Date.now(), lastUsed: Date.now(), expiresAt: 0, memGpu: 0, memHost: 0, gpuLayers: null, toolsSupported: null, vision: !!run.visionFile };
+  const s = { name, file: m.file, fileSize: m.size, proc, port, key, ctx, launchCtx: ctx, askedCtx: ctx, state: 'loading', exited: false, killed: false, log: [], leases: 0, expiresAt: 0, memGpu: 0, memHost: 0, gpuLayers: null, toolsSupported: null, vision: !!run.visionFile };
   let partial = '';
   let logBytes = 0;
   const onData = (d) => {
@@ -363,9 +258,8 @@ async function launch(name, m, ctx, run, opts) {
     const onExit = (code) => {
       if (s.exited) return;
       s.exited = true;
-      s.exitCode = code;
       s.state = 'stopped';
-      if (proc.pid) forgetPid(proc.pid);
+      if (proc.pid) running.forget(proc.pid);
       if (logStream) {
         // 중간부터 적지 않았으면, 원인을 찾을 수 있게 마지막 부분은 남긴다
         if (logBytes > LOG_FILE_MAX) logStream.write(`# 마지막 ${s.log.length}줄:\n${s.log.join('\n')}\n`);
@@ -388,7 +282,7 @@ async function launch(name, m, ctx, run, opts) {
       onExit(-1);
     });
   });
-  if (proc.pid) recordPid(proc.pid, exe);
+  if (proc.pid) running.record(proc.pid, exe);
   cur = s;
   notify();
 
@@ -402,7 +296,7 @@ async function launch(name, m, ctx, run, opts) {
     }
     if (s.exited) {
       // 올리는 중에 사용자가 내렸다(내리기 · 모델 제거). 예전에는 이것도 "모델을 올리지 못했습니다: (로그의 아무 줄)"로 알렸다
-      if (s.killed) throw Object.assign(new Error('모델을 올리는 중에 내렸습니다.'), { kind: 'unloaded' });
+      if (s.killed) throw unloaded();
       const why = explainExit(s.log);
       const e = new Error(why.message);
       e.kind = why.kind;
@@ -442,8 +336,9 @@ async function launch(name, m, ctx, run, opts) {
       else s.memGpu += bytes;
     }
   } catch {}
+  // 위에서 묻는 사이(길면 몇 초)에 내렸으면 준비된 것으로 치지 않는다
+  if (s.killed || s.exited) throw unloaded();
   s.state = 'ready';
-  s.lastUsed = Date.now();
   notify();
   return s;
 }
@@ -522,7 +417,6 @@ function leaseOf(s, loadMs) {
       if (released) return;
       released = true;
       s.leases--;
-      s.lastUsed = Date.now();
       notify();
       armIdle();
     },
@@ -568,8 +462,19 @@ function enqueue() {
   return { turn, done };
 }
 
+const bump = (map, name, by) => {
+  const n = (map.get(name) || 0) + by;
+  if (n > 0) map.set(name, n);
+  else map.delete(name);
+};
+
+// 이 모델을 붙잡고 실제로 쓰고 있는 쪽이 있는가. 붙잡은 채 내 뒤에 줄 서 있는 요청은 세지 않는다 —
+// 세면 나는 그 요청이 놓기를, 그 요청은 내 차례가 끝나기를 기다려 둘 다 영영 멈춘다
+// (A 가 답하는 동안 B 에게 묻고, 이어서 A 에게 그림을 붙여 물으면 그랬다).
+const heldBusy = (name) => (holds.get(name) || 0) > (queued.get(name) || 0);
+
 // 요청 하나가 쓸 서버를 얻는다. 필요하면 올리거나, 다른 모델을 내리고 바꾼다.
-//   opts: { numCtx, vision(그림이 들었는가), onStatus(text), signal }
+//   opts: { numCtx, vision(그림이 들었는가), onStatus(text), signal, held(이 요청을 위해 hold 로 붙잡아 두었는가) }
 async function acquire(name, opts = {}) {
   const m = await store.get(name);
   if (opts.vision && !m.visionFile) throw Object.assign(new Error('이 모델이 그림을 보려면 추가 파일이 필요합니다. 입력창 위의 [받기]를 눌러 주세요.'), { code: 'no-vision' });
@@ -581,12 +486,20 @@ async function acquire(name, opts = {}) {
   const { turn, done } = enqueue();
   active++;
   try {
-    await waitTurn(turn, opts.signal);
+    if (opts.held) {
+      bump(queued, name, 1);
+      notify();
+    }
+    try {
+      await waitTurn(turn, opts.signal);
+    } finally {
+      if (opts.held) bump(queued, name, -1);
+    }
     if (opts.signal && opts.signal.aborted) throw abortError();
     pick = pickCtx(m.meta, size, opts.numCtx); // 기다리는 사이에 설정이나 엔진 종류가 바뀌었을 수 있다
     if (usable(name, pick, opts.vision)) return leaseOf(cur, 0);
     // 지금 올라가 있는 것을 쓰는 요청이 끝나기를 기다린다. 다른 모델이면 그 모델을 붙잡은 에이전트 실행도 기다린다.
-    while (cur && !cur.exited && (cur.leases > 0 || (cur.name !== name && (holds.get(cur.name) || 0) > 0))) {
+    while (cur && !cur.exited && (cur.leases > 0 || (cur.name !== name && heldBusy(cur.name)))) {
       if (opts.onStatus) opts.onStatus(cur.name === name ? (opts.vision && !cur.vision ? '진행 중인 응답이 끝나면 그림을 볼 수 있게 다시 올립니다…' : '진행 중인 응답이 끝나면 더 큰 컨텍스트로 다시 올립니다…') : `다른 대화(${cur.name})가 끝나기를 기다리는 중…`);
       await waitChange(opts.signal);
     }
@@ -623,15 +536,13 @@ async function exclusive(fn) {
 
 // 에이전트 실행처럼 여러 번 요청하는 동안 모델이 내려가거나 바뀌지 않게 붙잡는다
 function hold(name) {
-  holds.set(name, (holds.get(name) || 0) + 1);
+  bump(holds, name, 1);
   if (cur && cur.name === name) clearTimeout(idleTimer);
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    const n = (holds.get(name) || 1) - 1;
-    if (n > 0) holds.set(name, n);
-    else holds.delete(name);
+    bump(holds, name, -1);
     notify();
     armIdle();
   };
@@ -687,4 +598,4 @@ function pids() {
 }
 const logTail = (n = 40) => (cur ? cur.log.slice(-n) : []);
 
-module.exports = { configure, acquire, hold, loaded, unload, shutdown, exclusive, inUse, sweepOrphans, pids, logTail, pickCtx, chooseDevices, explainExit, cfg, killTree };
+module.exports = { configure, acquire, hold, loaded, unload, shutdown, exclusive, inUse, sweepOrphans: running.sweep, pids, logTail, pickCtx, chooseDevices, explainExit, cfg };

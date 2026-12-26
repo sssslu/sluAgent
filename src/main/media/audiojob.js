@@ -130,7 +130,7 @@ function buildRequest(p, a) {
   return r;
 }
 
-async function run(job, m, p, { onProgress, signal }) {
+async function run(job, m, p, { onProgress, signal, place }) {
   const it = audiocatalog.item(m.family);
   const a = it ? it.audio : null;
   const t0 = Date.now();
@@ -142,6 +142,7 @@ async function run(job, m, p, { onProgress, signal }) {
   const r = await audio.run(m, p.mode, buildRequest(p, a), { signal });
   const voice = p.voice && a ? (a.voices.find((v) => v.id === p.voice) || {}).label || p.voice : '';
   const meta = {
+    ...place,
     model: m.id,
     modelName: m.name,
     quant: m.quant || '',

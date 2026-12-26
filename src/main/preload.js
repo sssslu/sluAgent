@@ -26,11 +26,14 @@ const EVENTS = new Set([
   'monitor:data',
   'media:engine',
   'media:pull',
+  'media:queue',
+  'media:zipping',
   'media:job',
   'media:changed',
   'media:catalog',
   'media:loraPull',
   'update:state',
+  'app:closing',
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -90,7 +93,6 @@ contextBridge.exposeInMainWorld('api', {
   chat: {
     send: (payload) => call('chat:send', payload),
     stop: (sessionId) => call('chat:stop', sessionId),
-    active: () => call('chat:active'),
   },
   // 대화에 붙이는 그림 · 영상 · 파일
   attach: {
@@ -137,16 +139,28 @@ contextBridge.exposeInMainWorld('api', {
     loraPull: () => call('media:loraPull'),
     removeLora: (file) => call('media:removeLora', file),
     generate: (payload) => call('media:generate', payload),
-    cancel: () => call('media:cancel'),
-    job: () => call('media:job'),
-    outputs: (kind, page) => call('media:outputs', kind, page),
-    removeOutput: (kind, id) => call('media:removeOutput', kind, id),
+    control: (action, id) => call('media:control', action, id),
+    state: () => call('media:state'),
+    outputs: (kind, want) => call('media:outputs', kind, want),
+    outputIds: (kind, want) => call('media:outputIds', kind, want),
+    outputNear: (kind, id, want) => call('media:outputNear', kind, id, want),
+    mark: (kind, ids, patch) => call('media:mark', kind, ids, patch),
+    purge: (kind, ids) => call('media:purge', kind, ids),
+    copyImage: (id) => call('media:copyImage', id),
+    copyFiles: (kind, ids) => call('media:copyFiles', kind, ids),
+    zip: (kind, ids) => call('media:zip', kind, ids),
+    sourceBytes: (kind, file) => call('media:sourceBytes', kind, file),
+    adoptPlaces: () => call('media:adoptPlaces'),
+    adoptPick: () => call('media:adoptPick'),
+    adoptScan: (dir) => call('media:adoptScan', dir),
+    adoptRun: (keys) => call('media:adoptRun', keys),
     revealOutput: (kind, id) => call('media:revealOutput', kind, id),
     openOutputs: (kind) => call('media:openOutputs', kind),
     exportOutput: (kind, id) => call('media:exportOutput', kind, id),
     outputBytes: (kind, id) => call('media:outputBytes', kind, id),
   },
   openExternal: (url) => call('shell:open', url),
+  close: (answer) => call('app:close', answer),
   on(channel, fn) {
     if (!EVENTS.has(channel)) throw new Error('unknown channel ' + channel);
     const listener = (_e, payload) => fn(payload);

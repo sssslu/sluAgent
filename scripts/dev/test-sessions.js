@@ -67,6 +67,25 @@ const append = (id, msg) => sessions.edit(id, (s) => s.messages.push(msg));
   await assert.rejects(() => sessions.get('../../x'), /잘못된 세션 ID/);
   ok('임시 파일이 남지 않고, 잘못된 ID 는 거절한다');
 
+  // 디스크가 꽉 찼을 때: 저장은 실패해도 이미 저장된 대화는 그대로여야 한다(예전에는 그 자리에 덮어쓰려다 파일이 비워졌다)
+  const full = await sessions.create('model:full');
+  await append(full.id, { role: 'user', content: '남아야 하는 말' });
+  const fsp = require('fs/promises');
+  const realWrite = fsp.writeFile;
+  fsp.writeFile = async (file, ...rest) => {
+    if (!String(file).endsWith('.tmp')) return realWrite(file, ...rest).then(() => fs.truncateSync(file, 10));
+    await realWrite(file, '반만');
+    throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  };
+  try {
+    await assert.rejects(() => append(full.id, { role: 'assistant', content: '못 적는 답' }), /ENOSPC/);
+  } finally {
+    fsp.writeFile = realWrite;
+  }
+  assert.strictEqual(JSON.parse(fs.readFileSync(fileOf(full.id), 'utf8')).messages[0].content, '남아야 하는 말');
+  assert.ok(!fs.readdirSync(path.join(tmp, 'sessions')).some((f) => f.endsWith('.tmp')), '임시 파일이 남았다');
+  ok('디스크가 꽉 차면 저장은 실패해도 저장돼 있던 대화는 그대로다');
+
   console.log('모델에게 보낼 메시지');
   const mode = { files: false, web: false };
   const conv = (messages) => ({ system: '', agent: { cwd: '' }, messages });
@@ -80,6 +99,9 @@ const append = (id, msg) => sessions.edit(id, (s) => s.messages.push(msg));
   out = buildMessages(conv([{ role: 'user', content: 'a' }, { role: 'assistant', content: '', thinking: '…' }, { role: 'user', content: 'b' }]), mode);
   assert.deepStrictEqual(out, [{ role: 'user', content: 'a\n\nb' }]);
   ok('답 없이 이어진 사용자 메시지를 하나로 합친다(역할이 번갈아 나오게)');
+  out = buildMessages(conv([{ role: 'user', content: 'a' }, { role: 'assistant', content: '', toolCalls: [{ id: '1', name: 'list_dir', args: {} }] }, { role: 'tool', callId: '1', name: 'list_dir', content: '…' }, { role: 'user', content: 'b' }]), mode);
+  assert.deepStrictEqual(out.filter((m) => m.role !== 'system').map((m) => m.role), ['user', 'assistant', 'tool', 'assistant', 'user']);
+  ok('도구를 쓰다가 멈춘 차례 뒤에 새 말이 오면 사이를 메운다');
 
   const long = 'x'.repeat(10000);
   const tool = (i) => [

@@ -38,7 +38,7 @@ function save() {
   } catch {}
 }
 
-// 일반 설정값 (engine: 컨텍스트·KV·유휴 시간, engineBuild: 업데이트로 받은 엔진 빌드)
+// 일반 설정값 (engine: 컨텍스트·KV·유휴 시간, engineBuild: 업데이트로 받은 엔진 빌드, engineVariant: 고른 엔진 종류, autoUpdate: 앱 자동 업데이트)
 function get(key, def) {
   return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : def;
 }

@@ -6,7 +6,8 @@ const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
 
-const UA = 'sluAgent/0.5 (local desktop app; web search for a local LLM)';
+const { UA } = require('./useragent');
+
 const MAX_BODY_BYTES = 3 * 1024 * 1024;
 const MAX_PAGE_CHARS = 9000;
 const MAX_RESULTS = 6;
@@ -251,9 +252,8 @@ function readBody(res, limit) {
   });
 }
 
-// 리다이렉트를 직접 따라가며 매 단계 주소를 검사한다.
-// allowLocal 은 시험용이다(이 PC 의 시험 서버로 접속) — 앱에서 부르는 길(fetchPage · search)에서는 줄 수 없다.
-async function get(urlStr, { signal, timeout = 20000, accept, allowLocal = false } = {}) {
+// 시간 제한과 사용자의 중지를 한 신호로 묶는다. 다 쓰면 end() 를 부른다
+function deadline(signal, timeout) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error('시간 초과')), timeout);
   const onAbort = () => ctrl.abort(new Error('사용자가 중지함'));
@@ -261,6 +261,19 @@ async function get(urlStr, { signal, timeout = 20000, accept, allowLocal = false
     if (signal.aborted) onAbort();
     else signal.addEventListener('abort', onAbort, { once: true });
   }
+  return {
+    signal: ctrl.signal,
+    end() {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
+// 리다이렉트를 직접 따라가며 매 단계 주소를 검사한다.
+// allowLocal 은 시험용이다(이 PC 의 시험 서버로 접속) — 앱에서 부르는 길(fetchPage · search)에서는 줄 수 없다.
+async function get(urlStr, { signal, timeout = 20000, accept, allowLocal = false } = {}) {
+  const limit = deadline(signal, timeout);
   const headers = {
     'User-Agent': UA,
     Accept: accept || 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
@@ -271,8 +284,8 @@ async function get(urlStr, { signal, timeout = 20000, accept, allowLocal = false
     let url = urlStr;
     for (let hop = 0; hop < 6; hop++) {
       const u = allowLocal ? new URL(url) : await assertPublic(url);
-      if (ctrl.signal.aborted) throw ctrl.signal.reason;
-      const res = await openOnce(u, headers, ctrl.signal, allowLocal);
+      if (limit.signal.aborted) throw limit.signal.reason;
+      const res = await openOnce(u, headers, limit.signal, allowLocal);
       const status = res.statusCode || 0;
       if (status >= 300 && status < 400 && res.headers.location) {
         res.destroy();
@@ -284,7 +297,7 @@ async function get(urlStr, { signal, timeout = 20000, accept, allowLocal = false
     }
     throw new Error('리다이렉트가 너무 많습니다.');
   } catch (e) {
-    if (ctrl.signal.aborted && ctrl.signal.reason instanceof Error) throw ctrl.signal.reason;
+    if (limit.signal.aborted && limit.signal.reason instanceof Error) throw limit.signal.reason;
     if (e && !e.blocked && e.code) {
       // 연결 단계의 오류(영문 코드)를 풀어 쓴다
       const why = /^E(NOTFOUND|AI_AGAIN)$/.test(e.code) ? '주소를 찾을 수 없습니다' : /CERT|SSL|TLS|SELF_SIGNED|UNABLE_TO_VERIFY/.test(e.code) ? '사이트의 보안 인증서를 확인할 수 없습니다' : '사이트에 연결하지 못했습니다';
@@ -292,8 +305,7 @@ async function get(urlStr, { signal, timeout = 20000, accept, allowLocal = false
     }
     throw e;
   } finally {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener('abort', onAbort);
+    limit.end();
   }
 }
 
@@ -317,17 +329,11 @@ function decodeBody(buf, type) {
 const OLLAMA_API = (process.env.OLLAMA_WEB_API || 'https://ollama.com').replace(/\/+$/, '');
 
 async function postJson(url, body, { key, signal, timeout = 20000 } = {}) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(new Error('시간 초과')), timeout);
-  const onAbort = () => ctrl.abort(new Error('사용자가 중지함'));
-  if (signal) {
-    if (signal.aborted) onAbort();
-    else signal.addEventListener('abort', onAbort, { once: true });
-  }
+  const limit = deadline(signal, timeout);
   try {
     const res = await fetch(url, {
       method: 'POST',
-      signal: ctrl.signal,
+      signal: limit.signal,
       headers: { 'Content-Type': 'application/json', 'User-Agent': UA, ...(key ? { Authorization: 'Bearer ' + key } : {}) },
       body: JSON.stringify(body),
     });
@@ -338,11 +344,10 @@ async function postJson(url, body, { key, signal, timeout = 20000 } = {}) {
     } catch {}
     return { status: res.status, json };
   } catch (e) {
-    if (ctrl.signal.aborted && ctrl.signal.reason instanceof Error) throw ctrl.signal.reason;
+    if (limit.signal.aborted && limit.signal.reason instanceof Error) throw limit.signal.reason;
     throw e;
   } finally {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener('abort', onAbort);
+    limit.end();
   }
 }
 

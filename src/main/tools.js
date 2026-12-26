@@ -4,6 +4,7 @@
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
+const vm = require('vm');
 const { spawn, execFile } = require('child_process');
 const web = require('./web');
 const textfile = require('./textfile');
@@ -17,6 +18,8 @@ const MAX_SEARCH_BYTES = 1024 * 1024; // 폴더를 훑으며 찾을 때 이보�
 const MAX_SEARCH_ONE = 256 * 1024 * 1024; // 파일 하나를 짚어서 찾을 때의 한계
 const MAX_SEARCH_HITS = 60;
 const SEARCH_BUDGET_MS = 20000;
+const MATCH_BUDGET_MS = 1500; // 글 한 묶음에 정규식을 돌리는 시간. 보통은 1ms 도 걸리지 않는다
+const MAX_SEARCH_FILES = 4000;
 const MAX_CMD_CHARS = 12000;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', '.next', '.venv', 'venv', '__pycache__', '.cache', 'target', '.idea', '.vs']);
 
@@ -125,7 +128,7 @@ const names = (opts) => enabledDefs(opts).map((d) => d.name);
 // ---------- 경로 ----------
 function inside(root, target) {
   const rel = path.relative(root, target);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
 
 // 작업 폴더 기준으로 경로를 풀고, 실제 위치(링크를 따라간 결과)도 작업 폴더 안인지 확인한다.
@@ -143,6 +146,8 @@ async function resolveIn(root, p) {
       break;
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
+      // 가리키는 곳이 없는 링크: 여기에 쓰면 작업 폴더 밖에 새 파일이 생길 수 있다
+      if (await fsp.lstat(probe).then(() => true, () => false)) throw new Error(`가리키는 곳이 없는 링크입니다: ${raw}`);
       const parent = path.dirname(probe);
       if (parent === probe) break;
       probe = parent;
@@ -210,7 +215,8 @@ async function* lineBatches(file, size) {
   }
 }
 
-async function* walk(dir, root, depth = 0) {
+// skipped: 들어가지 않고 건너뛴 폴더 이름을 여기에 모은다
+async function* walk(dir, skipped, depth = 0) {
   if (depth > 12) return;
   let entries;
   try {
@@ -223,12 +229,29 @@ async function* walk(dir, root, depth = 0) {
     const full = path.join(dir, e.name);
     if (e.isSymbolicLink()) continue; // 링크는 따라가지 않는다
     if (e.isDirectory()) {
-      if (SKIP_DIRS.has(e.name)) continue;
-      yield* walk(full, root, depth + 1);
+      if (SKIP_DIRS.has(e.name)) {
+        skipped.add(e.name);
+        continue;
+      }
+      yield* walk(full, skipped, depth + 1);
     } else if (e.isFile()) {
       yield full;
     }
   }
+}
+
+const skipNote = (skipped) => (skipped.size ? `건너뛴 폴더: ${[...skipped].join(', ')}. 그 안에서 찾으려면 path 로 그 폴더를 짚으세요` : '');
+
+// 모델이 쓴 정규식을 시간 제한을 두고 돌린다 → (글들) => [[몇 번째 글, 맞은 자리], …]
+// 정규식 한 번은 도중에 멈출 수 없다. 겹친 반복이 든 식은 짧은 줄 하나에서도 몇 분을 돌아서, 그동안 창이 통째로 멈추고
+// [중지]도 먹지 않았다. vm 의 시간 제한만이 돌고 있는 정규식을 끊을 수 있다(넘으면 ERR_SCRIPT_EXECUTION_TIMEOUT).
+function matcher(re) {
+  const box = vm.createContext({ re, texts: [] });
+  const script = new vm.Script('(() => { const out = []; for (let i = 0; i < texts.length; i++) { const at = texts[i].search(re); if (at >= 0) out.push([i, at]); } return out; })()');
+  return (texts) => {
+    box.texts = texts;
+    return script.runInContext(box, { timeout: MATCH_BUDGET_MS });
+  };
 }
 
 // ---------- 도구 구현 ----------
@@ -281,12 +304,13 @@ const impl = {
     const { abs, root: rr } = await resolveIn(root, a.path);
     const re = wildcard(path.basename(String(a.pattern || '*')));
     const found = [];
-    for await (const f of walk(abs, rr)) {
+    const skipped = new Set();
+    for await (const f of walk(abs, skipped)) {
       if (signal && signal.aborted) throw new Error('사용자가 중지함');
       if (re.test(path.basename(f))) found.push(path.relative(rr, f).replace(/\\/g, '/'));
       if (found.length >= 200) break;
     }
-    if (!found.length) return `"${a.pattern}" 에 맞는 파일이 없습니다.`;
+    if (!found.length) return `"${a.pattern}" 에 맞는 파일이 없습니다.${skipped.size ? ` (${skipNote(skipped)}.)` : ''}`;
     return `${found.length}개${found.length >= 200 ? ' (처음 200개)' : ''}:\n` + found.join('\n');
   },
 
@@ -307,9 +331,10 @@ const impl = {
     let scanned = 0;
     let tooBig = 0;
     let stopped = '';
-    // 정규식은 모델이 쓴 것이고 이 프로세스(창을 그리는 프로세스) 안에서 돈다. 줄이 길면 한없이 걸릴 수 있다
-    // (한 줄짜리 80KB 파일에서 평범한 식 하나가 34초 걸렸다). 그래서 긴 줄은 조각으로 나눠 보고,
-    // 틈틈이 다른 일에 차례를 넘기고, 정해 둔 시간이 지나면 거기서 멈춘다.
+    const skipped = new Set();
+    const find = matcher(re);
+    // 이 프로세스(창을 그리는 프로세스) 안에서 돈다. 그래서 긴 줄은 조각으로 나눠 보고(한 줄짜리 80KB 파일에서 평범한 식
+    // 하나가 34초 걸렸다), 틈틈이 다른 일에 차례를 넘기고, 정해 둔 시간이 지나면 거기서 멈춘다.
     const t0 = Date.now();
     let lastYield = t0;
     const due = () => Date.now() - lastYield > 40;
@@ -323,53 +348,72 @@ const impl = {
       lastYield = Date.now();
       return true;
     };
-    const longLine = async (rel, no, line) => {
-      for (let p = 0; p < line.length; p += MAX_LINE_CHARS - 200) {
-        if (due() && !(await tick())) return false;
-        const m = re.exec(line.slice(p, p + MAX_LINE_CHARS));
-        if (!m) continue;
-        const at = p + m.index;
-        hits.push(`${rel}:${no}: ${at > 60 ? '…' : ''}${line.slice(Math.max(0, at - 60), at + 140).trim()}…`);
-        break;
+    // 줄 묶음 하나를 본다 → 계속해도 되면 true. no: 이 묶음 앞까지의 줄 수
+    const scan = async (rel, no, lines) => {
+      let group = []; // { n: 줄 번호, line, p: 조각의 시작, text }
+      let chars = 0;
+      let lastHit = 0; // 한 줄은 한 번만 적는다
+      const flush = async () => {
+        let found;
+        try {
+          found = find(group.map((g) => g.text));
+        } catch (e) {
+          if (e.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw e;
+          stopped = '이 정규식은 너무 오래 걸려 중간에 멈췄습니다. 반복(+ *)을 겹쳐 쓰지 않은 더 단순한 검색어를 쓰세요';
+          return false;
+        }
+        for (const [i, m] of found) {
+          const { n, line, p } = group[i];
+          if (n === lastHit) continue;
+          lastHit = n;
+          const at = p + m;
+          hits.push(line.length <= MAX_LINE_CHARS ? `${rel}:${n}: ${line.trim().slice(0, 200)}` : `${rel}:${n}: ${at > 60 ? '…' : ''}${line.slice(Math.max(0, at - 60), at + 140).trim()}…`);
+          if (hits.length >= MAX_SEARCH_HITS) return false;
+        }
+        group = [];
+        chars = 0;
+        return !due() || tick();
+      };
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        for (let p = 0; p === 0 || (line.length > MAX_LINE_CHARS && p < line.length); p += MAX_LINE_CHARS - 200) {
+          const text = line.length > MAX_LINE_CHARS ? line.slice(p, p + MAX_LINE_CHARS) : line;
+          group.push({ n: no + i + 1, line, p, text });
+          chars += text.length;
+          if ((group.length >= 256 || chars > 32768) && !(await flush())) return false;
+        }
       }
-      return true;
+      return !group.length || flush();
     };
-    outer: for await (const f of one ? [abs] : walk(abs, rr)) {
+    outer: for await (const f of one ? [abs] : walk(abs, skipped)) {
       if (nameRe && !nameRe.test(path.basename(f))) continue;
       const rel = path.relative(rr, f).replace(/\\/g, '/');
-      let counted = false;
+      let no = 0;
       try {
         const size = one ? st.size : (await fsp.stat(f)).size;
         if (!one && size > MAX_SEARCH_BYTES) {
           tooBig++;
           continue;
         }
-        let no = 0;
         for await (const lines of lineBatches(f, size)) {
-          if (!counted) {
-            counted = true;
-            scanned++;
-          }
-          for (let i = 0; i < lines.length; i++) {
-            no++;
-            const line = lines[i];
-            if (line.length <= MAX_LINE_CHARS) {
-              if (re.test(line)) hits.push(`${rel}:${no}: ${line.trim().slice(0, 200)}`);
-            } else if (!(await longLine(rel, no, line))) break outer;
-            if (hits.length >= MAX_SEARCH_HITS) break outer;
-            if ((i & 127) === 127 && due() && !(await tick())) break outer;
-          }
+          if (!no) scanned++;
+          if (!(await scan(rel, no, lines))) break outer;
+          no += lines.length;
         }
       } catch (e) {
         if (one || (signal && signal.aborted)) throw e;
         continue; // 읽지 못한 파일은 넘어간다
       }
-      if (scanned >= 4000) break;
+      if (scanned >= MAX_SEARCH_FILES) {
+        stopped = `파일 ${MAX_SEARCH_FILES}개까지만 찾았습니다. 검색 범위(path · file_pattern)를 좁히세요`;
+        break;
+      }
       if (due() && !(await tick())) break;
     }
     const notes = [];
     if (tooBig) notes.push(`${fmtSize(MAX_SEARCH_BYTES)} 를 넘는 파일 ${tooBig}개는 건너뛰었습니다. 그 파일을 path 로 짚으면 검색합니다`);
     if (stopped) notes.push(stopped);
+    if (!hits.length && skipped.size) notes.push(skipNote(skipped));
     const tail = notes.length ? `\n(${notes.join('. ')}.)` : '';
     if (!hits.length) return `"${a.query}" 와 일치하는 내용이 없습니다 (파일 ${scanned}개 검색).${tail}`;
     return `${hits.length}건${hits.length >= MAX_SEARCH_HITS ? ` (처음 ${MAX_SEARCH_HITS}건)` : ''}:\n` + hits.join('\n') + tail;
@@ -381,25 +425,29 @@ const impl = {
     const { abs, rel } = await resolveIn(root, a.path);
     let existed = false;
     let keep = null; // 있던 파일이 보통의 UTF-8 이 아니면 그 인코딩(BOM 포함)을 지킨다
+    let content = a.content;
     try {
       const st = await fsp.stat(abs);
       existed = st.isFile();
       if (existed && st.size <= MAX_FILE_BYTES) {
         const doc = textfile.decode(await fsp.readFile(abs));
         if (textfile.writable(doc) && !textfile.plain(doc)) keep = doc;
+        // 줄바꿈도 지킨다: 모델은 늘 \n 으로 쓰는데, 그대로 두면 파일 전체가 바뀐 것으로 보이고(git) .bat 은 잘못 돌 수 있다
+        const crlf = doc.text.split('\r\n').length - 1;
+        if (crlf > 0 && crlf * 2 >= doc.text.split('\n').length - 1) content = content.replace(/\r?\n/g, '\r\n');
       }
     } catch {}
     let data = null;
     let encNote = '';
     if (keep) {
       try {
-        data = textfile.encode(a.content, keep);
+        data = textfile.encode(content, keep);
         encNote = `, ${textfile.label(keep)} 유지`;
       } catch {
         encNote = `, 원래 ${textfile.label(keep)} 였지만 그 인코딩에 없는 글자가 있어 UTF-8 로 저장`;
       }
     }
-    if (!data) data = Buffer.from(a.content, 'utf8');
+    if (!data) data = Buffer.from(content, 'utf8');
     await fsp.mkdir(path.dirname(abs), { recursive: true });
     await fsp.writeFile(abs, data);
     return `${rel} ${existed ? '덮어씀' : '새로 만듦'} (${a.content.split('\n').length}줄, ${fmtSize(data.length)}${encNote})`;
@@ -414,8 +462,8 @@ const impl = {
     // 정확히 읽지 못한 파일을 다시 쓰면 읽지 못한 글자가 모두 깨진 채로 저장된다
     if (!textfile.writable(doc)) throw new Error('이 파일은 인코딩을 알 수 없어(UTF-8 · UTF-16 · CP949 가 아님) 고치면 글자가 깨집니다. 고치지 않았습니다.');
     const raw = doc.text;
-    // 파일이 CRLF 면 모델이 준 LF 텍스트를 CRLF 로 맞춰서 찾는다
-    const crlf = raw.includes('\r\n');
+    // 파일이 CRLF 면 모델이 준 LF 텍스트를 CRLF 로 맞춰서 찾는다. 다만 줄바꿈이 섞인 파일에서 LF 로 된 부분을 준 것이면 그대로 찾는다
+    const crlf = raw.includes('\r\n') && !(/(^|[^\r])\n/.test(a.old_text) && raw.includes(a.old_text));
     const fix = (s) => (crlf ? s.replace(/\r?\n/g, '\r\n') : s);
     const oldT = fix(a.old_text);
     const newT = fix(a.new_text);
@@ -610,4 +658,4 @@ async function preview(name, args, root) {
   return { title: name, detail: JSON.stringify(a, null, 2) };
 }
 
-module.exports = { DEFS, KIND, schema, names, execute, preview, resolveIn };
+module.exports = { KIND, schema, names, execute, preview };

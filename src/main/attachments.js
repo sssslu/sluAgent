@@ -8,11 +8,11 @@
 const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
+const { MAX_CHARS } = require('./docs');
 
 const MAX_ITEMS = 10;
 const MAX_FRAMES = 16;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
-const MAX_TEXT = 2000000;
 
 let root = null;
 
@@ -75,7 +75,7 @@ async function save(sessionId, list) {
         if (!frames.length) throw new Error('영상에서 장면을 뽑지 못했습니다: ' + name);
         out.push({ kind: 'video', name, seconds: Number.isFinite(it.seconds) && it.seconds > 0 ? Math.round(it.seconds * 10) / 10 : 0, frames });
       } else if (it.kind === 'file') {
-        const text = String(it.text || '').slice(0, MAX_TEXT);
+        const text = String(it.text || '').slice(0, MAX_CHARS);
         if (!text.trim()) throw new Error('안에 글이 없는 파일입니다: ' + name);
         const rec = { kind: 'file', name, format: clean(it.format, 40), file: await put(text, 'txt'), chars: text.length, total: Math.max(text.length, dim2(it.total)) };
         if (it.pages > 0) rec.pages = Math.round(it.pages);
@@ -97,7 +97,6 @@ async function drop(sessionId, files) {
 
 const filesOf = (atts) => (atts || []).flatMap((a) => (a.kind === 'video' ? (a.frames || []).map((f) => f.file) : [a.file])).filter(Boolean);
 const hasMedia = (m) => !!(m && (m.attachments || []).some((a) => a.kind === 'image' || a.kind === 'video'));
-const hasFiles = (m) => !!(m && (m.attachments || []).some((a) => a.kind === 'file'));
 
 const read = (sessionId, file) => fsp.readFile(fileOf(sessionId, file));
 
@@ -143,4 +142,4 @@ async function removeAll(sessionId) {
   await fsp.rm(dirOf(sessionId), { recursive: true, force: true }).catch(() => {});
 }
 
-module.exports = { init, save, drop, read, texts, fill, copyTo, removeAll, filesOf, hasMedia, hasFiles, MAX_ITEMS };
+module.exports = { init, save, drop, read, texts, fill, copyTo, removeAll, filesOf, hasMedia };

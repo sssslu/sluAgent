@@ -13,7 +13,10 @@ const { execFile } = require('child_process');
 const paths = require('./paths');
 const specs = require('./engines.json');
 const engineRuntime = require('../engine/runtime');
-const { fetchFile, sha256File, renameRetry } = require('../engine/fetchfile');
+const { findExeDir, linkOrCopy } = engineRuntime;
+const { fetchFile, sha256File, renameRetry, sweep } = require('../engine/fetchfile');
+const { abortError, cancelled } = require('../abort');
+const { writeFileAtomic } = require('../atomic');
 const { TAR } = require('../sysbin');
 
 const OK = '.ok.json';
@@ -108,28 +111,8 @@ function runOnce(file, args, { cwd, timeout = 30000, signal } = {}) {
 async function extract(zip, dir, signal) {
   await fsp.mkdir(dir, { recursive: true });
   const r = await runOnce(TAR, ['-xf', zip, '-C', dir], { timeout: 10 * 60000, signal });
-  if (signal && signal.aborted) throw Object.assign(new Error('중지됨'), { name: 'AbortError' });
+  if (signal && signal.aborted) throw abortError();
   if (r.code !== 0) throw new Error('압축을 풀지 못했습니다: ' + r.out.trim().slice(0, 300));
-}
-
-// zip 안에 폴더가 한두 겹 있을 수도 있어 실행 파일이 있는 곳을 찾는다
-async function findExeDir(dir, exe, depth = 0) {
-  if (fs.existsSync(path.join(dir, exe))) return dir;
-  if (depth >= 2) return null;
-  for (const e of await fsp.readdir(dir, { withFileTypes: true })) {
-    if (!e.isDirectory()) continue;
-    const found = await findExeDir(path.join(dir, e.name), exe, depth + 1);
-    if (found) return found;
-  }
-  return null;
-}
-
-async function linkOrCopy(src, dest) {
-  try {
-    await fsp.link(src, dest);
-  } catch {
-    await fsp.copyFile(src, dest);
-  }
 }
 
 // "이름<TAB>설명" 줄들 → [{ name, description }]
@@ -141,7 +124,8 @@ function parseDevices(text) {
     .map((p) => ({ name: p[0].trim(), description: p.slice(1).join(' ').trim() }));
 }
 
-async function doInstall(id, signal, report) {
+//   force: 이미 설치돼 있어도 처음부터 다시 받는다("다시 설치" — 파일이 깨졌을 때). 쓰던 폴더는 새것이 실행되는 것을 본 뒤에 바꾼다
+async function doInstall(id, signal, report, force) {
   const s = spec(id);
   const v = await variant(id);
   const vs = s.variants[v];
@@ -149,7 +133,7 @@ async function doInstall(id, signal, report) {
   const total = vs.files.reduce((n, f) => n + f.size, 0);
   let done = 0; // 앞 파일들까지 끝낸 바이트
   const tell = (phase, file, completed) => report({ id, phase, file, completed: done + completed, total, percent: total ? ((done + completed) / total) * 100 : 0 });
-  const have = readOk(final);
+  const have = !force && readOk(final);
   if (have && fs.existsSync(path.join(final, s.exe))) {
     tell('check', s.exe, total);
     return { id, build: s.tag, variant: v, version: have.version || '' };
@@ -157,11 +141,12 @@ async function doInstall(id, signal, report) {
   const root = paths.ensure(paths.enginesDir(id));
   const dl = paths.ensure(path.join(root, '.download'));
   const tmp = path.join(root, `.tmp-${s.tag}-${v}-${Date.now()}`);
+  const fresh = []; // 이번에 새로 놓은 공용 런타임
   try {
     await fsp.mkdir(tmp, { recursive: true });
     for (const f of vs.files) {
       const sharedDir = f.shared ? paths.sharedDir(f.shared) : null;
-      if (sharedDir && sharedReady(f.shared)) {
+      if (sharedDir && !force && sharedReady(f.shared)) {
         done += f.size; // 공용 런타임이 이미 있다
         continue;
       }
@@ -179,6 +164,7 @@ async function doInstall(id, signal, report) {
         await fsp.mkdir(path.dirname(sharedDir), { recursive: true });
         await extract(zip, stage, signal);
         await fsp.writeFile(path.join(stage, OK), JSON.stringify({ from: f.name, installedAt: Date.now() }), 'utf8');
+        if (!sharedReady(f.shared)) fresh.push(sharedDir);
         await fsp.rm(sharedDir, { recursive: true, force: true });
         await renameRetry(stage, sharedDir);
       } else {
@@ -201,14 +187,14 @@ async function doInstall(id, signal, report) {
     tell('check', s.exe, 0);
     const chk = s.check || { args: ['--version'] };
     const r = await runOnce(path.join(exeDir, s.exe), chk.args, { cwd: exeDir, signal });
-    if (signal && signal.aborted) throw Object.assign(new Error('중지됨'), { name: 'AbortError' });
+    if (signal && signal.aborted) throw abortError();
     const ran = r.code === 0 || (chk.anyExit && r.code > 0 && r.code < 64 && r.out.trim().length > 0);
     if (!ran) throw new Error('엔진이 실행되지 않습니다: ' + (r.out.trim() || String((r.error && r.error.message) || '')).slice(0, 300));
     const version = chk.match ? (new RegExp(chk.match, 'i').exec(r.out) || [])[1] || '' : '';
     const ok = { tag: s.tag, variant: v, version, installedAt: Date.now() };
     if (v !== 'cpu' && s.listDevices) {
       const d = await runOnce(path.join(exeDir, s.exe), s.listDevices, { cwd: exeDir, signal });
-      if (signal && signal.aborted) throw Object.assign(new Error('중지됨'), { name: 'AbortError' });
+      if (signal && signal.aborted) throw abortError();
       if (d.code === 0) ok.devices = parseDevices(d.out);
     }
     await fsp.writeFile(path.join(exeDir, OK), JSON.stringify(ok), 'utf8');
@@ -218,7 +204,10 @@ async function doInstall(id, signal, report) {
     await fsp.rm(dl, { recursive: true, force: true }).catch(() => {});
     return { id, build: s.tag, variant: v, version };
   } catch (e) {
-    await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
+    const alone = jobs.size < 2; // 다른 엔진도 설치하는 중이면 같이 쓰는 런타임은 건드리지 않는다
+    const half = alone ? vs.files.filter((f) => f.shared).map((f) => paths.sharedDir(f.shared) + '.tmp') : []; // 풀다 만 것
+    // 취소했으면 다 받아 둔 zip 과 이번에 놓은 런타임도 지운다
+    await sweep([tmp, ...half, ...(cancelled(signal) ? [dl, ...(alone ? fresh : [])] : [])]);
     throw e;
   }
 }
@@ -242,16 +231,17 @@ async function findDllDir(dir, depth = 0) {
 }
 
 // 설치 시작(이미 진행 중이면 그 작업에 붙는다). onProgress({ id, phase, file, completed, total, percent })
-function install(id, { onProgress, signal } = {}) {
+function install(id, { onProgress, signal, force = false } = {}) {
   spec(id);
   const cur = jobs.get(id);
   if (cur) return cur.promise;
   errors.delete(id);
   const job = { progress: { phase: 'download', percent: 0, completed: 0, total: 0 } };
-  job.promise = doInstall(id, signal, (p) => {
+  const report = (p) => {
     job.progress = { phase: p.phase, percent: p.percent, completed: p.completed, total: p.total };
     if (onProgress) onProgress(p);
-  })
+  };
+  job.promise = doInstall(id, signal, report, force)
     .catch((e) => {
       if (e.name !== 'AbortError' && !(signal && signal.aborted)) errors.set(id, String(e.message || e));
       throw e;
@@ -261,7 +251,20 @@ function install(id, { onProgress, signal } = {}) {
   return job.promise;
 }
 
-const installing = (id) => jobs.has(id);
+// 설치할 때 그래픽카드를 못 찾은 엔진에게 다시 묻는다(앱을 켤 때 한 번). 드라이버를 고친 뒤에도 그때의 기록을 계속 믿어서
+// "그래픽카드를 찾지 못했다"는 안내가 사라지지 않았다. → 이제는 찾았으면 true
+async function recheckGpu(id) {
+  const st = await status(id);
+  const s = spec(id);
+  if (st.state !== 'ready' || !st.gpuMissing || !s.listDevices) return false;
+  const dir = path.dirname(st.exe);
+  const d = await runOnce(st.exe, s.listDevices, { cwd: dir });
+  const devices = d.code === 0 ? parseDevices(d.out) : [];
+  const ok = readOk(dir);
+  if (!hasGpu(devices) || !ok || jobs.has(id)) return false;
+  await writeFileAtomic(path.join(dir, OK), JSON.stringify({ ...ok, devices }));
+  return true;
+}
 
 // 설치하다 만 폴더와, 앱이 더는 쓰지 않는 옛 빌드를 치운다(앱 시작 때 한 번)
 async function cleanupStale() {
@@ -282,4 +285,4 @@ async function cleanupStale() {
   }
 }
 
-module.exports = { IDS, spec, status, statusAll, install, installing, cleanupStale, variant, parseDevices, hasGpu, runOnce };
+module.exports = { IDS, spec, status, statusAll, install, recheckGpu, cleanupStale, variant, parseDevices, hasGpu };

@@ -81,7 +81,7 @@
     $('[data-act=go]').click();
     await until(() => $('.now-run'), 5000);
     const t1 = Date.now();
-    await until(() => ($('.now-done') && $$('.gallery .thumb').length >= 2) || $('.stage-now .banner.bad'), 240000);
+    await until(() => ($('.stage-now .compare') && $$('.gallery .thumb').length >= 2) || $('.stage-now .banner.bad'), 240000);
     const last = (await window.api.media.outputs('image', { limit: 1 })).items[0];
     out.i2i = { sec: Math.round((Date.now() - t1) / 1000), task: last.task, size: [last.width, last.height], file: last.file, err: text($('.stage-now .banner.bad')) };
   }

@@ -46,6 +46,10 @@ const force = process.argv.includes('--force');
     console.error('순위 자료의 일부 판을 받지 못해 저장하지 않았습니다: ' + data.arena.missing.join(', ') + ' (잠시 뒤 다시, 또는 --force)');
     process.exit(1);
   }
+  if (data.failed && !force) {
+    console.error(`\n${data.failed.count}개 계열을 확인하지 못해 저장하지 않았습니다: ${data.failed.why} (잠시 뒤 다시, 또는 --force)`);
+    process.exit(1);
+  }
   if (bad && !force) {
     console.error(`\n${bad}개 계열을 확인하지 못해 저장하지 않았습니다. (--force 로 그대로 저장)`);
     process.exit(1);

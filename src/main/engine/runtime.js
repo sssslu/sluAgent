@@ -10,9 +10,11 @@ const { execFile } = require('child_process');
 const paths = require('./paths');
 const pinned = require('./builds.json'); // 앱과 함께 시험한 빌드
 const hardware = require('../hardware');
-const { fetchFile, sha256File, renameRetry } = require('./fetchfile');
+const { fetchFile, sha256File, renameRetry, sweep } = require('./fetchfile');
+const { abortError, cancelled } = require('../abort');
 const { writeFileAtomic } = require('../atomic');
 const { TAR } = require('../sysbin');
+const { UA } = require('../useragent');
 
 const EXE = 'llama-server.exe';
 const OK = '.ok.json';
@@ -196,13 +198,13 @@ async function extract(zip, dir, signal) {
   }
 }
 
-// zip 안에 폴더가 한 겹 있을 수도 있어 실행 파일이 있는 곳을 찾는다
-async function findExeDir(dir, depth = 0) {
-  if (fs.existsSync(path.join(dir, EXE))) return dir;
+// zip 안에 폴더가 한두 겹 있을 수도 있어 실행 파일이 있는 곳을 찾는다
+async function findExeDir(dir, exe = EXE, depth = 0) {
+  if (fs.existsSync(path.join(dir, exe))) return dir;
   if (depth >= 2) return null;
   for (const e of await fsp.readdir(dir, { withFileTypes: true })) {
     if (!e.isDirectory()) continue;
-    const found = await findExeDir(path.join(dir, e.name), depth + 1);
+    const found = await findExeDir(path.join(dir, e.name), exe, depth + 1);
     if (found) return found;
   }
   return null;
@@ -234,6 +236,7 @@ async function doInstall(signal, report, target = builds) {
     tell('check', EXE, total);
     return { build: target.tag, variant: v, version: installed.version || '' };
   }
+  const fresh = []; // 이번에 새로 놓은 공용 런타임
   try {
     await fsp.mkdir(tmp, { recursive: true });
     for (const f of spec.files) {
@@ -260,6 +263,7 @@ async function doInstall(signal, report, target = builds) {
         await fsp.writeFile(path.join(stage, OK), JSON.stringify({ version: f.shared, from: f.name, installedAt: Date.now() }), 'utf8');
         await fsp.rm(sharedDir, { recursive: true, force: true });
         await renameRetry(stage, sharedDir);
+        fresh.push(sharedDir);
       } else {
         await extract(zip, tmp, signal);
       }
@@ -289,7 +293,7 @@ async function doInstall(signal, report, target = builds) {
     const ok = { tag: target.tag, variant: v, version: version.trim(), installedAt: Date.now() };
     if (v !== 'cpu') {
       const devs = await probeDevices(path.join(root, EXE), signal);
-      if (signal && signal.aborted) throw Object.assign(new Error('중지됨'), { name: 'AbortError' });
+      if (signal && signal.aborted) throw abortError();
       if (devs) Object.assign(ok, { devices: devs, hwSig: hwSig(await hardware.detect()) });
     }
     await fsp.writeFile(path.join(root, OK), JSON.stringify(ok), 'utf8');
@@ -300,7 +304,9 @@ async function doInstall(signal, report, target = builds) {
     await fsp.rm(dl, { recursive: true, force: true }).catch(() => {});
     return { build: target.tag, variant: v, version: version.trim() };
   } catch (e) {
-    await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
+    const half = spec.files.filter((f) => f.shared).map((f) => path.join(paths.cudartDir(), f.shared) + '.tmp'); // 풀다 만 것
+    // 취소했으면 다 받아 둔 zip 과 이번에 놓은 런타임도 지운다
+    await sweep([tmp, ...half, ...(cancelled(signal) ? [dl, ...fresh] : [])]);
     throw e;
   }
 }
@@ -379,7 +385,7 @@ function specFromRelease(rel) {
 async function getRelease(url, asText = false) {
   let res;
   try {
-    res = await fetch(url, { headers: { 'User-Agent': 'sluAgent', Accept: asText ? '*/*' : 'application/vnd.github+json' }, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+    res = await fetch(url, { headers: { 'User-Agent': UA, Accept: asText ? '*/*' : 'application/vnd.github+json' }, redirect: 'follow', signal: AbortSignal.timeout(20000) });
   } catch (e) {
     throw new Error('업데이트 정보를 받지 못했습니다: ' + ((e.cause && e.cause.code) || e.message));
   }
@@ -445,6 +451,8 @@ async function prune({ olderOnly = false } = {}) {
 }
 
 module.exports = {
+  findExeDir,
+  linkOrCopy,
   status,
   exe,
   install,

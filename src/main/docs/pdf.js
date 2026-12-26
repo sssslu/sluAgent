@@ -1,5 +1,5 @@
 // PDF 에서 글만 꺼낸다. 그림 · 서식 · 배치는 버리고, 글자의 위치로 줄바꿈과 띄어쓰기만 되살린다.
-//   extract(buf) → { text, pages, unread: 글자를 알아내지 못한 비율(0~1) }
+//   extract(buf) → { texts: 쪽마다의 글, pages, glyphs: 글자 수, unread: 글자를 알아내지 못한 비율(0~1) }
 // 하지 않는 것: 암호가 걸린 PDF, 스캔한(그림뿐인) PDF, 글자표(ToUnicode)가 빠진 한글 글꼴 — 꺼내지 못했다고 알린다.
 // 객체는 상호참조표를 믿지 않고 파일을 훑어 찾는다: 표가 깨진 파일도 읽히고, 같은 번호가 여럿이면 뒤에 나온 것(나중에 고친 것)이 이긴다.
 const zlib = require('zlib');
@@ -325,7 +325,7 @@ const utf16 = (s) => {
   return out;
 };
 
-// 글자표(CMap) 읽기 → { spaces: [{ len, lo, hi }], map: Map(코드 길이:코드 → 글자) , cid: Map }
+// 글자표(CMap) 읽기 → { spaces: [{ len, lo, hi }], map: Map(코드 길이:코드 → 글자) }
 function parseCMap(s) {
   const spaces = [];
   const map = new Map();
@@ -376,7 +376,6 @@ class Doc {
 
   index() {
     const re = /(?:^|[^\d])(\d{1,9})[\0\t\n\f\r ]+(\d{1,5})[\0\t\n\f\r ]+obj(?![a-z])/g;
-    const packs = [];
     this.trailers = [];
     for (let m; (m = re.exec(this.s)); ) {
       const num = Number(m[1]);
@@ -384,10 +383,8 @@ class Doc {
       const head = this.s.slice(at, at + 400);
       this.where.set(num, { at });
       this.cache.delete(num);
-      if (/\/Type\s*\/ObjStm\b/.test(head)) {
-        packs.push(num);
-        this.unpack(at);
-      } else if (/\/Type\s*\/XRef\b/.test(head)) this.trailers.push(new Lexer(this.s, at).value());
+      if (/\/Type\s*\/ObjStm\b/.test(head)) this.unpack(at);
+      else if (/\/Type\s*\/XRef\b/.test(head)) this.trailers.push(new Lexer(this.s, at).value());
     }
     for (const m of this.s.matchAll(/\btrailer\b/g)) {
       const v = new Lexer(this.s, m.index + 7).value();

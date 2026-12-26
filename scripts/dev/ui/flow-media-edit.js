@@ -41,7 +41,7 @@
     const before = (await window.api.media.outputs('image', {})).total;
     $('[data-act=go]').click();
     await until(async () => (await window.api.media.outputs('image', {})).total > before);
-    await until(() => !/중지/.test(text($('[data-act=go]'))));
+    await until(() => !$('.now-run'));
     return (await window.api.media.outputs('image', { limit: 1 })).items[0];
   };
   const openModel = async (family) => {

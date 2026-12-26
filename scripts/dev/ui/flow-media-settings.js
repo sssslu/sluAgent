@@ -44,12 +44,7 @@
   const m = (await window.api.media.models('image'))[0];
   if (m) {
     await window.api.media.generate({ model: m.id, prompt: 'settings log', steps: 2 });
-    await until(() => window.api.media.job().then((j) => j && j.status !== 'running').catch(() => false) && false, 100);
-    for (let i = 0; i < 200; i++) {
-      const j = await window.api.media.job();
-      if (j && j.status !== 'running') break;
-      await w(150);
-    }
+    for (let i = 0; i < 200 && (await window.api.media.state()).queue.active; i++) await w(150);
   }
   $('[data-act=media-engine-log][data-engine=sd]', dlg).click();
   await until(() => !log.hidden, 3000);

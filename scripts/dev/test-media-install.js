@@ -142,6 +142,26 @@ const hitsOf = (hf, suffix) => [...hf.hits.entries()].filter(([k]) => k.includes
     assert.deepStrictEqual(await store.remove('sd/none/Q4'), { removed: 0, kept: 0, freed: 0 });
   });
 
+  await T.test('제거: 받는 중인 다른 모델이 쓸 파일은 남긴다 · 지우지 못한 파일이 있으면 기록을 남기고 알린다', async () => {
+    await install.run(planA, null);
+    const enc = 'text_encoders/enc__shared/enc-Q4.gguf';
+    // 다른 프로그램이 VAE 를 잡고 있다
+    const fsp = fs.promises;
+    const realRm = fsp.rm;
+    fsp.rm = (f, o) => (String(f).endsWith('ae.safetensors') ? Promise.reject(Object.assign(new Error('busy'), { code: 'EBUSY' })) : realRm(f, o));
+    try {
+      await assert.rejects(() => store.remove('sd/fam-a/Q4_0', [enc]), /지우지 못했습니다: ae\.safetensors/);
+    } finally {
+      fsp.rm = realRm;
+    }
+    assert.strictEqual((await store.list()).length, 1, '파일이 남았는데 기록이 사라졌다');
+    const r = await store.remove('sd/fam-a/Q4_0', [enc]);
+    assert.deepStrictEqual([r.removed, r.kept], [1, 1]);
+    assert.ok(fs.existsSync(modelFile(enc)), '받는 중인 모델이 쓸 파일을 지웠다');
+    fs.rmSync(modelFile(enc));
+    assert.deepStrictEqual(await store.list(), []);
+  });
+
   await T.test('설치: 받다가 중지하면 기록을 남기지 않고, 다시 하면 이어받는다', async () => {
     hf.opts.slowMs = 20;
     hf.ranges.length = 0;
@@ -166,6 +186,34 @@ const hitsOf = (hf, suffix) => [...hf.hits.entries()].filter(([k]) => k.includes
     const m = await install.run(planA, null);
     assert.ok(hf.ranges.some((r) => r !== 'bytes=0-'), '이어받지 않았다');
     assert.strictEqual(m.files.length, 3);
+  });
+
+  await T.test('설치: 사용자가 취소하면 받던 조각과 이미 다 받은 딸린 파일까지 지운다 · 다른 모델이 쓰거나 기다리는 파일은 남긴다', async () => {
+    const { cancel } = require('../../src/main/abort');
+    const left = () => fs.readdirSync(paths.modelsDir('sd'), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name).sort();
+    const stopIn = async (part, wanted) => {
+      const ctrl = new AbortController();
+      await assert.rejects(() => install.run(planA, (p) => p.phase === 'download' && p.file.includes(part) && cancel(ctrl), ctrl.signal, wanted), (e) => e.name === 'AbortError');
+    };
+    await store.remove('sd/fam-a/Q4_0');
+    hf.opts.slowMs = 10;
+    await stopIn('ae.safetensors'); // 앞의 두 파일은 다 받은 뒤
+    assert.deepStrictEqual([left(), fs.readdirSync(paths.downloadsDir()), await store.list()], [[], [], []]);
+    // 같은 글 인코더를 기다리는 다른 설치가 있다
+    const enc = 'text_encoders/enc__shared/enc-Q4.gguf';
+    await stopIn('ae.safetensors', () => [enc]);
+    assert.deepStrictEqual(left(), ['enc-Q4.gguf']);
+    // 이미 설치한 모델이 쓰는 파일
+    hf.opts.slowMs = 0;
+    await install.run(install.sdPlan(catalog.item('fam-b'), 'Q4_0'), null);
+    const before = left();
+    hf.opts.slowMs = 10;
+    await stopIn('a-Q4_0.gguf');
+    hf.opts.slowMs = 0;
+    assert.deepStrictEqual(left(), before);
+    assert.strictEqual((await store.list())[0].broken, false);
+    await store.remove('sd/fam-b/Q4_0');
+    await install.run(planA, null);
   });
 
   await T.test('설치: 받은 내용이 다르면(체크섬 불일치) 설치하지 않는다', async () => {

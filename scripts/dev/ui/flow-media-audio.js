@@ -1,5 +1,5 @@
 // 화면 확인(소리): 소리 홈(하는 일로 거르기 · 순위 없음) → 설치 → 소리 화면에서 하는 일마다 한 번씩
-//   (글 → 음성 · 목소리 복제 · 목소리 설계 · 목소리 바꾸기 · 받아쓰기 · 음악 · 효과음 · 소리 나누기), 파일 넣기 · 마이크 녹음, 중지, 결과 보기 · 삭제.
+//   (글 → 음성 · 목소리 복제 · 목소리 설계 · 목소리 바꾸기 · 받아쓰기 · 음악 · 효과음 · 소리 나누기), 파일 넣기 · 마이크 녹음, 중지, 결과 보기 · 휴지통.
 //   node scripts/dev/cdp.js <port> evalfile scripts/dev/ui/flow-media-audio.js
 // 준비: node scripts/dev/media-mock.js --slow 30
 //       앱은 SLUAGENT_HF_BASE=http://127.0.0.1:11995, SLUAGENT_MEDIA_EXE_AUDIO=<node.exe>, SLUAGENT_MEDIA_PREARGS_AUDIO='["…/scripts/dev/fake-audio.js"]',
@@ -107,6 +107,7 @@
   check('하는 일을 적는다', /글 → 음성/.test(text(row('kokoro'))) && /목소리 복제/.test(text(row('chatterbox'))) && /목소리 바꾸기/.test(text(row('chatterbox'))) && /받아쓰기/.test(text(row('qwen3-asr-0.6b'))) && /소리 나누기/.test(text(row('htdemucs'))), text(row('chatterbox')));
   check('라이선스를 사람 말로 적는다', /GPL 3\.0/.test(text(row('seed-vc'))) && !/stabilityai-ai-community/.test(text(row('stable-audio-3-medium'))) && /Apache 2\.0/.test(text(row('kokoro'))), text(row('stable-audio-3-medium')));
   check('돌려 보지 못한 모델이라고 표시한다', $$('.media-rec').every((r) => /돌려 보지 못함/.test(text(r))));
+  await until(() => $$('.status-chips .chip').length >= 2, 15000); // 이 PC 의 사양을 알아내야 권할 수 있다(켠 뒤 1~2초)
   check('권하는 양자화가 먼저 골라져 있다(Kokoro Q8_0 190MB)', $('.quant-select', row('kokoro')).value === 'Q8_0' && /190\s*MB/.test(text($('.media-size', row('kokoro')))), [$('.quant-select', row('kokoro')).value, text($('.media-size', row('kokoro')))]);
   $('.task-chips [data-task=asr]').click();
   await w(200);
@@ -147,7 +148,7 @@
   await until(() => $('.now-run'), 6000);
   check('엔진을 띄우는 동안: 무엇을 하는지 적는다', /준비 중|엔진을 켜는 중|읽는 중/.test(text($('.now-stage'))), text($('.now-stage')));
   await until(() => /읽는 중/.test(text($('.now-stage'))), 8000);
-  check('하는 중: 무엇을 하는지 · 흐른 시간 · 중지 · 진행률은 모른다고 적는다', /읽는 중/.test(text($('.now-stage'))) && !!$('.bar.indet') && !!$('.now-time') && !!$('[data-act=stop]') && /알려 주지 않습니다/.test(text($('.now-note'))) && /중지/.test(go().textContent), text($('.now-run')));
+  check('하는 중: 무엇을 하는지 · 흐른 시간 · 중지 · 진행률은 모른다고 적는다', /읽는 중/.test(text($('.now-stage'))) && !!$('.bar.indet') && !!$('.now-time') && !!$('[data-act=stop]') && /알려 주지 않습니다/.test(text($('.now-note'))) && /대기열에 넣기/.test(go().textContent), text($('.now-run')));
   await until(() => $('.now-done-audio audio'), 30000);
   check('끝: 재생기가 나온다', !!$('.now-done-audio .aud-card audio') && /^sluagent-media:\/\/out\/audio\//.test($('.now-done-audio audio').src), $('.now-done-audio audio') && $('.now-done-audio audio').src);
   const d1 = await playable($('.now-done-audio audio'));
@@ -253,6 +254,7 @@
   const stopped = await until(() => /중지했습니다/.test(text($('.stage-now'))), 15000);
   check('중지: 바로 멈추고 알려 준다', !!stopped && /음악 만들기/.test(go().textContent) && go().disabled === false, text($('.stage-now')));
   const before = (await window.api.media.outputs('audio', { limit: 1 })).total;
+  await w(700); // 단추는 두 번 누르기를 막느라 0.6초 안의 누름을 듣지 않는다
   check('중지한 뒤 다시 하면 된다(엔진을 다시 띄운다)', await run());
   r = (await last())[0];
   check('기록: 음악, 가사 · 길이 12초 · 스테레오 44.1kHz', r && r.task === 'music' && /오늘도 좋은 하루/.test(r.lyrics || '') && Math.abs(r.seconds - 12) < 0.1 && r.channels === 2 && r.sampleRate === 44100 && (await window.api.media.outputs('audio', { limit: 1 })).total === before + 1, r);
@@ -292,11 +294,21 @@
   $('[data-act=detail]', $$('.aud-row')[0]).click();
   await until(() => $('#modal-root .viewer.audio'), 3000);
   check('소리 나누기 결과에는 [이 설정으로 다시]가 없다', !$('#modal-root [data-act=reuse]'));
-  $('#modal-root [data-act=delete]').click();
-  await until(() => $$('#modal-root .modal').length === 2, 3000);
-  $$('#modal-root .modal')[1].querySelector('.btn.danger').click();
-  await until(() => $$('.aud-row').length === total - 1 && !$('#modal-root .viewer'), 5000);
-  check('삭제: 목록에서 사라진다', $$('.aud-row').length === total - 1, [total, $$('.aud-row').length]);
+  // 듣고 있던 다른 줄은 목록이 바뀌어도 그대로 있어야 한다
+  const kept = $$('.aud-row')[3];
+  $('#modal-root [data-act=trash]').click();
+  await until(() => $$('.aud-row').length === total - 1, 5000);
+  check('휴지통으로: 목록에서 사라지고, 다른 줄은 다시 만들지 않는다', $$('.aud-row').length === total - 1 && kept.isConnected, [total, $$('.aud-row').length]);
+  $$('#modal-root .btn')
+    .find((b) => b.textContent === '닫기')
+    .click();
+  await until(() => !$('#modal-root .viewer'), 3000);
+  $('.aud-row .gal-star').click();
+  await until(() => $('.aud-row.fav'), 3000);
+  $('.aud-row .gal-check').click();
+  await until(() => !$('.gal-bar').hidden, 2000);
+  check('소리도 즐겨찾기 · 고르기가 된다', !!$('.aud-row.fav') && /1개 고름/.test(text($('.gal-bar'))), text($('.gal-bar')));
+  $('.gal-bar [data-act=unpick]').click();
 
   // ---------- 나갔다 와도 입력이 남는다 ----------
   await pick(ids['qwen3-tts-design-1.7b']);

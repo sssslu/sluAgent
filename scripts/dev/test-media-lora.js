@@ -69,7 +69,7 @@ async function finish(timeout = 20000) {
   const t0 = Date.now();
   for (;;) {
     const j = media.job();
-    if (j && j.status !== 'running') return j;
+    if (j && j.status !== 'running' && !media.busy()) return j;
     if (Date.now() - t0 > timeout) throw new Error('작업이 끝나지 않는다: ' + JSON.stringify(j));
     await sleep(20);
   }
@@ -162,6 +162,21 @@ const rejects = async (fn, re) => {
     for (const bad of ['../x.safetensors', 'a/b.safetensors', 'a\\b.safetensors', 'x.txt', '', 'C:x.safetensors', ' x.safetensors', null, 5]) assert.ok(!loras.valid(bad), String(bad));
     await rejects(() => media.removeLora('../../manifests/x.safetensors'), /올바르지 않습니다/);
     assert.throws(() => loras.pick([{ file: '../x.safetensors', weight: 1 }]), /올바르지 않습니다/);
+  });
+
+  await T.test('아주 긴 이름도 가져온 뒤 목록에 보인다 · 복사하다 만 파일은 치운다', async () => {
+    const n = (await media.listLoras()).length;
+    const long = 'a'.repeat(118) + '. ' + 'b'.repeat(20) + '.safetensors'; // 120자에서 자르면 공백으로 끝난다
+    const one = await media.importLoraFile(src(long, STYLE));
+    const two = await media.importLoraFile(src('more/' + long, STYLE2));
+    const files = (await media.listLoras()).map((l) => l.file);
+    assert.ok(files.length === n + 2 && files.includes(one.file) && files.includes(two.file), JSON.stringify([one.file, two.file]));
+    for (const f of [one.file, two.file]) await media.removeLora(f);
+    const stale = path.join(tmp, 'home', 'media', 'downloads', 'lora-copy-1-2.part');
+    fs.mkdirSync(path.dirname(stale), { recursive: true });
+    fs.writeFileSync(stale, 'x');
+    await loras.cleanupStale();
+    assert.ok(!fs.existsSync(stale));
   });
 
   await T.test('Hugging Face 주소 읽기', async () => {

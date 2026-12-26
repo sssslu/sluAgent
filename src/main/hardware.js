@@ -12,7 +12,6 @@ const { POWERSHELL, findExe } = require('./sysbin');
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
 const VENDORS = { '10DE': 'nvidia', '1002': 'amd', '1022': 'amd', '8086': 'intel' }; // PCI 제조사 번호
-const VENDOR_LABEL = { nvidia: 'NVIDIA', amd: 'AMD', intel: 'Intel' };
 const MIN_ACCEL_BYTES = 1.9 * GiB; // 이보다 작으면 모델을 올릴 장치로 보지 않는다(내장 그래픽, 아주 오래된 카드)
 
 const SCRIPT = [
@@ -150,11 +149,4 @@ function detect() {
   return memo;
 }
 
-// "RTX 4080 SUPER" 처럼 짧게
-const shortGpuName = (name) =>
-  String(name || '')
-    .replace(/^(NVIDIA|AMD|Intel)\s+/i, '')
-    .replace(/^GeForce\s+/i, '')
-    .trim();
-
-module.exports = { detect, parse, profile, accelFor, budgetFor, shortGpuName, VENDOR_LABEL, MIN_ACCEL_BYTES };
+module.exports = { detect, parse, profile, accelFor, budgetFor, MIN_ACCEL_BYTES };

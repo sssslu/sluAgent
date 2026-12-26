@@ -4,6 +4,7 @@
 const http = require('http');
 const zlib = require('zlib');
 const assert = require('assert');
+const { listen } = require('./media-fakes');
 const web = require('../../src/main/web');
 const { get, isPrivateAddress, guardedLookup } = web._test;
 
@@ -61,7 +62,7 @@ const server = http.createServer((req, res) => {
   ok('접속할 때 푼 주소가 내부 주소면 접속하지 않는다(답을 바꾸는 DNS 대비)');
 
   console.log('페이지 받기');
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await listen(server);
   const base = `http://127.0.0.1:${server.address().port}`;
   const local = { allowLocal: true };
 

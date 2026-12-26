@@ -1,15 +1,20 @@
-// 만들기 화면(이미지 · 영상): 왼쪽에 무엇을 만들지 적는 칸, 오른쪽에 진행 상황과 만든 것들.
-// 만들기 작업은 메인 프로세스가 하나씩 돌린다(media/jobs.js). 이 화면을 나갔다 들어와도 이어서 보인다.
-import { api, h, add, clear, icon, fmtBytes, fmtDuration, timeAgo, toast, confirmDialog, modal, copyText } from './util.js';
-import { store, navigate, refreshMediaStatus, refreshMediaModels, refreshMediaLoras, installMediaEngine, installMediaModel } from './app.js';
+// 만들기 화면(이미지 · 영상): 왼쪽에 무엇을 만들지 적는 칸, 오른쪽에 진행 상황 · 대기열 · 만든 것들.
+// 만들기는 메인 프로세스가 대기열에서 하나씩 돌린다(media/queue.js). 이 화면을 나갔다 들어와도 이어서 보인다.
+import { api, h, add, clear, patch, icon, fmtBytes, fmtDuration, fmtNum, timeAgo, toast, confirmDialog, copyText } from './util.js';
+import { store, navigate, refreshMediaStatus, refreshMediaModels, refreshMediaLoras, installMediaModel } from './app.js';
+import { engineChip, engineBanner, fillModels } from './studio-common.js';
+import { queued, runButtons, batchText, queueView, tellQueued, once } from './studio-queue.js';
+import { mountGallery } from './gallery.js';
+import { openViewer, row } from './viewer.js';
 import { loraField, loraText } from './studio-lora.js';
-import { kindOf, ENGINE_NAME } from './kinds.js';
+import { kindOf } from './kinds.js';
 import { aviPlayer } from './aviplayer.js';
 
 const SAMPLERS = ['euler', 'euler_a', 'heun', 'dpm2', 'dpm++2s_a', 'dpm++2m', 'dpm++2mv2', 'lcm', 'ddim_trailing', 'tcd', 'res_multistep', 'er_sde'];
 const MAX_INPUT_BYTES = 30 * 1024 * 1024;
-const PAGE = 48;
 const MAX_REFS = 9; // 참고 그림 수(MiniMax H3 Ref2VA 의 한계)
+const MAX_COUNT = 9999; // 한 번에 예약할 수 있는 장수(media/queue.js 와 같은 값)
+const KEEP_HINT = '넣은 그림은 결과와 함께 이 PC에 보관합니다(원본과 비교하고 다시 쓸 수 있게). 결과를 영구 삭제하면 같이 지웁니다.';
 const VIDEO_FORMATS = ['auto', 'webm', 'mp4', 'avi', 'webp'];
 
 const snapTo = (n, mult) => Math.max(mult, Math.round(n / mult) * mult);
@@ -105,10 +110,10 @@ export function mountStudio(root, { kind, model }) {
   let form = null; // 지금 모델의 입력값
   let initImage = ''; // 시작 그림(data URL). 저장하지 않는다
   let refImages = []; // 참고 그림들(data URL). 저장하지 않는다
-  let gallery = { total: 0, items: [], loading: false };
-  let lastJobId = '';
+  let fastPull = null; // 미리보기용 파일을 받는 중이면 그 진행
+  let fastFor = ''; // 다 받으면 미리보기를 켤 모델(받는 사이에 다른 품질을 고르면 켜지 않는다)
   let galleryTimer = null;
-  let lastSlots = '';
+  let shape = ''; // 지금 그려 둔 입력 칸의 모양(formShape)
 
   const models = () => M.models.filter((m) => m.kind === kind && !m.broken);
   const current = () => models().find((m) => m.id === modelId) || null;
@@ -134,6 +139,7 @@ export function mountStudio(root, { kind, model }) {
       noVision: !isVideo && !!it && (it.tasks || []).includes('edit') && (it.parts || []).some((p) => p.slot === 'llm_vision') && !(m.slots && m.slots.llm_vision),
       maxRefs: isVideo ? MAX_REFS : lim.maxRefs || 4,
       quality: (it && Array.isArray(it.quality) && it.quality.length === 3 && it.quality) || null,
+      fast: (it && it.fast) || null, // 몇 단계 만에 대강 보여 주는 미리보기(작은 파일 하나가 더 필요하다)
       english: !!(it && it.english),
       sound: !!(it && it.sound), // 소리까지 만드는 모델
       fixedSteps: lim.fixedSteps || 0, // 단계 수가 정해진 모델
@@ -143,7 +149,7 @@ export function mountStudio(root, { kind, model }) {
   const formKey = (id) => 'studio:form:' + id;
   function loadForm(m) {
     const { d } = specOf(m);
-    const base = { prompt: '', negative: d.negative || '', mode: 'edit', width: d.width, height: d.height, steps: d.steps, cfg: d.cfg, seed: '', count: 1, sampler: '', strength: 0.75, frames: d.frames || 33, fps: d.fps || 16, format: 'auto', more: false, loras: [] };
+    const base = { prompt: '', negative: d.negative || '', mode: 'edit', width: d.width, height: d.height, steps: d.steps, cfg: d.cfg, seed: '', count: 1, sampler: '', strength: 0.75, frames: d.frames || 33, fps: d.fps || 16, format: 'auto', more: false, loras: [], fast: false };
     try {
       const saved = JSON.parse(localStorage.getItem(formKey(m.id)) || 'null');
       if (saved && typeof saved === 'object') return { ...base, ...saved };
@@ -170,10 +176,11 @@ export function mountStudio(root, { kind, model }) {
   const modelSel = h('select', { class: 'select model-select', title: '만들 때 쓸 모델', onChange: (e) => pickModel(e.target.value) });
   const statusBox = h('div', { class: 'status-chips' });
   const formBox = h('aside', { class: 'studio-form' });
-  const nowBox = h('div', { class: 'stage-now' });
-  const galHead = h('div', { class: 'gallery-head' });
-  const galBox = h('div', { class: 'gallery' + (isVideo ? ' video' : '') });
-  const galMore = h('div', { class: 'gallery-more' });
+  const bannerBox = h('div', { class: 'contents' }); // 엔진 안내
+  const resultBox = h('div', { class: 'contents' }); // 만드는 중 · 방금 만든 것
+  const queueBox = h('div', { class: 'contents' }); // 기다리는 것들
+  const nowBox = h('div', { class: 'stage-now' }, bannerBox, resultBox, queueBox);
+  const gallery = mountGallery({ K, cell: thumbOf, open: enlarge, onGone: gone, cls: isVideo ? 'video' : '', sizes: true });
   const view = h(
     'div',
     { class: 'studio' },
@@ -185,28 +192,13 @@ export function mountStudio(root, { kind, model }) {
       modelSel,
       h('div', { class: 'topbar-right' }, statusBox)
     ),
-    h('div', { class: 'studio-body' }, formBox, h('main', { class: 'studio-stage' }, nowBox, galHead, galBox, galMore))
+    h('div', { class: 'studio-body' }, formBox, h('main', { class: 'studio-stage' }, nowBox, gallery.el))
   );
   root.appendChild(view);
 
   // ---------- 위쪽 ----------
-  function renderModels() {
-    clear(modelSel);
-    const list = models();
-    if (!current() && list.length) modelId = list[0].id;
-    if (!list.length) modelId = '';
-    for (const m of list) modelSel.appendChild(h('option', { value: m.id, selected: m.id === modelId }, `${m.name} · ${m.quant}`));
-    modelSel.style.display = list.length ? '' : 'none';
-  }
-
-  function renderStatus() {
-    clear(statusBox);
-    const e = engine();
-    const p = M.engineProgress[K.engine] || (e && e.state === 'installing' ? e : null);
-    const cls = !M.enginesLoaded || p ? 'idle' : e && e.state === 'ready' ? 'good' : 'bad';
-    const text = !M.enginesLoaded ? '엔진 확인 중…' : p ? `엔진 내려받는 중 ${Math.round(p.percent || 0)}%` : e && e.state === 'ready' ? `엔진 · ${ENGINE_NAME[K.engine]} ${e.version || ''}`.trim() : '엔진 설치 필요';
-    statusBox.appendChild(h('div', { class: 'chip status ' + cls }, h('span', { class: 'dot' }), text));
-  }
+  const renderModels = () => (modelId = fillModels(modelSel, models(), modelId));
+  const renderStatus = () => patch(statusBox, engineChip(K.engine));
 
   function pickModel(id) {
     saveForm();
@@ -222,7 +214,27 @@ export function mountStudio(root, { kind, model }) {
   // ---------- 입력 칸 ----------
   let goBtn = null;
   let sizeNote = null;
+  // 입력 칸의 모양을 정하는 것들. 이것이 그대로면 목록을 새로 받아도 칸을 다시 만들지 않는다(쓰던 글의 커서와 한글 조합이 끊긴다)
+  function formShape() {
+    const m = current();
+    if (!m) return 'none:' + M.modelsLoaded;
+    const s = specOf(m);
+    return JSON.stringify([m.id, m.slots, { ...s, feats: [...s.feats] }]);
+  }
+  // 모양이 달라졌을 때만 다시 만들고, 쓰던 칸으로 초점을 돌려놓는다
+  function refreshForm() {
+    if (formBox.firstChild && formShape() === shape) return;
+    const at = document.activeElement;
+    const key = formBox.contains(at) && at.dataset.f;
+    const sel = key ? [at.selectionStart, at.selectionEnd] : [];
+    renderForm();
+    const again = key && formBox.querySelector(`[data-f="${key}"]`);
+    if (!again) return;
+    again.focus();
+    if (sel[0] != null) again.setSelectionRange(...sel);
+  }
   function renderForm() {
+    shape = formShape();
     clear(formBox);
     goBtn = null;
     const m = current();
@@ -288,7 +300,7 @@ export function mountStudio(root, { kind, model }) {
       onKeydown: (e) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
-          start();
+          if (!e.repeat && !goBtn.disabled) go();
         }
       },
     });
@@ -310,7 +322,7 @@ export function mountStudio(root, { kind, model }) {
     negative.value = form.negative;
     const negHint = h('span', { class: 'fld-hint' });
     const syncNegHint = () => {
-      negHint.textContent = Number(form.cfg) <= 1 ? '이 설정(CFG 1 이하)에서는 "빼고 싶은 것"이 듣지 않습니다.' : '';
+      negHint.textContent = Number(form.fast && spec.fast ? spec.fast.cfg : form.cfg) <= 1 ? '이 설정(CFG 1 이하)에서는 "빼고 싶은 것"이 듣지 않습니다.' : '';
     };
 
     // 크기
@@ -398,6 +410,7 @@ export function mountStudio(root, { kind, model }) {
                 'div',
                 { class: 'init-side' },
                 isVideo ? h('div', { class: 'fld-hint' }, '이 그림에서 시작하는 영상을 만듭니다. 만들 크기에 맞게 가운데를 잘라 씁니다.') : h('div', { class: 'fld-hint' }, '이 그림을 바탕으로 다시 그립니다. 만들 크기에 맞게 가운데를 잘라 씁니다.'),
+                h('div', { class: 'fld-hint' }, KEEP_HINT),
                 h(
                   'button',
                   {
@@ -566,6 +579,7 @@ export function mountStudio(root, { kind, model }) {
             )
           );
         }
+        if (refImages.length) refBox.appendChild(h('span', { class: 'fld-hint' }, KEEP_HINT));
         if (refImages.length < maxRefs) {
           refBox.appendChild(
             h(
@@ -631,34 +645,47 @@ export function mountStudio(root, { kind, model }) {
           )
         : null;
 
-    // 품질: 단계 수를 세 가지로(값은 [자세히]의 단계 칸과 같다)
+    // 품질: 단계 수를 세 가지로(값은 [자세히]의 단계 칸과 같다). 미리보기가 되는 모델이면 그것까지 넷
     const qualityBox = spec.quality && !fixedSteps ? h('div', { class: 'chips', 'data-box': 'quality' }) : null;
+    const fastNote = h('div', { class: 'contents' });
+    const setQuality = (fast, n) => {
+      fastFor = '';
+      form.fast = fast;
+      if (!fast) form.steps = n;
+      saveForm();
+      formBox._quality();
+    };
     const drawQuality = () => {
       if (!qualityBox) return;
-      clear(qualityBox);
-      ['빠르게', '표준', '높음'].forEach((t, i) => {
-        const n = spec.quality[i];
-        qualityBox.appendChild(
-          h(
-            'button',
-            {
-              class: 'chip toggle' + (Number(form.steps) === n ? ' on' : ''),
-              type: 'button',
-              'data-quality': n,
-              onClick: () => {
-                form.steps = n;
-                const s = formBox.querySelector('[data-f=steps]');
-                if (s) s.value = n;
-                saveForm();
-                drawQuality();
-              },
-            },
-            `${t} · ${n}단계`
-          )
-        );
-      });
+      const chip = (id, label, on, title, onClick) => h('button', { class: 'chip toggle' + (on ? ' on' : ''), type: 'button', title, 'data-quality': id, onClick }, label);
+      patch(
+        qualityBox,
+        spec.fast ? chip('fast', `미리보기 · ${spec.fast.steps}단계`, form.fast, '아주 빨리 대강의 결과를 봅니다. 세부는 떨어지니, 마음에 들면 표준이나 높음으로 다시 만드세요.', pickFast) : null,
+        ['빠르게', '표준', '높음'].map((t, i) => chip(spec.quality[i], `${t} · ${spec.quality[i]}단계`, !form.fast && Number(form.steps) === spec.quality[i], '', () => setQuality(false, spec.quality[i])))
+      );
+      drawFastNote();
     };
-    drawQuality();
+    const drawFastNote = () => {
+      patch(fastNote, fastPull ? h('div', { class: 'note info fast-pull' }, h('span', { class: 'grow' }, `미리보기에 쓰는 파일을 받는 중… ${Math.floor(fastPull.percent || 0)}%`), h('button', { class: 'btn small', type: 'button', onClick: () => api.media.cancelLoraImport().catch(() => {}) }, '취소')) : null);
+    };
+    // 미리보기: 단계 수를 크게 줄여 주는 LoRA 를 쓴다. 처음 누르면 그 파일을 받을지 묻는다
+    async function pickFast() {
+      if (fastPull) return;
+      if (!(M.loras || []).some((l) => l.file.toLowerCase() === spec.fast.file.toLowerCase())) {
+        const ok = await confirmDialog({ title: '빠른 미리보기', message: `${spec.fast.steps}단계 만에 대강의 결과를 보여 줍니다. 여기에 쓰는 파일 하나(${fmtBytes(spec.fast.size)})를 처음 한 번 받아야 합니다.`, confirmLabel: '받기' });
+        if (!ok) return;
+        fastFor = m.id;
+        try {
+          const r = await api.media.importLoraHF(spec.fast.spec);
+          if (r.cancelled) return;
+          await refreshMediaLoras();
+        } catch (e) {
+          return toast('받지 못했습니다: ' + e.message, 'error', 7000);
+        }
+        if (fastFor !== m.id || (current() || {}).id !== m.id) return; // 받는 사이에 다른 품질이나 모델로 바꿨다
+      }
+      setQuality(true);
+    }
 
     // 자세히
     const seedIn = numInput('seed', { min: 0, max: 2147483646, width: 150, placeholder: '무작위' });
@@ -708,8 +735,20 @@ export function mountStudio(root, { kind, model }) {
       )
     );
 
-    // 만들기 단추
-    goBtn = h('button', { class: 'btn primary block go', type: 'button', 'data-act': 'go', onClick: () => (running() ? stop() : start()) });
+    // 미리보기에서는 단계와 CFG 가 정해져 있다
+    function syncFast() {
+      const on = !!(spec.fast && form.fast);
+      for (const k of ['steps', 'cfg']) {
+        const el = moreBox.querySelector(`[data-f=${k}]`);
+        if (!el || fixedSteps) continue;
+        el.disabled = on;
+        el.value = on ? spec.fast[k] : form[k];
+      }
+      syncNegHint();
+    }
+
+    // 만들기 단추. 만드는 중에 또 누르면 대기열에 들어간다
+    goBtn = h('button', { class: 'btn primary block go', type: 'button', 'data-act': 'go', onClick: () => go() });
     const goHint = h('div', { class: 'fld-hint center' }, 'Ctrl + Enter 로도 시작합니다');
 
     const scroll = h('div', { class: 'form-scroll' });
@@ -722,7 +761,7 @@ export function mountStudio(root, { kind, model }) {
       h('label', { class: 'fld' }, h('span', { class: 'fld-label' }, '빼고 싶은 것'), negative, negHint),
       ...(initBox ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, modeBox ? '그림 넣기' : '시작 그림'), modeBox, initBox)] : []),
       ...(refBox && !spec.editOnly ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, isEdit ? '그림 넣기' : '참고 그림'), isEdit ? modeBox : null, refBox)] : []),
-      ...(qualityBox ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '품질'), qualityBox, h('span', { class: 'fld-hint' }, '단계가 많을수록 세부가 살아나고, 그만큼 오래 걸립니다.'))] : []),
+      ...(qualityBox ? [h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '품질'), qualityBox, fastNote, h('span', { class: 'fld-hint' }, '단계가 많을수록 세부가 살아나고, 그만큼 오래 걸립니다.'))] : []),
       h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '크기'), presetBox, h('div', { class: 'size-row' }, wIn, h('span', { class: 'x' }, '×'), hIn, h('span', { class: 'unit' }, '픽셀')), sizeNote),
       isVideo
         ? h(
@@ -738,7 +777,7 @@ export function mountStudio(root, { kind, model }) {
             ),
             secondsNote
           )
-        : field('장수', numInput('count', { min: 1, max: 8, width: 68 }), '한 번에 만들 장수(1~8). 시드를 하나씩 올려 가며 만듭니다.'),
+        : field('장수', numInput('count', { min: 1, max: MAX_COUNT, width: 84 }), '몇 장이든 됩니다. 시드를 하나씩 올려 가며 한 장씩 만들고, 도중에 멈췄다가 이어갈 수 있습니다.'),
       isVideo
         ? field(
             '파일 형식',
@@ -772,7 +811,12 @@ export function mountStudio(root, { kind, model }) {
     formBox._init = initBox || refBox; // 붙여 넣은 그림이 갈 곳
     formBox._refs = refBox;
     formBox._lora = loraUi;
-    syncNegHint();
+    formBox._quality = () => {
+      drawQuality();
+      syncFast();
+    };
+    formBox._quality();
+    formBox._fastNote = drawFastNote;
     syncSeconds();
     syncGo();
   }
@@ -785,26 +829,19 @@ export function mountStudio(root, { kind, model }) {
     if (!goBtn) return;
     const e = engine();
     const m = current();
-    clear(goBtn);
-    goBtn.classList.toggle('danger', running());
-    goBtn.classList.toggle('primary', !running());
-    if (running()) {
-      goBtn.disabled = false;
-      goBtn.append(icon('stop', 15), '중지');
-      return;
-    }
     const s = m && specOf(m);
     const noPic = s && s.editOnly && !refImages.length;
     const need = s && ((s.needInit && !initImage) || noPic);
     const ready = e && e.state === 'ready';
-    goBtn.disabled = !ready || !form || !String(form.prompt || '').trim() || need;
-    goBtn.title = !ready ? '엔진을 먼저 내려받아야 합니다' : noPic ? '고칠 그림을 먼저 넣어 주세요' : need ? '이 모델은 시작 그림이 있어야 합니다' : '';
-    goBtn.append(icon('wand', 15), s && editing(s) && refImages.length && !s.noVision ? '그림 고치기' : K.make);
+    const wait = queued(); // 만드는 중이거나 기다리는 것이 있다: 그 뒤에 선다
+    goBtn.disabled = !ready || !form || !String(form.prompt || '').trim() || !!need;
+    goBtn.title = !ready ? '엔진을 먼저 내려받아야 합니다' : noPic ? '고칠 그림을 먼저 넣어 주세요' : need ? '이 모델은 시작 그림이 있어야 합니다' : wait ? '지금 것이 끝나면 이어서 만듭니다' : '';
+    clear(goBtn).append(icon(wait ? 'plus' : 'wand', 15), wait ? '대기열에 넣기' : s && editing(s) && refImages.length && !s.noVision ? '그림 고치기' : K.make);
   }
 
   async function start() {
     const m = current();
-    if (!m || !form || running()) return;
+    if (!m || !form) return;
     if (!String(form.prompt || '').trim()) return toast('무엇을 만들지 적어 주세요.', 'error');
     const spec = specOf(m);
     const { d, lim, fixedSteps, canRef, maxRefs } = spec;
@@ -812,6 +849,7 @@ export function mountStudio(root, { kind, model }) {
     const mult = lim.sizeMultiple || 8;
     const width = snapTo(clamp(Number(form.width) || d.width, 64, 4096), mult);
     const height = snapTo(clamp(Number(form.height) || d.height, 64, 4096), mult);
+    const count = isVideo ? 1 : clamp(Math.round(Number(form.count)) || 1, 1, MAX_COUNT);
     const payload = {
       model: m.id,
       prompt: form.prompt,
@@ -822,90 +860,107 @@ export function mountStudio(root, { kind, model }) {
       cfg: form.cfg === '' ? d.cfg : Number(form.cfg),
       seed: form.seed === '' || form.seed == null ? -1 : Math.floor(Number(form.seed)),
       sampler: form.sampler || '',
+      fast: !!(spec.fast && form.fast),
     };
     if (isVideo) Object.assign(payload, { frames: Number(form.frames) || d.frames, fps: Number(form.fps) || d.fps, format: VIDEO_FORMATS.includes(form.format) ? form.format : 'auto' });
-    else Object.assign(payload, { count: Number(form.count) || 1, strength: form.strength });
+    else Object.assign(payload, { count, strength: form.strength });
     if ((canRef || (isEdit && !spec.noVision)) && refImages.length) payload.refImages = refImages.slice(0, maxRefs);
-    if (specOf(m).feats.has('lora') && Array.isArray(form.loras) && form.loras.length) payload.loras = form.loras;
+    if (spec.feats.has('lora') && Array.isArray(form.loras) && form.loras.length) payload.loras = form.loras;
     try {
-      if (initImage && !isEdit) payload.initImage = await fitImage(initImage, width, height);
       goBtn.disabled = true;
-      M.job = await api.media.generate(payload);
+      if (initImage && !isEdit) payload.initImage = await fitImage(initImage, width, height);
+      const r = await api.media.generate(payload);
+      Object.assign(M, { job: r.job, queue: r.queue });
       store.emit('media:job');
+      tellQueued(r, count);
     } catch (e) {
       toast(String(e.message || e), 'error', 7000);
       syncGo();
     }
   }
-
-  const stop = () => api.media.cancel().catch(() => {});
+  const go = once(start);
 
   // ---------- 지금 만드는 것 ----------
   let elapsedEl = null;
+  let shown = ''; // 지금 보이는 것(만드는 중이면 'running')
   function renderNow() {
+    patch(bannerBox, engineBanner(K));
+    patch(queueBox, queueView());
     const j = job();
-    const e = engine();
-    const p = M.engineProgress[K.engine] || (e && e.state === 'installing' ? e : null);
-    clear(nowBox);
+    if (running()) {
+      if (shown !== 'running') clear(resultBox);
+      shown = 'running';
+      patch(resultBox, runningView(j));
+      elapsedEl = resultBox.querySelector('.now-time');
+      return;
+    }
+    // 방금 만든 영상은 재생 중일 수 있다: 달라진 것이 없으면 그대로 둔다
+    const key = JSON.stringify(j ? [j.id, j.status, (j.outputs || []).map((o) => o.id)] : null);
+    if (key === shown) return;
+    shown = key;
     elapsedEl = null;
-    if (M.enginesLoaded && (!e || e.state !== 'ready')) {
-      // 엔진이 없으면 여기서 바로 받을 수 있게
-      const pct = p ? Math.max(0, Math.min(100, p.percent || 0)) : 0;
-      nowBox.appendChild(
-        p
-          ? h('div', { class: 'banner info' }, h('div', { class: 'banner-grow' }, h('div', null, h('strong', null, '엔진을 설치하는 중입니다. '), `${pct.toFixed(0)}%` + (p.total ? ` · ${fmtBytes(p.completed)} / ${fmtBytes(p.total)}` : '')), h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: pct + '%' } }))), h('button', { class: 'btn', onClick: () => api.media.cancelEngine(K.engine).catch(() => {}) }, '취소'))
-          : h(
-              'div',
-              { class: 'banner ' + (e && e.state === 'error' ? 'bad' : 'warn') },
-              h('div', null, h('strong', null, e && e.state === 'error' ? '엔진 설치에 실패했습니다. ' : `${K.engineWhat}이 아직 없습니다. `), e && e.state === 'error' ? String(e.error || '') + ' ' : '', `${ENGINE_NAME[K.engine]} 엔진(${(e && e.label) || ''}, 약 ${fmtBytes((e && e.downloadBytes) || 0, 0)})을 한 번 내려받으면 됩니다.`),
-              h('button', { class: 'btn primary', 'data-act': 'install-engine', onClick: () => installMediaEngine(K.engine) }, icon('download', 14), '엔진 내려받기')
-            )
-      );
-    }
-    if (!j) {
-      nowBox.appendChild(h('div', { class: 'now-empty' }, icon(K.icon, 30), h('div', null, isVideo ? '왼쪽에 만들 영상을 적고 [영상 만들기]를 누르세요.' : '왼쪽에 만들 그림을 적고 [이미지 만들기]를 누르세요.'), h('div', { class: 'muted' }, '만드는 동안에는 대화 모델이 메모리에서 내려갑니다. 한 번에 하나씩 만듭니다.')));
-      return;
-    }
-    if (j.status === 'running') {
-      const pct = Math.max(0, Math.min(100, j.percent || 0));
-      elapsedEl = h('span', { class: 'now-time' }, fmtDuration(Date.now() - j.startedAt));
-      const other = j.kind !== kind ? ` (${kindOf(j.kind) ? kindOf(j.kind).label : j.kind})` : '';
-      nowBox.appendChild(
-        h(
-          'div',
-          { class: 'now-run' },
-          h('div', { class: 'now-pic' + (j.preview ? '' : ' blank'), style: j.params && j.params.width ? { aspectRatio: `${j.params.width} / ${j.params.height}` } : null }, j.preview ? h('img', { src: j.preview, alt: '미리 보기' }) : h('span', { class: 'spinner big' })),
-          h(
-            'div',
-            { class: 'now-info' },
-            h('div', { class: 'now-stage' }, `${j.text || '준비 중'}` + (j.steps ? ` ${j.step}/${j.steps}` : '') + other),
-            h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: pct + '%' } })),
-            h('div', { class: 'now-sub' }, `${j.modelName} · `, elapsedEl, j.params && j.params.count > 1 ? ` · ${j.params.count}장` : ''),
-            h('div', { class: 'now-prompt' }, (j.params && j.params.prompt) || ''),
-            h('button', { class: 'btn danger', 'data-act': 'stop', onClick: stop }, icon('stop', 14), '중지')
-          )
-        )
-      );
-      return;
-    }
-    if (j.status === 'error') {
-      nowBox.appendChild(h('div', { class: 'banner bad' }, h('div', null, h('strong', null, '만들지 못했습니다. '), j.error || '알 수 없는 오류'), j.kind === kind ? h('button', { class: 'btn', onClick: start }, icon('refresh', 14), '다시 시도') : null));
-      return;
-    }
-    if (j.status === 'cancelled') {
-      nowBox.appendChild(h('div', { class: 'banner info' }, h('div', null, '만들기를 중지했습니다.')));
-      return;
-    }
-    if (j.kind !== kind || !j.outputs || !j.outputs.length) return;
-    // 방금 만든 것을 크게
-    nowBox.appendChild(
+    add(clear(resultBox), endedView(j));
+  }
+
+  function runningView(j) {
+    const pct = Math.max(0, Math.min(100, j.percent || 0));
+    const other = j.kind !== kind ? ` (${kindOf(j.kind) ? kindOf(j.kind).label : j.kind})` : '';
+    return h(
+      'div',
+      { class: 'now-run' },
+      h('div', { class: 'now-pic' + (j.preview ? '' : ' blank'), style: j.params && j.params.width ? { aspectRatio: `${j.params.width} / ${j.params.height}` } : null }, j.preview ? h('img', { src: j.preview, alt: '미리 보기' }) : h('span', { class: 'spinner big' })),
       h(
         'div',
-        { class: 'now-done n' + Math.min(4, j.outputs.length) },
-        j.outputs.map((o) => h('button', { class: 'now-out', type: 'button', title: '크게 보기', onClick: () => openViewer(o) }, mediaEl(o, { big: true, controls: o.ext !== 'avi' })))
+        { class: 'now-info' },
+        h('div', { class: 'now-stage' }, `${j.text || '준비 중'}` + (j.steps ? ` ${j.step}/${j.steps}` : '') + other),
+        h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: pct + '%' } })),
+        h('div', { class: 'now-sub' }, `${j.modelName} · `, h('span', { class: 'now-time' }, fmtDuration(Date.now() - j.startedAt)), h('span', { class: 'now-batch' }, batchText(j).map((t) => ' · ' + t))),
+        h('div', { class: 'now-prompt' }, (j.params && j.params.prompt) || ''),
+        runButtons()
       )
     );
-    nowBox.appendChild(h('div', { class: 'now-cap' }, `${j.modelName} · ${fmtDuration(j.endedAt - j.startedAt)} 걸림 · 시드 ${j.outputs.map((o) => o.seed).join(', ')}`));
+  }
+
+  // 만들고 있지 않을 때: 안내 · 실패한 까닭 · 방금 만든 것
+  function endedView(j) {
+    if (!j) return h('div', { class: 'now-empty' }, icon(K.icon, 30), h('div', null, isVideo ? '왼쪽에 만들 영상을 적고 [영상 만들기]를 누르세요.' : '왼쪽에 만들 그림을 적고 [이미지 만들기]를 누르세요.'), h('div', { class: 'muted' }, '만드는 중에 또 누르면 대기열에 들어가 차례로 만듭니다. 만드는 동안에는 대화 모델이 메모리에서 내려갑니다.'));
+    const b = j.batch || {};
+    const made = j.kind === kind ? j.outputs || [] : [];
+    const banner = (cls, text) => h('div', { class: 'banner ' + cls }, h('div', null, text));
+    const these = (n) => fmtNum(n) + (K.unit === '장' ? '장은' : '개는');
+    const note =
+      j.status === 'error'
+        ? h('div', { class: 'banner bad' }, h('div', null, h('strong', null, '만들지 못했습니다. '), j.error || '알 수 없는 오류'), j.kind === kind ? h('button', { class: 'btn', onClick: () => go() }, icon('refresh', 14), '다시 시도') : null)
+        : j.status === 'cancelled'
+        ? banner('info', '만들기를 중지했습니다.' + (b.done ? ` 그 전에 만든 ${these(b.done)} 그대로 있습니다.` : ''))
+        : b.failed
+        ? banner('warn', `${these(b.failed)} 만들지 못했습니다. ${b.error || ''}`)
+        : null;
+    if (!made.length) return note;
+    // 고친 그림 한 장이면 원본과 나란히 보여 준다
+    const one = made.length === 1 && sourcesOf(made[0]).length ? made[0] : null;
+    const many = b.total > 4; // 여럿이면 마지막 넷만 보여 준다(media/queue.js)
+    return [
+      note,
+      one ? compareEl(one, () => enlarge(one)) : h('div', { class: 'now-done' + (made.length === 1 ? ' one' : many ? ' many' : '') }, made.map((o) => h('button', { class: 'now-out', type: 'button', title: '크게 보기', onClick: () => enlarge(o) }, mediaEl(o, { big: true, controls: o.ext !== 'avi' })))),
+      h('div', { class: 'now-cap' }, `${j.modelName} · ${fmtDuration(j.endedAt - j.startedAt)} 걸림 · ` + (many ? `${fmtNum(b.done)}장을 만들었습니다. 모두 아래 목록에 있습니다.` : `시드 ${made.map((o) => o.seed).join(', ')}`)),
+    ];
+  }
+
+  // ---------- 원본과 비교 ----------
+  const sourcesOf = (o) => (o.kind === 'image' ? (o.sources || []).filter((s) => s.role !== 'end') : []);
+  // 넣었던 그림과 결과를 나란히. onOpen: 결과를 눌렀을 때(없으면 누를 수 없다)
+  function compareEl(o, onOpen) {
+    const pics = sourcesOf(o);
+    const left = h('img', { src: pics[0].url, alt: '원본' });
+    const choose = h('span', { class: 'contents' });
+    const pick = (n) => {
+      left.src = pics[n].url;
+      if (pics.length > 1) patch(choose, pics.map((_, i) => h('button', { class: 'chip toggle' + (i === n ? ' on' : ''), type: 'button', title: `그림 ${i + 1}`, onClick: () => pick(i) }, String(i + 1))));
+    };
+    pick(0);
+    const result = h('img', { src: o.url, alt: o.prompt || '결과' });
+    return h('div', { class: 'compare' }, h('figure', null, left, h('figcaption', null, '원본', choose)), h('figure', null, onOpen ? h('button', { class: 'now-out', type: 'button', title: '크게 보기', onClick: onOpen }, result) : result, h('figcaption', null, '결과')));
   }
 
   // ---------- 만든 것들 ----------
@@ -913,7 +968,7 @@ export function mountStudio(root, { kind, model }) {
   function mediaEl(o, { big = false, controls = true, sound = false } = {}) {
     if (o.kind === 'video' && o.ext === 'avi') {
       // AVI 는 Chromium 이 재생하지 못한다: 작게는 첫 장면만, 크게는 앱이 직접 풀어 재생한다
-      if (big) return aviPlayer(o, { controls, muted: !sound, autoplay: true });
+      if (big) return aviPlayer(o, { controls, muted: !sound });
       return o.posterUrl ? h('img', { src: o.posterUrl, alt: o.prompt || '', loading: 'lazy' }) : h('div', { class: 'no-play' }, icon('video', 18), 'AVI');
     }
     if (o.kind === 'video') {
@@ -935,103 +990,51 @@ export function mountStudio(root, { kind, model }) {
       v.addEventListener('error', () => noPlay(v));
       return v;
     }
-    return h('img', { src: o.url, alt: o.prompt || '', loading: 'lazy' });
+    return h('img', { src: big ? o.url : o.thumbUrl, alt: o.prompt || '', loading: 'lazy' });
   }
 
-  async function loadGallery(reset = true) {
-    if (gallery.loading) return;
-    gallery.loading = true;
-    try {
-      const r = await api.media.outputs(kind, { offset: reset ? 0 : gallery.items.length, limit: reset ? Math.max(PAGE, gallery.items.length) : PAGE });
-      gallery = { total: r.total, items: reset ? r.items : [...gallery.items, ...r.items], loading: false };
-    } catch {
-      gallery.loading = false;
-    }
-    renderGallery();
-  }
-
-  function renderGallery() {
-    clear(galHead);
-    clear(galBox);
-    clear(galMore);
-    galHead.append(
-      h('h3', null, '만든 것'),
-      h('span', { class: 'sec-sub' }, gallery.total ? `${gallery.total}${K.unit}` : ''),
-      h('button', { class: 'btn small ghost', style: { marginLeft: 'auto' }, title: '결과가 저장된 폴더를 엽니다', onClick: () => api.media.openOutputs(kind).catch((e) => toast(e.message, 'error')) }, icon('folder', 14), '폴더 열기')
-    );
-    if (!gallery.items.length) {
-      galBox.appendChild(h('div', { class: 'empty' }, isVideo ? '아직 만든 영상이 없습니다.' : '아직 만든 이미지가 없습니다.'));
-      return;
-    }
-    for (const o of gallery.items) {
-      galBox.appendChild(
-        h(
-          'button',
-          { class: 'thumb', type: 'button', 'data-out': o.id, title: (o.prompt || '').slice(0, 300), onClick: () => openViewer(o) },
-          mediaEl(o),
-          o.kind === 'video' && o.seconds ? h('span', { class: 'thumb-badge' }, icon('play', 10), `${o.seconds.toFixed(1)}초`) : null,
-          o.kind === 'video' && o.sound ? h('span', { class: 'thumb-badge left', title: '소리가 들어 있습니다' }, icon('wave', 10), '소리') : null
-        )
-      );
-    }
-    if (gallery.items.length < gallery.total) galMore.appendChild(h('button', { class: 'btn', onClick: () => loadGallery(false) }, `더 보기 (${gallery.total - gallery.items.length}${K.unit} 남음)`));
-  }
-
-  // 결과 하나를 크게 보고, 저장 · 다시 쓰기 · 삭제
-  function openViewer(o) {
-    let close = () => {};
-    const row = (k, v) => (v === undefined || v === null || v === '' ? null : h('div', { class: 'vrow' }, h('span', { class: 'vk' }, k), h('span', { class: 'vv' }, String(v))));
-    const reuse = () => {
-      const m = models().find((x) => x.id === o.model);
-      if (m && m.id !== modelId) {
-        modelId = m.id;
-        renderModels();
-      }
-      const cur = current();
-      if (!cur) return toast('이 결과를 만든 모델이 지금은 설치되어 있지 않습니다.', 'error');
-      form = { ...loadForm(cur), prompt: o.prompt || '', negative: o.negative || '', width: o.width, height: o.height, steps: o.steps, cfg: o.cfg, seed: o.seed, sampler: o.sampler || '', loras: Array.isArray(o.loras) ? o.loras.map((l) => ({ file: l.file, weight: l.weight, highNoise: !!l.highNoise })) : [] };
-      if (o.frames) Object.assign(form, { frames: o.frames, fps: o.fps });
-      saveForm();
-      renderForm();
-      close();
-      toast('이 결과의 설정을 왼쪽에 채웠습니다. 시드도 같아서 그대로 만들면 같은 결과가 나옵니다.', 'ok', 5000);
-    };
-    // 이 그림을 고칠 그림으로 넣는다. 지금 모델이 고치지 못하는 모델이면 고칠 수 있는 모델로 바꾼다
-    const editThis = async () => {
-      const able = (m) => m && specOf(m).canEdit && !specOf(m).noVision;
-      const target = able(current()) ? current() : models().find(able);
-      if (!target) return toast('설치된 모델 가운데 그림을 고치는 모델이 없습니다. 이미지 목록의 [제작자 추천]에서 Qwen Image Edit 을 설치하면 됩니다.', 'error', 8000);
-      try {
-        const bytes = await api.media.outputBytes(o.kind, o.id);
-        const src = await readImageFile(new File([bytes], o.file, { type: o.mime || 'image/png' }));
-        if (target.id !== modelId) {
-          saveForm();
-          modelId = target.id;
-          renderModels();
-        }
-        const spec = specOf(target);
-        const mult = spec.lim.sizeMultiple || 8;
-        const area = spec.d.width * spec.d.height;
-        form = { ...loadForm(target), mode: 'edit', prompt: '', seed: '', width: snapTo(Math.sqrt((area * o.width) / o.height), mult), height: snapTo(Math.sqrt((area * o.height) / o.width), mult) };
-        refImages = [await shrinkImage(src, 1536)];
-        saveForm();
-        renderForm();
-        close();
-        formBox.querySelector('[data-f=prompt]')?.focus();
-        toast(`${target.name} 에 이 그림을 넣었습니다. 무엇을 바꿀지 적어 주세요.`, 'ok', 5000);
-      } catch (e) {
-        toast('그림을 가져오지 못했습니다: ' + e.message, 'error', 6000);
-      }
-    };
-    const body = h(
+  // 목록의 한 칸
+  function thumbOf(o, { check, star, tags }) {
+    return h(
       'div',
-      { class: 'viewer' },
-      h('div', { class: 'viewer-media' }, mediaEl(o, { big: true, sound: true })),
-      h(
-        'div',
-        { class: 'viewer-side' },
+      { class: 'thumb gal-open' },
+      h('button', { class: 'thumb-open', type: 'button', title: (o.prompt || '').slice(0, 300) }, mediaEl(o)),
+      check,
+      star,
+      tags,
+      o.kind === 'video' && o.seconds ? h('span', { class: 'thumb-badge' }, icon('play', 10), `${o.seconds.toFixed(1)}초`) : null,
+      o.kind === 'video' && o.sound ? h('span', { class: 'thumb-badge left', title: '소리가 들어 있습니다' }, icon('wave', 10), '소리') : null
+    );
+  }
+
+  // 휴지통으로 가거나 지워진 것은 "방금 만든 것"에서도 뺀다
+  function gone(ids) {
+    if (!M.job || !(M.job.outputs || []).some((o) => ids.includes(o.id))) return;
+    M.job = { ...M.job, outputs: M.job.outputs.filter((o) => !ids.includes(o.id)) };
+    renderNow();
+  }
+
+  // ---------- 크게 보기 ----------
+  const compareOn = () => localStorage.getItem('viewer:compare') !== 'off';
+  function enlarge(o) {
+    openViewer(o, { gallery, content: contentOf });
+  }
+
+  function contentOf(o, { close, wide, redraw }) {
+    const pics = sourcesOf(o);
+    const both = pics.length > 0 && compareOn();
+    const setBoth = (on) => {
+      localStorage.setItem('viewer:compare', on ? 'on' : 'off');
+      redraw();
+    };
+    const inputs = o.kind === 'video' && o.sources ? h('span', { class: 'src-list' }, o.sources.map((s) => h('img', { src: s.url, alt: '넣은 그림' }))) : o.refs ? `${o.refs}장` : '';
+    wide(both);
+    return {
+      media: () => (both ? compareEl(o) : mediaEl(o, { big: true, sound: true })),
+      info: [
         h('div', { class: 'viewer-prompt' }, o.prompt || ''),
         o.negative ? h('div', { class: 'viewer-neg' }, '빼고 싶은 것: ' + o.negative) : null,
+        pics.length ? h('div', { class: 'seg', role: 'group', 'aria-label': '보는 방법' }, h('button', { class: 'seg-btn' + (both ? ' on' : ''), type: 'button', 'data-act': 'compare', onClick: () => setBoth(true) }, icon('compare', 13), '원본과 나란히'), h('button', { class: 'seg-btn' + (both ? '' : ' on'), type: 'button', 'data-act': 'only', onClick: () => setBoth(false) }, '결과만')) : null,
         h(
           'div',
           { class: 'vrows' },
@@ -1039,8 +1042,8 @@ export function mountStudio(root, { kind, model }) {
           row('크기', o.width ? `${o.width}×${o.height}` : ''),
           row('길이', o.frames ? `${o.frames}프레임 · ${o.fps}장/초 · ${(o.seconds || 0).toFixed(1)}초` : ''),
           row('소리', o.kind === 'video' && o.sound ? '있음' : ''),
-          row(o.kind === 'image' ? '넣은 그림' : '참고 그림', o.refs ? `${o.refs}장` : ''),
-          row('단계 · CFG', o.steps ? `${o.steps} · ${o.cfg}` : ''),
+          row(o.kind === 'image' || o.task === 'i2v' ? '넣은 그림' : '참고 그림', inputs),
+          row('단계 · CFG', o.steps ? `${o.steps} · ${o.cfg}` + (o.fast ? ' (빠른 미리보기)' : '') : ''),
           row('시드', o.seed),
           row('샘플러', o.sampler),
           row('LoRA', loraText(o.loras)),
@@ -1048,57 +1051,83 @@ export function mountStudio(root, { kind, model }) {
           row('만든 때', o.createdAt ? `${new Date(o.createdAt).toLocaleString('ko-KR')} (${timeAgo(o.createdAt)})` : ''),
           row('파일', `${o.file} · ${fmtBytes(o.bytes)}`)
         ),
-        h(
-          'div',
-          { class: 'viewer-actions' },
-          o.kind === 'image' ? h('button', { class: 'btn primary', 'data-act': 'edit-this', onClick: editThis }, icon('edit', 14), '이 그림 고치기') : null,
-          h('button', { class: 'btn', onClick: reuse }, icon('refresh', 14), '이 설정으로 다시'),
-          h('button', { class: 'btn', onClick: (e) => copyText(o.prompt || '', e.currentTarget) }, icon('copy', 14), '글 복사'),
-          h(
-            'button',
-            {
-              class: 'btn',
-              onClick: () =>
-                api.media
-                  .exportOutput(o.kind, o.id)
-                  .then((p) => p && toast('저장했습니다: ' + p, 'ok', 5000))
-                  .catch((e) => toast('저장하지 못했습니다: ' + e.message, 'error', 6000)),
-            },
-            icon('download', 14),
-            '다른 곳에 저장'
-          ),
-          h('button', { class: 'btn', onClick: () => api.media.revealOutput(o.kind, o.id).catch((e) => toast(e.message, 'error')) }, icon('folder', 14), '폴더에서 보기'),
-          h(
-            'button',
-            {
-              class: 'btn ghost danger-text',
-              onClick: async () => {
-                const ok = await confirmDialog({ title: '결과 삭제', message: '이 결과 파일을 지웁니다. 되돌릴 수 없습니다.', confirmLabel: '삭제', danger: true });
-                if (!ok) return;
-                try {
-                  await api.media.removeOutput(o.kind, o.id);
-                  close();
-                  if (M.job && M.job.outputs) M.job = { ...M.job, outputs: M.job.outputs.filter((x) => x.id !== o.id) };
-                  renderNow();
-                  loadGallery(true);
-                } catch (e) {
-                  toast('삭제하지 못했습니다: ' + e.message, 'error', 6000);
-                }
-              },
-            },
-            icon('trash', 14),
-            '삭제'
-          )
-        )
-      )
-    );
-    modal({ body, width: 1040, cls: 'viewer-modal', actions: [{ label: '닫기', value: false }], onOpen: (c) => (close = c) });
+      ],
+      actions: [
+        o.kind === 'image' && !o.trashedAt ? h('button', { class: 'btn primary', type: 'button', 'data-act': 'edit-this', onClick: () => editThis(o, close) }, icon('edit', 14), '이 그림 고치기') : null,
+        h('button', { class: 'btn', type: 'button', 'data-act': 'reuse', onClick: () => reuse(o, close) }, icon('refresh', 14), '이 설정으로 다시'),
+        h('button', { class: 'btn', type: 'button', onClick: (e) => copyText(o.prompt || '', e.currentTarget) }, icon('copy', 14), '글 복사'),
+      ],
+    };
   }
 
-  // 복사한 그림을 붙여 넣으면 시작 그림으로
+  // 결과를 만들 때 넣었던 그림들 → { refs: [data URL], init: data URL }
+  async function picturesOf(o) {
+    const out = { refs: [], init: '' };
+    for (const s of o.sources || []) {
+      const type = /\.jpg$/.test(s.file) ? 'image/jpeg' : /\.webp$/.test(s.file) ? 'image/webp' : 'image/png';
+      const src = await readImageFile(new File([await api.media.sourceBytes(o.kind, s.file)], s.file, { type }));
+      if (s.role === 'ref') out.refs.push(src);
+      else if (s.role === 'init') out.init = src;
+    }
+    return out;
+  }
+
+  // 결과의 설정 · 넣었던 그림을 왼쪽에 그대로 채운다
+  async function reuse(o, close) {
+    const cur = models().find((x) => x.id === o.model);
+    if (!cur) return toast('이 결과를 만든 모델이 지금은 설치되어 있지 않습니다.', 'error');
+    const used = o.refs || o.task === 'i2i' || o.task === 'i2v'; // 그림을 넣어 만든 결과인가
+    const pics = await picturesOf(o).catch(() => ({ refs: [], init: '' }));
+    if (cur.id !== modelId) {
+      saveForm();
+      modelId = cur.id;
+      renderModels();
+    }
+    form = { ...loadForm(cur), prompt: o.prompt || '', negative: o.negative || '', width: o.width, height: o.height, ...(o.fast ? {} : { steps: o.steps, cfg: o.cfg }), fast: !!o.fast, seed: o.seed, count: 1, sampler: o.sampler || '', mode: o.task === 'i2i' ? 'init' : 'edit', loras: Array.isArray(o.loras) ? o.loras.map((l) => ({ file: l.file, weight: l.weight, highNoise: !!l.highNoise })) : [] };
+    if (o.frames) Object.assign(form, { frames: o.frames, fps: o.fps });
+    if (o.strength) form.strength = o.strength;
+    refImages = pics.refs;
+    initImage = pics.init;
+    saveForm();
+    renderForm();
+    close();
+    const lost = used && !pics.refs.length && !pics.init;
+    toast('이 결과의 설정을 왼쪽에 채웠습니다. ' + (lost ? '넣었던 그림은 남아 있지 않으니 다시 넣어 주세요.' : '시드도 같아서 그대로 만들면 같은 결과가 나옵니다.'), 'ok', 5000);
+  }
+
+  // 이 그림을 고칠 그림으로 넣는다. 지금 모델이 고치지 못하는 모델이면 고칠 수 있는 모델로 바꾼다
+  async function editThis(o, close) {
+    const able = (m) => m && specOf(m).canEdit && !specOf(m).noVision;
+    const target = able(current()) ? current() : models().find(able);
+    if (!target) return toast('설치된 모델 가운데 그림을 고치는 모델이 없습니다. 이미지 목록의 [제작자 추천]에서 Qwen Image Edit 을 설치하면 됩니다.', 'error', 8000);
+    try {
+      const bytes = await api.media.outputBytes(o.kind, o.id);
+      const src = await readImageFile(new File([bytes], o.file, { type: o.mime || 'image/png' }));
+      if (target.id !== modelId) {
+        saveForm();
+        modelId = target.id;
+        renderModels();
+      }
+      const spec = specOf(target);
+      const mult = spec.lim.sizeMultiple || 8;
+      const area = spec.d.width * spec.d.height;
+      form = { ...loadForm(target), mode: 'edit', prompt: '', seed: '', width: snapTo(Math.sqrt((area * o.width) / o.height), mult), height: snapTo(Math.sqrt((area * o.height) / o.width), mult) };
+      refImages = [await shrinkImage(src, 1536)];
+      saveForm();
+      renderForm();
+      close();
+      formBox.querySelector('[data-f=prompt]')?.focus();
+      toast(`${target.name} 에 이 그림을 넣었습니다. 무엇을 바꿀지 적어 주세요.`, 'ok', 5000);
+    } catch (e) {
+      toast('그림을 가져오지 못했습니다: ' + e.message, 'error', 6000);
+    }
+  }
+
+  // 복사한 그림을 붙여 넣으면 그림 칸(시작 그림 · 고칠 그림 · 참고 그림)으로.
+  // Excel · Word 에서 복사하면 글과 그림이 함께 온다: 글이 있으면 글을 붙여넣는다
   const onPaste = (e) => {
     const box = formBox._init;
-    if (!box || !box._take || !e.clipboardData) return;
+    if (!box || !box._take || !e.clipboardData || e.clipboardData.getData('text/plain')) return;
     const item = [...e.clipboardData.items].find((i) => i.kind === 'file' && /^image\//.test(i.type));
     if (!item) return;
     e.preventDefault();
@@ -1114,34 +1143,27 @@ export function mountStudio(root, { kind, model }) {
     } else if (what === 'media:models') {
       const had = modelId;
       renderModels();
-      const slots = JSON.stringify((current() || {}).slots || null);
-      const more = slots !== lastSlots; // 빠진 파일을 받았다
-      lastSlots = slots;
-      if (more && modelId === had && current() && formBox.firstChild) renderForm();
-      else if (modelId !== had || !formBox.firstChild || !current()) {
-        form = current() ? loadForm(current()) : null;
-        renderForm();
-      }
+      if (modelId !== had) form = current() ? loadForm(current()) : null;
+      refreshForm(); // 고르던 모델이 없어졌거나, 빠진 파일을 받았다
     } else if (what === 'media:catalog') {
       // 모델의 기본값 · 한계를 이제 알게 됐다: 아직 손대지 않은 칸은 그 값으로
-      if (current() && !localStorage.getItem(formKey(modelId))) form = loadForm(current());
-      renderForm();
-    } else if (what === 'media:job') {
-      const j = job();
+      if (current() && !localStorage.getItem(formKey(modelId)) && formShape() !== shape) form = loadForm(current());
+      refreshForm();
+    } else if (what === 'media:job' || what === 'media:queue') {
       renderNow();
       syncGo();
-      if (j && j.status !== 'running' && j.id !== lastJobId) {
-        lastJobId = j.id;
-        loadGallery(true);
-      }
     } else if (what === 'media:pulls') {
       if (formBox._refs && formBox._refs._draw && current() && specOf(current()).noVision) formBox._refs._draw(); // 빠진 파일을 받는 진행률
     } else if (what === 'media:loras') {
       if (formBox._lora) formBox._lora.render(); // 지워진 파일은 "파일 없음"으로
     } else if (what === 'media:outputs') {
       clearTimeout(galleryTimer);
-      galleryTimer = setTimeout(() => loadGallery(true), 150);
+      galleryTimer = setTimeout(gallery.load, 150);
     }
+  });
+  const offPull = api.on('media:loraPull', (st) => {
+    fastPull = st && st.active && current() && specOf(current()).fast && st.spec === specOf(current()).fast.spec ? st : null;
+    if (formBox._fastNote) formBox._fastNote();
   });
 
   renderModels();
@@ -1149,20 +1171,16 @@ export function mountStudio(root, { kind, model }) {
   form = current() ? loadForm(current()) : null;
   renderForm();
   renderNow();
-  renderGallery();
-  loadGallery(true);
+  gallery.load();
   refreshMediaStatus();
   refreshMediaModels();
   refreshMediaLoras();
   api.media
-    .job()
-    .then((j) => {
-      if (j) {
-        M.job = j;
-        if (j.status !== 'running') lastJobId = j.id;
-        renderNow();
-        syncGo();
-      }
+    .state()
+    .then((s) => {
+      Object.assign(M, { job: s.job || M.job, queue: s.queue });
+      renderNow();
+      syncGo();
     })
     .catch(() => {});
   const tick = setInterval(() => {
@@ -1173,6 +1191,8 @@ export function mountStudio(root, { kind, model }) {
   return () => {
     saveForm();
     unsub();
+    offPull();
+    gallery.dispose();
     clearInterval(tick);
     clearTimeout(galleryTimer);
     document.removeEventListener('paste', onPaste);

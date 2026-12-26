@@ -3,4 +3,3 @@ dist/
 _snapshots/
 .claude/
 *.log
-!scripts/dev/fixtures/*.log

@@ -49,6 +49,12 @@ const GiB = 1024 ** 3;
       `(${it.variants.length}개 파일)`
     );
   }
+  // 받지 못한 자료가 있으면 저장하지 않는다(예전에는 미검열 목록이 빈 채로 앱에 실릴 수 있었다)
+  const lost = Object.entries(data.sources).filter(([, s]) => s.ok === false || s.missed > 0);
+  if (lost.length && !process.argv.includes('--force')) {
+    console.error('\n받지 못한 자료가 있어 저장하지 않았습니다: ' + lost.map(([k, s]) => k + ' ' + (s.error || `목록 ${s.missed}개`)).join(', ') + ' (--force 로 그대로 저장)');
+    process.exit(1);
+  }
   if (!process.argv.includes('--dry')) {
     const out = path.join(__dirname, '..', 'assets', 'seed-recs.json');
     fs.mkdirSync(path.dirname(out), { recursive: true });

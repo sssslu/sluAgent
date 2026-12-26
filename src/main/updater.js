@@ -18,6 +18,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const { UA } = require('./useragent');
 const { spawn } = require('child_process');
 const { fetchFile, sha256File, netWhy } = require('./engine/fetchfile');
 const paths = require('./engine/paths');
@@ -66,7 +67,7 @@ function pickRelease(json, { test = false } = {}) {
     return m && m[1] === v && (a.state === undefined || a.state === 'uploaded');
   });
   const page = typeof json.html_url === 'string' && json.html_url.startsWith(`https://github.com/${REPO}/releases/`) ? json.html_url : PAGE;
-  const out = { version: v, notes: String(json.body || '').slice(0, 6000), page, publishedAt: String(json.published_at || ''), asset: null, why: '' };
+  const out = { version: v, notes: String(json.body || '').slice(0, 6000), page, asset: null, why: '' };
   if (!asset) {
     out.why = '이 릴리스에는 설치 파일이 없습니다.';
     return out;
@@ -95,7 +96,7 @@ function supportOf({ packaged, exe, platform = process.platform, env = process.e
 async function readState() {
   try {
     const j = JSON.parse(await fsp.readFile(stateFile(), 'utf8'));
-    return j && typeof j === 'object' && parseVersion(j.version) ? { version: String(j.version), attempts: Number(j.attempts) || 0, lastAttemptAt: Number(j.lastAttemptAt) || 0 } : null;
+    return j && typeof j === 'object' && parseVersion(j.version) ? { version: String(j.version), attempts: Number(j.attempts) || 0 } : null;
   } catch {
     return null;
   }
@@ -170,7 +171,7 @@ function start(delay = START_DELAY_MS) {
 async function fetchRelease() {
   let res;
   try {
-    res = await fetch(apiUrl(ctx.env), { headers: { 'User-Agent': 'sluAgent', Accept: 'application/vnd.github+json' }, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+    res = await fetch(apiUrl(ctx.env), { headers: { 'User-Agent': UA, Accept: 'application/vnd.github+json' }, redirect: 'follow', signal: AbortSignal.timeout(20000) });
   } catch (e) {
     throw new Error('새 버전을 확인하지 못했습니다: ' + netWhy(e));
   }
@@ -278,6 +279,7 @@ async function install({ auto = false } = {}) {
   timer = null;
   if (st.state !== 'ready' || !file || !rel || !rel.asset) throw new Error('설치할 새 버전이 준비되지 않았습니다.');
   if (auto && ctx.busy()) return set({ installAt: 0 });
+  set({ state: 'installing', installAt: 0, error: '' }); // 두 번 눌러도 설치 프로그램은 한 번만 띄운다
   // 받은 뒤에 파일이 바뀌지 않았는지 한 번 더 본다
   let ok = false;
   try {
@@ -290,8 +292,11 @@ async function install({ auto = false } = {}) {
   }
   const saved = await readState();
   const attempts = saved && saved.version === rel.version ? saved.attempts + 1 : 1;
-  await writeState({ version: rel.version, attempts, lastAttemptAt: Date.now() });
-  set({ state: 'installing', installAt: 0, error: '' });
+  try {
+    await writeState({ version: rel.version, attempts });
+  } catch (e) {
+    return set({ state: 'error', error: '업데이트를 준비하지 못했습니다: ' + String((e && e.message) || e) });
+  }
   // --updated: 설치 프로그램이 "업데이트"로 알고 조용히 바꾼다(데이터는 그대로). --force-run: 끝나면 앱을 다시 켠다.
   const args = ['--updated', '--force-run'];
   // 시험용 주소로 받은 파일은 앱에서 절대 실행하지 않는다(환경 변수만으로 아무 파일이나 돌리게 할 수 없게). 오프라인 시험만 allowTestSpawn 을 준다.
@@ -332,4 +337,4 @@ function dispose() {
   if (dl) dl.abort();
 }
 
-module.exports = { init, start, check, later, install, setAuto, status, dispose, parseVersion, newer, pickRelease, supportOf, apiUrl, REPO, API, PAGE, ASSET_PREFIX, COUNTDOWN_MS, MAX_ATTEMPTS, UNINSTALLER };
+module.exports = { init, start, check, later, install, setAuto, status, dispose, parseVersion, newer, pickRelease, supportOf, apiUrl, API, PAGE, UNINSTALLER };

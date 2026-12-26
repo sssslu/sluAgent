@@ -43,7 +43,7 @@ async function finish(label, timeout = 30 * 60000) {
       last = line;
       console.log(`  [${label} ${Math.round((Date.now() - t0) / 1000)}s] ${line}`);
     }
-    if (j.status !== 'running') return j;
+    if (j.status !== 'running' && !media.busy()) return j;
     if (Date.now() - t0 > timeout) throw new Error('끝나지 않는다');
     await sleep(500);
   }
@@ -93,7 +93,7 @@ async function finish(label, timeout = 30 * 60000) {
     await media.generate({ model: 'sd/sd15/Q4_0', prompt: 'a castle', width: Number(W), height: Number(H), steps: 30, seed: 1 });
     for (let i = 0; i < 600 && !(media.job().stage === 'sampling' && media.job().step >= 2); i++) await sleep(200);
     const t0 = Date.now();
-    media.cancel();
+    media.control('stop');
     const c = await finish('중지');
     console.log('    중지까지', Date.now() - t0, 'ms →', c.status);
     assert.strictEqual(c.status, 'cancelled');

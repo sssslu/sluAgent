@@ -1,6 +1,6 @@
 // 리소스 모니터: 이 앱(Electron) + 엔진 프로세스의 CPU/RAM, GPU(VRAM) 사용량.
 // GPU 는 NVIDIA 면 nvidia-smi, 그 밖(AMD · Intel)이면 Windows 성능 카운터로 본다.
-const { spawn, execFile } = require('child_process');
+const { spawn } = require('child_process');
 const os = require('os');
 const { app } = require('electron');
 const engine = require('./engine');
@@ -207,6 +207,9 @@ function startGpuWatcher() {
   else startCounterWatcher();
 }
 
+// 어떤 그래픽카드인지 알아낸 뒤에 감시를 시작한다. 그사이에 창을 닫았으면(stop) 시작하지 않는다
+const watchGpu = () => getGpuInfo().then(() => timer && startGpuWatcher());
+
 // 엔진 종류를 바꿨을 때: 모델을 올리는 장치가 달라졌을 수 있다
 function refreshHardware() {
   accel = undefined;
@@ -217,7 +220,7 @@ function refreshHardware() {
     } catch {}
     gpuProc = null;
   }
-  if (timer) getGpuInfo().then(() => startGpuWatcher());
+  if (timer) watchGpu();
 }
 
 function appStats() {
@@ -264,7 +267,7 @@ function subscribe(fn) {
   listeners.add(fn);
   if (!timer) {
     startProcWatcher();
-    getGpuInfo().then(() => startGpuWatcher());
+    watchGpu();
     try {
       app.getAppMetrics(); // 첫 호출은 0을 반환하므로 미리 한 번
     } catch {}
@@ -299,4 +302,4 @@ function dispose() {
   stop();
 }
 
-module.exports = { subscribe, unsubscribe, dispose, getGpuInfo, refreshHardware };
+module.exports = { subscribe, unsubscribe, dispose, refreshHardware };

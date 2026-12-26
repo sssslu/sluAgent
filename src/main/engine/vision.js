@@ -8,9 +8,8 @@ const paths = require('./paths');
 const store = require('./store');
 const hf = require('./hf');
 const gguf = require('./gguf');
-const { fetchFile } = require('./fetchfile');
+const { fetchFile, checkSpace, oneAtATime } = require('./fetchfile');
 
-const SPARE_BYTES = 1024 ** 3;
 const KEEP_MS = 10 * 60 * 1000;
 const seen = new Map(); // 모델 이름 → { at, found }
 
@@ -20,12 +19,12 @@ function repoOf(m) {
   return (m.source && m.source.repo) || (p && p.repo) || '';
 }
 
-async function lookup(m) {
+async function lookup(m, signal) {
   const repo = repoOf(m);
   if (!repo) return null;
   const old = seen.get(m.name);
   if (old && Date.now() - old.at < KEEP_MS) return old.found;
-  const found = await hf.resolveVision(repo, (m.source && m.source.file) || '');
+  const found = await hf.resolveVision(repo, (m.source && m.source.file) || '', signal);
   seen.set(m.name, { at: Date.now(), found });
   return found;
 }
@@ -42,8 +41,12 @@ async function info(name) {
 async function pull(name, onProgress = () => {}, signal) {
   const m = await store.get(name);
   if (m.visionFile) return true;
-  const f = await lookup(m);
+  const f = await lookup(m, signal);
   if (!f) throw new Error('이 모델의 저장소에 그림을 읽는 파일이 없습니다.');
+  return oneAtATime(f.sha256 || f.url, signal, () => fetchFor(name, f, onProgress, signal));
+}
+
+async function fetchFor(name, f, onProgress, signal) {
   const source = { repo: f.repo, file: f.file, revision: f.revision };
   const tell = (phase, completed, total) => onProgress({ phase, completed, total, percent: total ? (completed / total) * 100 : 0 });
   const same = await store.findVision(f.sha256);
@@ -52,14 +55,8 @@ async function pull(name, onProgress = () => {}, signal) {
     return true;
   }
   const dir = paths.ensure(paths.downloadsDir());
-  try {
-    const st = await fsp.statfs(dir);
-    const free = Number(st.bavail) * Number(st.bsize);
-    if (free < f.size + SPARE_BYTES) throw Object.assign(new Error(`디스크 공간이 부족합니다. 필요 ${(f.size / 1e9).toFixed(1)}GB + 여유 1GB, 남은 공간 ${(free / 1e9).toFixed(1)}GB.`), { full: true });
-  } catch (e) {
-    if (e.full) throw e;
-  }
   const dest = path.join(dir, (f.sha256 || path.basename(f.file)).replace(/[^\w.-]/g, '_') + '.mmproj.gguf');
+  await checkSpace(dir, [{ dest, size: f.size }]);
   tell('download', 0, f.size);
   await fetchFile({ url: f.url, dest, size: f.size, sha256: f.sha256, signal, onProgress: (p) => tell(p.phase, p.completed, f.size) });
   // 그림을 읽는 파일이 맞는가

@@ -12,13 +12,20 @@ export function h(tag, props, ...children) {
       if (k === 'class') el.className = v;
       else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
       else if (k === 'dataset') Object.assign(el.dataset, v);
-      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k.startsWith('on') && typeof v === 'function') listen(el, k.slice(2).toLowerCase(), v);
       else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'selected' || k === 'open') el[k] = v;
       else el.setAttribute(k, v === true ? '' : String(v));
     }
   }
   append(el, children);
   return el;
+}
+
+// 처리기를 요소에 적어 두고 부른다(아래의 patch 가 요소는 그대로 두고 처리기만 바꿀 수 있게)
+function listen(el, type, fn) {
+  if (!el._on) el._on = {};
+  if (!(type in el._on)) el.addEventListener(type, (e) => el._on[type] && el._on[type](e));
+  el._on[type] = fn;
 }
 
 function append(el, children) {
@@ -41,6 +48,41 @@ export function clear(el) {
   return el;
 }
 
+// 상자 안을 새 내용으로 맞춘다. 지우고 다시 만들지 않고, 같은 자리의 같은 요소는 그대로 두고 달라진 글 · 속성 · 처리기만 바꾼다.
+// 진행률처럼 자주 바뀌는 곳에 쓴다: 통째로 다시 만들면 누르는 순간(누름 → 뗌, 0.1초쯤) 단추가 다른 것으로 바뀌어 그 클릭이 사라진다.
+// 안에 든 것을 따로 붙잡아 쓰는 곳(재생기, 입력 칸)에는 쓰지 않는다 — 새로 만든 요소는 화면에 들어가지 않을 수 있다.
+export function patch(box, ...children) {
+  syncChildren(box, add(document.createElement('div'), ...children));
+  return box;
+}
+
+function syncChildren(old, next) {
+  const have = [...old.childNodes];
+  const want = [...next.childNodes];
+  want.forEach((n, i) => {
+    const o = have[i];
+    if (!o) old.appendChild(n);
+    else if (!sameKind(o, n)) o.replaceWith(n);
+    else if (o.nodeType !== Node.ELEMENT_NODE) {
+      if (o.data !== n.data) o.data = n.data;
+    } else {
+      syncAttrs(o, n);
+      syncChildren(o, n);
+    }
+  });
+  for (const o of have.slice(want.length)) o.remove();
+}
+
+// 단추는 하는 일이 같을 때만(글과 설명이 같을 때) 같은 것으로 본다 — [취소]를 누르는 사이에 그 자리가 [설치]로 바뀌면 안 된다
+const sameKind = (o, n) => o.nodeName === n.nodeName && (o.nodeName !== 'BUTTON' || (o.textContent === n.textContent && o.title === n.title));
+
+function syncAttrs(o, n) {
+  for (const { name } of [...o.attributes]) if (name !== 'style' && !n.hasAttribute(name)) o.removeAttribute(name);
+  for (const { name, value } of n.attributes) if (name !== 'style' && o.getAttribute(name) !== value) o.setAttribute(name, value);
+  if (o.style && o.style.cssText !== n.style.cssText) o.style.cssText = n.style.cssText; // 속성으로 넣으면 보안 정책(CSP)이 막는다
+  for (const type of new Set([...Object.keys(o._on || {}), ...Object.keys(n._on || {})])) listen(o, type, (n._on && n._on[type]) || null);
+}
+
 // 인라인 SVG 아이콘 (stroke 기반)
 const ICONS = {
   back: '<path d="M15 18l-6-6 6-6"/>',
@@ -57,7 +99,6 @@ const ICONS = {
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.6a7 7 0 0 0-2 1.2l-2.3-.9-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-.9a7 7 0 0 0 2 1.2l.4 2.6h4l.4-2.6a7 7 0 0 0 2-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/>',
   chat: '<path d="M4 5h16v11H9l-5 4V5z"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
-  external: '<path d="M14 5h5v5M19 5l-8 8M11 6H6v12h12v-5"/>',
   cpu: '<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/>',
   panel: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/>',
   check: '<path d="M5 12l5 5 9-10"/>',
@@ -79,6 +120,14 @@ const ICONS = {
   wand: '<path d="M5 19L16 8M14 6l4 4M18 3v3M16.5 4.5h3M6 5v2M5 6h2M19 14v2M18 15h2"/>',
   dice: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 8.5v.01M15.5 8.5v.01M12 12v.01M8.5 15.5v.01M15.5 15.5v.01"/>',
   upload: '<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>',
+  star: '<path d="M12 4l2.4 5.1 5.6.7-4.1 3.9 1 5.5L12 16.5l-4.9 2.7 1-5.5L4 9.8l5.6-.7z"/>',
+  box: '<path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4"/>',
+  undo: '<path d="M8 6L4 10l4 4M4 10h10a5 5 0 0 1 0 10h-3"/>',
+  pause: '<path d="M9 6v12M15 6v12"/>',
+  skip: '<path d="M6 6l8 6-8 6zM18 6v12"/>',
+  next: '<path d="M9 6l6 6-6 6"/>',
+  compare: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/>',
+  bolt: '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   bot: '<rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9.5 13v1.5M14.5 13v1.5M2.5 13v2M21.5 13v2"/><circle cx="12" cy="3.5" r="0.6"/>',
 };
@@ -142,9 +191,21 @@ export function timeAgo(ts) {
 export function fmtDuration(ms) {
   if (!ms) return '';
   if (ms < 1000) return Math.round(ms) + 'ms';
-  if (ms < 60000) return (ms / 1000).toFixed(1) + '초';
-  return Math.floor(ms / 60000) + '분 ' + Math.round((ms % 60000) / 1000) + '초';
+  if (ms < 59950) return (ms / 1000).toFixed(1) + '초'; // 59.95초부터는 반올림하면 60.0초가 된다
+  const s = Math.round(ms / 1000);
+  return Math.floor(s / 60) + '분 ' + (s % 60) + '초';
 }
+
+// 남은 시간의 어림: "1분 안쪽" · "약 12분" · "약 2시간 10분"
+export function fmtLeft(ms) {
+  const min = Math.round(ms / 60000);
+  if (min < 1) return '1분 안쪽';
+  return min < 60 ? `약 ${min}분` : `약 ${Math.floor(min / 60)}시간${min % 60 ? ' ' + (min % 60) + '분' : ''}`;
+}
+export const fmtNum = (n) => Number(n || 0).toLocaleString('ko-KR');
+
+// 초 → 0:07 · 12:34
+export const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 // ---------- 마크다운 ----------
 marked.setOptions({ gfm: true, breaks: true });
@@ -204,17 +265,27 @@ export async function copyText(text, btn) {
 }
 
 // ---------- 토스트 · 모달 ----------
-export function toast(message, kind = 'info', ms = 3200) {
+// action: { label, fn } 알림에 붙는 단추(되돌리기 같은 것). 누르면 알림을 닫고 fn 을 부른다
+// key: 같은 key 의 알림이 떠 있으면 그것을 갈아 끼운다(잇달아 한 일의 알림이 쌓이지 않게)
+export function toast(message, kind = 'info', ms = 3200, action = null, key = '') {
   const root = document.getElementById('toast-root');
-  const el = h('div', { class: 'toast ' + kind }, message);
-  root.appendChild(el);
-  setTimeout(() => {
+  if (key) for (const old of root.querySelectorAll('.toast')) if (old.dataset.key === key) old.remove();
+  const close = () => {
     el.classList.add('out');
     setTimeout(() => el.remove(), 250);
-  }, ms);
+  };
+  const press = () => {
+    close();
+    action.fn();
+  };
+  const el = h('div', { class: 'toast ' + kind + (action ? ' with-act' : '') }, action ? h('span', null, message) : message, action ? h('button', { class: 'toast-act', type: 'button', onClick: press }, action.label) : null);
+  if (key) el.dataset.key = key;
+  root.appendChild(el);
+  setTimeout(close, ms);
 }
 
-export function modal({ title, body, actions = [], width = 440, onOpen = null, cls = '' }) {
+// focusSelf: 첫 단추가 아니라 창 자체에 초점을 둔다(영상을 틀어 놓고 누른 Space 가 엉뚱한 단추를 누르지 않게)
+export function modal({ title, body, actions = [], width = 440, onOpen = null, cls = '', focusSelf = false }) {
   const root = document.getElementById('modal-root');
   return new Promise((resolve) => {
     // 창을 닫으면 초점을 원래 있던 곳(창을 연 버튼, 입력창)에 돌려준다. 돌려주지 않으면 초점이 사라져서,
@@ -258,28 +329,30 @@ export function modal({ title, body, actions = [], width = 440, onOpen = null, c
     );
     const dialog = h(
       'div',
-      { class: 'modal' + (cls ? ' ' + cls : ''), role: 'dialog', 'aria-modal': 'true', style: { width: width + 'px' } },
+      { class: 'modal' + (cls ? ' ' + cls : ''), role: 'dialog', 'aria-modal': 'true', tabindex: '-1', style: { width: width + 'px' } },
       title ? h('h3', null, title) : null,
       h('div', { class: 'modal-body' }, body),
       btns.length ? h('div', { class: 'modal-actions' }, btns) : null
     );
-    // 창 밖(어두운 곳)을 누르면 닫는다. 다만 창이 뜬 직후의 누름은 무시한다 — 창을 여는 버튼을 두 번 눌렀을 때
-    // 두 번째 누름이 방금 뜬 창의 바깥에 떨어져서, 창이 뜨자마자 닫혔다.
-    const overlay = h(
-      'div',
-      {
-        class: 'overlay',
-        onMousedown: (e) => {
-          if (e.target !== overlay || e.button !== 0 || performance.now() - openedAt < 400) return;
-          close(undefined);
+    // 창 밖(어두운 곳)을 누르면 닫는다
+    const overlay = h('div', { class: 'overlay', onMousedown: (e) => e.target === overlay && e.button === 0 && close(undefined) }, dialog);
+    // 창이 뜬 직후에 마우스로 누른 것은 듣지 않는다 — 창을 여는 것을 두 번 눌렀을 때 두 번째 누름이 방금 뜬 창에 떨어져서,
+    // 창이 뜨자마자 닫히거나 보지도 않은 단추가 눌렸다
+    for (const type of ['mousedown', 'click']) {
+      overlay.addEventListener(
+        type,
+        (e) => {
+          if (!e.isTrusted || !e.detail || performance.now() - openedAt > 400) return;
+          e.stopPropagation();
+          e.preventDefault();
         },
-      },
-      dialog
-    );
+        true
+      );
+    }
     root.appendChild(overlay);
     document.addEventListener('keydown', onKey, true);
     if (onOpen) onOpen(close);
-    const primary = dialog.querySelector('.btn.primary, .btn.danger') || dialog.querySelector('.btn');
+    const primary = focusSelf ? dialog : dialog.querySelector('.btn.primary, .btn.danger') || dialog.querySelector('.btn');
     if (primary) primary.focus();
   });
 }
@@ -295,14 +368,14 @@ export function confirmDialog({ title, message, confirmLabel = '확인', danger 
   }).then((v) => v === true);
 }
 
-export function promptDialog({ title, value = '', placeholder = '', confirmLabel = '저장' }) {
+export function promptDialog({ title, value = '', placeholder = '' }) {
   const input = h('input', { class: 'input', type: 'text', value, placeholder, maxlength: 80 });
   const p = modal({
     title,
     body: input,
     actions: [
       { label: '취소', value: false },
-      { label: confirmLabel, value: true, kind: 'primary' },
+      { label: '저장', value: true, kind: 'primary' },
     ],
   }).then((v) => (v === true ? input.value.trim() : null));
   setTimeout(() => {

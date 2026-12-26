@@ -127,7 +127,6 @@ async function status() {
     label: '엔진',
     ready: true, // 모델 목록·내려받기는 엔진 파일 없이도 된다
     canChat: rt.state === 'ready',
-    starting: false,
     version: rt.build,
     engine: rt,
     action: rt.state === 'ready' || rt.state === 'installing' ? null : 'install-engine',
@@ -145,7 +144,7 @@ async function chat({ model, messages, tools, think, numCtx, precheck }, { onChu
   await init();
   const m = await store.get(model);
   const hasImages = messages.some((x) => (x.media || []).some((p) => p.url));
-  const lease = await server.acquire(model, { numCtx, vision: hasImages, onStatus, signal });
+  const lease = await server.acquire(model, { numCtx, vision: hasImages, onStatus, signal, held: true }); // main.js 가 대화마다 hold 로 붙잡아 둔다
   try {
     if (hasImages && !lease.sees) throw new Error('이 모델은 그림을 볼 수 없습니다. 그림을 뺀 새 대화에서 물어보거나 그림을 보는 모델을 쓰세요.');
     // 엔진이 템플릿을 실제로 읽어 본 판정으로 "도구 지원" 기록을 바로잡는다
@@ -273,7 +272,6 @@ module.exports = {
     hwListener = fn;
   },
   status,
-  start: () => status(),
   list: () => store.list(),
   show: (name) => store.show(name),
   remove,

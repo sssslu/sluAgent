@@ -13,7 +13,9 @@ function extractSync(name, buf) {
   const head = buf.subarray(0, 1024).toString('latin1');
   const ext = path.extname(String(name || '')).toLowerCase();
   let r;
-  if (head.includes('%PDF-')) {
+  // PDF 는 이 표시로 시작한다(앞에 딴 바이트가 조금 붙은 파일도 있다). 확장자가 다른 파일은 맨 앞에 있을 때만 —
+  // 글 속에 이 표시를 적어 둔 메모나 코드까지 "손상된 PDF"라고 했다
+  if (ext === '.pdf' ? head.includes('%PDF-') : /^(\xef\xbb\xbf)?\s*%PDF-/.test(head)) {
     const p = require('./pdf').extract(buf);
     const chars = p.texts.join('').replace(/\s/g, '').length;
     if (p.unread > 0.3 && p.glyphs > 20) throw new Error('이 PDF 는 글자 정보가 빠져 있어 글을 꺼내지 못했습니다. 쪽을 캡처해 그림으로 붙이면 그림을 보는 모델이 읽을 수 있습니다.');
@@ -75,4 +77,4 @@ if (!isMainThread && parentPort && workerData && workerData.bytes) {
   parentPort.postMessage(out);
 }
 
-module.exports = { read, extractSync, MAX_BYTES, MAX_CHARS };
+module.exports = { read, extractSync, MAX_CHARS };

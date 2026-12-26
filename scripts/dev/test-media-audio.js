@@ -55,7 +55,7 @@ async function finish(timeout = 20000) {
   const t0 = Date.now();
   for (;;) {
     const j = media.job();
-    if (j && j.status !== 'running') return j;
+    if (j && j.status !== 'running' && !media.busy()) return j;
     if (Date.now() - t0 > timeout) throw new Error('작업이 끝나지 않는다: ' + JSON.stringify(j));
     await sleep(15);
   }
@@ -430,7 +430,7 @@ async function addModel(itemId, quant = 'Q8_0') {
     const st = media.job();
     assert.strictEqual(st.stage, 'working');
     assert.strictEqual(st.text, '읽는 중');
-    media.cancel();
+    media.control('stop');
     const j = await finish();
     assert.strictEqual(j.status, 'cancelled');
     assert.ok(Date.now() - t0 < 3500, '중지가 요청이 끝날 때까지 기다렸다');
@@ -459,12 +459,13 @@ async function addModel(itemId, quant = 'Q8_0') {
     assert.strictEqual(j.status, 'done', j.error);
     assert.ok(!alive(sdPid), '소리를 만들기 전에 이미지 엔진을 끄지 않았다');
     assert.deepStrictEqual(chat.unloaded, ['some-model']);
-    // 대화가 답하는 중이면 시작하지 않는다
+    // 대화가 답하는 중이면 끝나기를 기다렸다가 시작한다
     chat.busyNow = true;
-    j = await make({ model: KOKORO, mode: 'tts', text: 'x' });
-    assert.strictEqual(j.status, 'error');
-    assert.ok(/대화 모델이 답하는 중/.test(j.error), j.error);
+    await media.generate({ model: KOKORO, mode: 'tts', text: 'x' });
+    await sleep(100);
+    assert.match(media.job().text, /대화 모델의 답이 끝나기를 기다리는 중/);
     chat.busyNow = false;
+    assert.strictEqual((await finish()).status, 'done');
     // 시작은 했지만 아직 대화 모델을 내리는 중(엔진이 돌기 전)일 때도 가져가지 못한다
     const unload = chat.unload;
     chat.loadedNow = ['slow-model'];

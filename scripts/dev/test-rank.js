@@ -33,7 +33,7 @@ const cand = (base, p, o = {}) => {
     createdAt: today - (o.age === undefined ? 10 : o.age) * DAY,
     updatedAt: today - (o.touched === undefined ? (o.age === undefined ? 10 : o.age) : o.touched) * DAY,
     pop01: o.pop === undefined ? 0.5 : o.pop,
-    match: { k0: sp.key, kFull: sp.key, sizeB: sp.size || Math.round(p), isLargest: true },
+    match: { k0: sp.key, kFull: sp.key, sizeB: sp.size || Math.round(p) },
   };
 };
 const ranked = (list) => recommend.scoreAll(list, ARENA);

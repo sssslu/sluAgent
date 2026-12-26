@@ -5,20 +5,22 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const hf = require('../engine/hf');
-const { fetchFile, renameRetry } = require('../engine/fetchfile');
+const { fetchFile, copyFile, canLink, renameRetry, checkSpace } = require('../engine/fetchfile');
+const { abortError } = require('../abort');
+const { writeFileAtomic } = require('../atomic');
 const paths = require('./paths');
 const catalog = require('./catalog');
 
 const EXT = ['.safetensors', '.gguf', '.ckpt', '.pt']; // 엔진이 LoRA 로 보는 확장자
 const HF_EXT = ['.safetensors', '.gguf']; // 인터넷에서는 이 둘만 받는다(.ckpt · .pt 는 파이썬 pickle 형식이다)
 const MAX = 8; // 한 번에 넣을 수 있는 수
+const MAX_STEM = 120; // 이름(확장자를 뺀 부분)의 길이
 const MAX_HEADER = 32 * 1024 * 1024;
 const MAX_BYTES = 8 * 1024 ** 3;
 
 const dir = () => path.join(paths.modelsDir('sd'), 'loras');
 const infoFile = () => path.join(paths.root(), 'loras.json');
 const extOf = (name) => path.extname(String(name)).toLowerCase();
-const abortError = () => Object.assign(new Error('중지됨'), { name: 'AbortError' });
 
 // 파일 이름으로 쓸 수 있게: 폴더 구분 · Windows 가 못 쓰는 글자를 뺀다
 function safeName(name) {
@@ -28,10 +30,11 @@ function safeName(name) {
     .slice(0, base.length - ext.length)
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
     .replace(/\s+/g, ' ')
-    .replace(/^[ .]+|[ .]+$/g, '')
-    .slice(0, 120);
-  return (stem || 'lora') + ext;
+    .replace(/^[ .]+/, '');
+  return (cut(stem, MAX_STEM) || 'lora') + ext;
 }
+// 자른 자리에 공백이나 점이 남으면 안 된다(그런 이름은 valid 가 거절해, 가져온 LoRA 가 목록에 나오지 않았다)
+const cut = (stem, n) => stem.slice(0, n).replace(/[ .]+$/, '');
 const valid = (file) => typeof file === 'string' && file.length > 0 && file.length <= 140 && file === safeName(file) && EXT.includes(extOf(file));
 
 // safetensors 머리말: 8바이트(길이) + JSON. LoRA 가 맞는지, 어떤 모델용인지(적혀 있으면) 본다.
@@ -72,10 +75,8 @@ async function readInfo() {
   }
 }
 async function writeInfo(info) {
-  await fsp.mkdir(path.dirname(infoFile()), { recursive: true });
-  const tmp = infoFile() + '.tmp';
-  await fsp.writeFile(tmp, JSON.stringify(info, null, 1));
-  await renameRetry(tmp, infoFile());
+  paths.ensure(paths.root());
+  await writeFileAtomic(infoFile(), JSON.stringify(info, null, 1));
 }
 
 // → [{ file, name, bytes, addedAt, base, source }] 최근에 가져온 것부터. 폴더에 직접 넣은 파일도 보인다.
@@ -129,7 +130,8 @@ async function placeFor(name, bytes) {
   } catch {}
   const byLower = new Map(have.map((f) => [f.toLowerCase(), f]));
   for (let i = 1; i < 100; i++) {
-    const file = i === 1 ? name : `${stem} (${i})${ext}`;
+    const tail = ` (${i})`;
+    const file = i === 1 ? name : cut(stem, MAX_STEM - tail.length) + tail + ext;
     const actual = byLower.get(file.toLowerCase());
     if (!actual) return { file, exists: false };
     let st = null;
@@ -148,8 +150,15 @@ async function remember(file, bytes, base, source) {
   return { file, name: file.slice(0, file.length - extOf(file).length), bytes, addedAt: info[file].addedAt, base, source };
 }
 
-// 내 PC 의 파일을 복사해 온다(원래 파일은 그대로 둔다)
-async function importFile(src) {
+// 복사하다가 앱이 꺼지면 남는 파일을 치운다(앱 시작 때 한 번). 이름이 그때그때 달라 아무도 다시 쓰지 않는다
+async function cleanupStale() {
+  for (const n of await fsp.readdir(paths.downloadsDir()).catch(() => [])) {
+    if (/^lora-copy-\d+-\d+\.part$/.test(n)) await fsp.rm(path.join(paths.downloadsDir(), n), { force: true }).catch(() => {});
+  }
+}
+
+// 내 PC 의 파일을 복사해 온다(원래 파일은 그대로 둔다). link: 같은 드라이브면 복사하지 않고 하드링크로 잇는다, name: 이 이름으로 둔다
+async function importFile(src, { link = false, name = path.basename(String(src || '')) } = {}) {
   const from = path.resolve(String(src || ''));
   const ext = extOf(from);
   if (!EXT.includes(ext)) throw new Error('LoRA 파일(.safetensors · .gguf · .ckpt · .pt)만 가져올 수 있습니다.');
@@ -164,12 +173,13 @@ async function importFile(src) {
   const { base } = await inspect(from);
   paths.ensure(dir());
   if (path.dirname(from).toLowerCase() === dir().toLowerCase()) return { ...(await remember(path.basename(from), st.size, base, 'file')), already: true };
-  const { file, exists } = await placeFor(safeName(path.basename(from)), st.size);
+  const { file, exists } = await placeFor(safeName(name), st.size);
   if (exists) return { ...(await remember(file, st.size, base, 'file')), already: true };
   const dest = path.join(dir(), file);
   const tmp = path.join(paths.ensure(paths.downloadsDir()), 'lora-copy-' + process.pid + '-' + Date.now() + '.part');
   try {
-    await fsp.copyFile(from, tmp);
+    const linked = link && canLink(from, dir()) && (await fsp.link(from, tmp).then(() => true, () => false));
+    if (!linked) await copyFile(from, tmp);
     await renameRetry(tmp, dest);
   } finally {
     await fsp.rm(tmp, { force: true }).catch(() => {});
@@ -215,8 +225,7 @@ async function importHF(spec, { onProgress, signal } = {}) {
   if (r.gated) throw new Error(`Hugging Face 에 로그인해 약관에 동의해야 받을 수 있는 저장소입니다: ${want.repo}`);
   let hit;
   if (want.file) {
-    const d = want.file.includes('/') ? want.file.slice(0, want.file.lastIndexOf('/')) : '';
-    hit = (await look.dir(want.repo, d)).find((f) => f.path === want.file);
+    hit = (await look.dir(want.repo, catalog.dirOf(want.file))).find((f) => f.path === want.file);
     if (!hit || !hit.size) throw new Error(`파일을 찾을 수 없습니다: ${want.repo}/${want.file}`);
   } else {
     const found = (await look.dir(want.repo, want.dir)).filter((f) => f.size && HF_EXT.includes(extOf(f.path)));
@@ -236,14 +245,9 @@ async function importHF(spec, { onProgress, signal } = {}) {
     } catch {}
     return { ...(await remember(file, hit.size, base, source)), already: true };
   }
-  try {
-    const st = await fsp.statfs(dir());
-    if (Number(st.bavail) * Number(st.bsize) < hit.size + 1024 ** 3) throw new Error('디스크 공간이 부족합니다.');
-  } catch (e) {
-    if (/디스크 공간/.test(e.message)) throw e;
-  }
-  const url = `${hf.base()}/${want.repo}/resolve/${r.revision}/${hit.path.split('/').map(encodeURIComponent).join('/')}`;
+  const url = hf.fileUrl(want.repo, r.revision, hit.path);
   const tmp = path.join(paths.ensure(paths.downloadsDir()), 'lora-' + want.repo.replace('/', '__') + '-' + safeName(hit.path));
+  await checkSpace(dir(), [{ dest: tmp, size: hit.size }]);
   await fetchFile({ url, dest: tmp, size: hit.size, sha256: hit.sha256, signal, onProgress: (p) => tell({ phase: p.phase, file: hit.path, completed: p.phase === 'download' ? p.completed : hit.size, total: hit.size, percent: p.phase === 'download' ? p.percent : 100 }) });
   let base = '';
   try {
@@ -268,6 +272,16 @@ async function remove(file) {
   return true;
 }
 
+// 빠른 미리보기에 쓰는 LoRA(families.json 의 fast)가 있는가 → 디스크에 적힌 이름 그대로 또는 ''(엔진은 이름을 글자 그대로 견준다)
+function fastFile(fast) {
+  const want = safeName(fast.path).toLowerCase();
+  try {
+    return fs.readdirSync(dir()).find((f) => f.toLowerCase() === want) || '';
+  } catch {
+    return '';
+  }
+}
+
 // 화면에서 온 [{ file, weight, highNoise }] → 요청에 넣을 값. 없는 파일은 엔진이 까닭 없이 거절하므로 여기서 알려 준다.
 function pick(list, { highNoise = false } = {}) {
   if (!Array.isArray(list)) return [];
@@ -287,4 +301,4 @@ function pick(list, { highNoise = false } = {}) {
   return out;
 }
 
-module.exports = { dir, list, importFile, importHF, remove, pick, inspect, parseSpec, safeName, valid, EXT, HF_EXT, MAX };
+module.exports = { dir, list, importFile, importHF, remove, pick, fastFile, cleanupStale, parseSpec, safeName, valid };

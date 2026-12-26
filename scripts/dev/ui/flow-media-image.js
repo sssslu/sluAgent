@@ -1,4 +1,4 @@
-// 화면 확인(이미지): 종류 전환 → 모델 설치(진행 · 취소 · 같이 쓰는 파일) → 만들기(진행 · 미리 보기 · 중지 · 여러 장) → 결과 보기 · 다시 쓰기 · 삭제.
+// 화면 확인(이미지): 종류 전환 → 모델 설치(진행 · 취소 · 같이 쓰는 파일) → 만들기(진행 · 미리 보기 · 중지 · 여러 장) → 결과 보기 · 다시 쓰기 · 휴지통. (대기열 · 갤러리는 flow-media-queue.js)
 //   node scripts/dev/cdp.js <port> evalfile scripts/dev/ui/flow-media-image.js
 // 준비: node scripts/dev/media-mock.js --slow 40  (가짜 Hugging Face),
 //       앱은 SLUAGENT_HF_BASE=http://127.0.0.1:11995, SLUAGENT_MEDIA_EXE_SD=<node.exe>, SLUAGENT_MEDIA_PREARGS_SD='["…/scripts/dev/fake-sd.js"]', FAKE_SD_STEP_MS=250 로 띄운다.
@@ -115,7 +115,7 @@
   go().click();
   const run = await until(() => $('.now-run'), 5000);
   check('만들기: 진행 표시가 나온다', !!run);
-  check('만드는 중에는 단추가 "중지"가 된다', /중지/.test(go().textContent) && go().disabled === false, go().textContent);
+  check('만드는 중에는 [중지]가 나오고, 만들기 단추는 "대기열에 넣기"가 된다', !!$('.now-run [data-act=stop]') && /대기열에 넣기/.test(go().textContent) && go().disabled === false, go().textContent);
   const sampling = await until(() => /그리는 중 \d+\/6/.test(text($('.now-stage'))) && text($('.now-stage')), 15000);
   check('만들기: 단계가 올라간다', !!sampling, text($('.now-stage')));
   const prev = await until(() => $('.now-pic img') && $('.now-pic img').naturalWidth > 0, 10000);
@@ -124,7 +124,7 @@
   check('완료: 방금 만든 그림을 크게 보여 준다', $$('.now-done .now-out img').length === 1);
   await until(() => $$('.gallery .thumb').length === 1 && $('.gallery .thumb img').naturalWidth > 0, 8000);
   const img = $('.gallery .thumb img');
-  check('완료: 만든 것 목록에 나오고 그림이 실제로 열린다', !!img && img.naturalWidth === 512 && /^sluagent-media:\/\/out\/image\//.test(img.src), img && [img.src, img.naturalWidth]);
+  check('완료: 만든 것 목록에 나오고 그림이 실제로 열린다', !!img && img.naturalWidth === 512 && /^sluagent-media:\/\/thumb\/image\//.test(img.src), img && [img.src, img.naturalWidth]);
   check('완료: 시드를 알려 준다', /시드 777/.test(text($('.now-cap'))), text($('.now-cap')));
   check('완료 뒤 단추가 다시 "만들기"', /이미지 만들기/.test(go().textContent) && !go().disabled);
 
@@ -157,11 +157,11 @@
   check('이 설정으로 다시: 창이 닫히고 시드가 채워진다', !$('#modal-root .viewer') && f('seed').value === '777' && f('prompt').value.includes('빨간 사과'), [f('seed').value]);
   $$('.gallery .thumb')[0].click();
   await until(() => $('#modal-root .viewer'), 3000);
-  modalBtn('삭제').click();
-  await until(() => modalBtn('삭제') && $$('#modal-root .modal').length === 2, 3000);
-  $$('#modal-root .modal')[1].querySelector('.btn.danger').click();
-  await until(() => $$('.gallery .thumb').length === 2 && !$('#modal-root .viewer'), 5000);
-  check('삭제: 목록에서 사라진다', $$('.gallery .thumb').length === 2 && /2장/.test(text($('.gallery-head'))), text($('.gallery-head')));
+  modalBtn('휴지통으로').click();
+  await until(() => $$('.gallery .thumb').length === 2, 5000);
+  if (modalBtn('닫기')) modalBtn('닫기').click(); // 다음 것을 보여 주고 있다
+  await until(() => !$('#modal-root .viewer'), 3000);
+  check('휴지통으로: 목록에서 사라진다', $$('.gallery .thumb').length === 2 && /전체.*2.*휴지통.*1/.test(text($('.gal-tabs'))), text($('.gal-tabs')));
 
   // ---------- 시작 그림(이미지 → 이미지) ----------
   {
@@ -181,7 +181,7 @@
     setVal(f('seed'), '');
     go().click();
     await until(() => $('.now-run'), 5000);
-    await until(() => $('.now-done') && $$('.gallery .thumb').length === 3, 40000);
+    await until(() => $('.stage-now .compare') && $$('.gallery .thumb').length === 3, 40000);
     const last = (await window.api.media.outputs('image', { limit: 1 })).items[0];
     check('시작 그림으로 만든 결과가 기록된다(이미지 → 이미지, 704×384)', last && last.task === 'i2i' && last.width === 704 && last.height === 384, last && [last.task, last.width, last.height]);
     $$('.init-side .btn').find((b) => b.textContent.includes('그림 빼기')).click();

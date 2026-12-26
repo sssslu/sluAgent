@@ -8,7 +8,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const assert = require('assert');
-const { runner } = require('./media-fakes');
+const { listen, runner } = require('./media-fakes');
 
 const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'updater-test-' + Date.now());
 fs.mkdirSync(tmp, { recursive: true });
@@ -119,7 +119,7 @@ async function settle(ms = 4000) {
 }
 
 (async () => {
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await listen(server);
   srv.base = `http://127.0.0.1:${server.address().port}`;
 
   await T.test('버전 비교: v 를 떼고 숫자로 견준다 · 꼬리표가 붙은 것은 받지 않는다', async () => {
@@ -218,8 +218,8 @@ async function settle(ms = 4000) {
     await updater.check({ manual: true });
     assert.strictEqual(updater.status().state, 'ready');
     if (!fs.existsSync(harmless)) return; // Windows 가 아니면 여기까지
-    const s = await updater.install();
-    assert.strictEqual(s.state, 'installing');
+    const [s, twice] = await Promise.allSettled([updater.install(), updater.install()]); // 두 번 눌러도 한 번만 띄운다
+    assert.deepStrictEqual([s.value.state, twice.status], ['installing', 'rejected']);
     assert.deepStrictEqual(c.log, ['prepareQuit', 'quit']);
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(updates(), 'state.json'), 'utf8')).attempts, 1);
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(updates(), 'state.json'), 'utf8')).version, '0.7.1');
@@ -256,7 +256,7 @@ async function settle(ms = 4000) {
     await updater.init(c);
     await updater.check({ manual: false });
     assert.ok(updater.status().installAt > 0);
-    await sleep(400);
+    for (let i = 0; i < 100 && !fs.existsSync(path.join(updates(), 'dryrun.json')); i++) await sleep(50); // 바쁜 PC 에서는 받은 파일을 다시 검증하는 데 더 걸린다
     assert.strictEqual(updater.status().state, 'installing');
     assert.ok(fs.existsSync(path.join(updates(), 'dryrun.json')));
     // 그 사이 일을 시작한 경우

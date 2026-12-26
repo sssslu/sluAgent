@@ -4,6 +4,10 @@
 #   데이터는 $LOCALAPPDATA/sluAgent-dev/ui/home-<이름표>, 프로필은 profile-<이름표>. 이름표를 바꾸면 빈 상태에서 시작한다.
 #   fake: 이미지 · 영상 · 소리 엔진을 모두 가짜(node 스크립트)로, 마이크도 가짜 장치로.
 #   real: 진짜 CPU 엔진(가짜 릴리스 서버 11994 에서 받는다 — media-mock.js --sd-zip).
+# 창을 띄우지 않는다(--hidden): 화면은 메모리 안에서만 그려지고 CDP 로 보고 누른다. PC 를 쓰는 사람을 방해하지 않게.
+#   눈으로 보면서 하려면 SHOW=1 bash scripts/dev/launch-ui.sh … (그때도 다른 창의 포커스는 빼앗지 않는다)
+#   묶은 앱으로 보려면 APP_EXE=<win-unpacked 의 sluAgent.exe> (npx electron-builder --win dir -c.directories.output=<임시 폴더>)
+#   저장 · 폴더 고르기 창 대신: SLUAGENT_TEST_SAVE=<저장할 폴더>, SLUAGENT_TEST_FOLDER=<고를 폴더>
 # 시험 창이 다른 창에 가려져도 타이머가 느려지지 않게 띄운다(느려지면 흐름 시험이 진행 표시를 놓치고 몇 배 오래 걸린다).
 # 소리는 끈 채로 띄운다(--mute-audio): 소리가 든 영상 · 음성 시험이 사용자의 스피커로 나가지 않게.
 # 먼저 가짜 서버를 띄워 둔다: node scripts/dev/media-mock.js --slow 30
@@ -40,4 +44,4 @@ else
   export FAKE_AUDIO_MS="${FAKE_AUDIO_MS:-1500}"
   export FAKE_AUDIO_LOG="$(cygpath -w "$DEV/ui/fake-audio-$TAG.log")"
 fi
-( node_modules/electron/dist/electron.exe . --remote-debugging-port=$1 --user-data-dir="$PROFW" --no-focus --disable-gpu --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion --mute-audio --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > "$DEV/ui/app-$TAG.log" 2>&1 & )
+( ${APP_EXE:-node_modules/electron/dist/electron.exe .} --remote-debugging-port=$1 --user-data-dir="$PROFW" $([ -n "$SHOW" ] && echo --no-focus || echo --hidden) --disable-gpu --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion --mute-audio --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > "$DEV/ui/app-$TAG.log" 2>&1 & )

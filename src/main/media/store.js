@@ -2,7 +2,7 @@
 //   { id, kind: 'image'|'video'|'audio', engine: 'sd'|'audio', family, name, quant, license, bytes, installedAt,
 //     files: [{ rel, size, sha256, repo, path, revision }],      rel = 모델 폴더(models\<engine>) 기준 경로('/' 로 적는다)
 //     sd:    recipe, slots: { 슬롯: rel }
-//     audio: audioFamily, pkg, tasks[], path(rel — GGUF 파일 또는 묶음 폴더) }
+//     audio: audioFamily, pkg, modes[], path(rel — GGUF 파일) }
 // 파일은 여러 모델이 같이 쓸 수 있다(같은 글 인코더 · VAE). 제거할 때는 다른 모델이 안 쓰는 파일만 지운다.
 const fs = require('fs');
 const fsp = fs.promises;
@@ -94,12 +94,13 @@ async function pruneEmpty(dir, stopAt) {
   }
 }
 
+// keep: 지우면 안 되는 파일(rel) — 아직 기록이 없는, 받는 중인 모델의 것
 // → { removed: 지운 파일 수, kept: 다른 모델이 써서 남긴 파일 수, freed: 비운 바이트 }
-async function remove(id) {
+async function remove(id, keep = []) {
   const m = await get(id);
   if (!m) return { removed: 0, kept: 0, freed: 0 };
   const others = (await readAll()).filter((o) => o.id !== id && o.engine === m.engine);
-  const used = new Set(others.flatMap((o) => o.files.map((f) => f.rel)));
+  const used = new Set([...keep, ...others.flatMap((o) => o.files.map((f) => f.rel))]);
   let removed = 0;
   let kept = 0;
   let freed = 0;
@@ -116,10 +117,25 @@ async function remove(id) {
       removed++;
       freed += st.size;
       await pruneEmpty(path.dirname(abs), root);
-    } catch {}
+    } catch (e) {
+      if (e.code === 'ENOENT') continue; // 이미 없는 파일
+      // 기록까지 지우면 몇 GB 가 남아도 앱에서 지울 길이 없어진다 — 기록을 남겨 두고 알린다
+      throw new Error(`파일을 지우지 못했습니다: ${path.basename(abs)}. 다른 프로그램이 쓰는 중일 수 있습니다. 닫은 뒤에 다시 제거하세요. (${e.code || e.message})`);
+    }
   }
   await fsp.rm(manifestFile(id), { force: true });
   return { removed, kept, freed };
+}
+
+// 어느 모델의 기록에도 없는 파일을 지운다(취소한 설치가 이미 받아 둔 것). keep: 그래도 남길 것
+async function removeUnlisted(engine, rels, keep = []) {
+  const used = new Set([...keep, ...(await readAll()).filter((m) => m.engine === engine).flatMap((m) => m.files.map((f) => f.rel))]);
+  for (const rel of rels) {
+    if (used.has(rel)) continue;
+    const abs = absOf(engine, rel);
+    await fsp.rm(abs, { force: true }).catch(() => {});
+    await pruneEmpty(path.dirname(abs), paths.modelsDir(engine));
+  }
 }
 
 // 모델들이 실제로 차지하는 크기(같이 쓰는 파일은 한 번만 센다)
@@ -129,4 +145,4 @@ async function diskBytes() {
   return [...seen.values()].reduce((a, b) => a + b, 0);
 }
 
-module.exports = { list, get, add, remove, knownFile, absOf, diskBytes, safeId };
+module.exports = { list, get, add, remove, removeUnlisted, knownFile, absOf, diskBytes, safeId };

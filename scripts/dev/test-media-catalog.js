@@ -7,7 +7,7 @@ const path = require('path');
 const http = require('http');
 const assert = require('assert');
 const crypto = require('crypto');
-const { fakeHF, runner } = require('./media-fakes');
+const { fakeHF, listen, runner } = require('./media-fakes');
 
 const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'media-catalog-test-' + Date.now());
 fs.mkdirSync(path.join(tmp, 'user'), { recursive: true });
@@ -82,7 +82,7 @@ const GB = 1e9;
 
 (async () => {
   const hf = await fakeHF(REPOS);
-  await new Promise((r) => arenaServer.listen(0, '127.0.0.1', r));
+  await listen(arenaServer);
   process.env.SLUAGENT_HF_BASE = hf.base;
   const arenaBase = `http://127.0.0.1:${arenaServer.address().port}`;
   catalog.init(path.join(tmp, 'user'));
@@ -162,6 +162,43 @@ const GB = 1e9;
     // 디스크에 적힌 것도 점수를 갖고 있다
     const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'user', 'media-catalog.json'), 'utf8'));
     assert.strictEqual(saved.items.find((i) => i.id === 'vid-i2v').score.rating, 1171);
+  });
+
+  await T.test('저장소 하나가 잠깐 답하지 않으면 지난번에 확인한 파일 목록을 그대로 쓰고, 곧 다시 확인한다', async () => {
+    const before = byId(catalog.cached(), 'img-a');
+    const repo = require.cache[famPath].exports.find((f) => f.id === 'img-a').main.repo;
+    const real = global.fetch;
+    global.fetch = (url, o) => (String(url).startsWith(hf.base + '/api/models/' + repo) ? Promise.resolve(new Response('{}', { status: 429 })) : real(url, o));
+    let data;
+    try {
+      data = await catalog.refresh();
+    } finally {
+      global.fetch = real;
+    }
+    const a = byId(data, 'img-a');
+    assert.deepStrictEqual([a.unavailable, a.variants, a.partsBytes], ['', before.variants, before.partsBytes]);
+    assert.ok(data.failed.count >= 1 && /요청이 너무 많음/.test(data.failed.why));
+    assert.strictEqual(catalog.isStale(data), false);
+    assert.strictEqual(catalog.isStale({ ...data, fetchedAt: Date.now() - 40 * 60000 }), true, '하루를 기다리지 않는다');
+    // 인터넷이 아예 안 되면 지난 목록을 그대로 두고 까닭을 알린다
+    global.fetch = () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }));
+    try {
+      await assert.rejects(() => catalog.refresh(), /인터넷에 연결되어 있지 않습니다/);
+    } finally {
+      global.fetch = real;
+    }
+    const good = await catalog.refresh();
+    assert.strictEqual(good.failed, undefined);
+    assert.strictEqual(catalog.isStale({ ...good, fetchedAt: Date.now() - 40 * 60000 }), false);
+  });
+
+  await T.test('메모리 어림: 글 인코더가 그래픽카드보다 크면 "빠르게"로 치지 않는다', async () => {
+    const MediaFit = require('../../src/shared/mediafit');
+    const G = 1024 ** 3;
+    const it = (enc) => ({ kind: 'image', defaults: { width: 1024, height: 1024 }, parts: [{ size: enc * G }] });
+    const v = { quant: 'Q4', size: 6 * G, bytes: 6 * G };
+    const pc = { mode: 'gpu', vramBytes: 12 * G, ramBytes: 32 * G };
+    assert.deepStrictEqual([MediaFit.fitOf(it(1), v, pc), MediaFit.fitOf(it(8), v, pc), MediaFit.fitOf(it(12), v, pc)], ['gpu', 'tight', 'partial']);
   });
 
   await T.test('예전 판의 저장 파일(점수 없음)은 쓰지 않는다', async () => {

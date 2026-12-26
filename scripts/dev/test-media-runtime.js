@@ -140,6 +140,33 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.ok(fs.existsSync(path.join(path.dirname((await runtime.status('two')).exe), 'fakert64.dll')));
   });
 
+  await T.test('다시 설치: 처음부터 다시 받아 깨진 파일을 바꾼다(공용 런타임도)', async () => {
+    const st = await runtime.status('one');
+    fs.writeFileSync(st.exe, 'broken');
+    fs.writeFileSync(path.join(paths.sharedDir('rt-1'), 'bin', 'fakert64.dll'), 'broken');
+    const n = [rel.hits.get('one/one-gpu.zip'), rel.hits.get('one/rt.zip')];
+    await runtime.install('one', { force: true });
+    assert.deepStrictEqual([rel.hits.get('one/one-gpu.zip'), rel.hits.get('one/rt.zip')], n.map((x) => x + 1));
+    assert.ok(fs.readFileSync(st.exe).equals(fs.readFileSync(TAR)));
+    assert.strictEqual(fs.statSync(path.join(path.dirname(st.exe), 'fakert64.dll')).size, 2048);
+  });
+
+  await T.test('그래픽카드를 못 찾았다는 기록은 다시 물어 바로잡는다', async () => {
+    const st = await runtime.status('one');
+    const okFile = path.join(path.dirname(st.exe), '.ok.json');
+    fs.writeFileSync(okFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(okFile, 'utf8')), devices: [{ name: 'CPU', description: 'x' }] }));
+    assert.strictEqual((await runtime.status('one')).gpuMissing, true);
+    // 장치 목록을 물으면 "CUDA0<탭>…" 이라고 답하는 엔진(node 로 흉내)
+    fs.copyFileSync(process.execPath, st.exe);
+    SPEC.one.listDevices = ['-e', "console.log('CPU\\tx')"];
+    assert.deepStrictEqual([await runtime.recheckGpu('one'), (await runtime.status('one')).gpuMissing], [false, true]);
+    SPEC.one.listDevices = ['-e', "console.log('CPU\\tx\\nCUDA0\\tNVIDIA')"];
+    assert.deepStrictEqual([await runtime.recheckGpu('one'), (await runtime.status('one')).gpuMissing], [true, false]);
+    assert.strictEqual(await runtime.recheckGpu('one'), false, '찾은 뒤에는 다시 묻지 않는다');
+    delete SPEC.one.listDevices;
+    await runtime.install('one', { force: true });
+  });
+
   await T.test('받다가 중지하면 오류로 남지 않고, 다시 하면 이어받는다', async () => {
     process.env.SLUAGENT_ENGINE_VARIANT = 'cpu';
     fs.rmSync(paths.enginesDir('one'), { recursive: true, force: true });
@@ -160,6 +187,29 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await runtime.install('one', {});
     assert.ok(rel.ranges.some((r) => /^bytes=\d+-$/.test(r) && r !== 'bytes=0-'), '이어받지 않고 처음부터 받았다');
     assert.strictEqual((await runtime.status('one')).state, 'ready');
+  });
+
+  await T.test('사용자가 취소하면 받던 것과 이번에 놓은 공용 런타임까지 지운다(있던 런타임은 남긴다)', async () => {
+    const { cancel } = require('../../src/main/abort');
+    const stopAt = async (phase, opt = {}) => {
+      const ctrl = new AbortController();
+      await assert.rejects(runtime.install('one', { ...opt, signal: ctrl.signal, onProgress: (p) => p.phase === phase && cancel(ctrl) }), (e) => e.name === 'AbortError');
+    };
+    const here = () => (fs.existsSync(paths.enginesDir('one')) ? fs.readdirSync(paths.enginesDir('one')) : []);
+    process.env.SLUAGENT_ENGINE_VARIANT = 'cpu';
+    fs.rmSync(paths.enginesDir('one'), { recursive: true, force: true });
+    rel.opts.slowMs = 5;
+    await stopAt('download');
+    rel.opts.slowMs = 0;
+    assert.deepStrictEqual(here(), [], '받던 조각이 남았다');
+    process.env.SLUAGENT_ENGINE_VARIANT = 'cuda12';
+    await stopAt('check');
+    assert.deepStrictEqual(here(), []);
+    assert.ok(fs.existsSync(paths.sharedDir('rt-1')), '다른 엔진이 쓰던 런타임을 지웠다');
+    fs.rmSync(paths.sharedDir('rt-1'), { recursive: true, force: true });
+    await stopAt('check');
+    assert.deepStrictEqual([here(), fs.existsSync(paths.sharedDir('rt-1'))], [[], false]);
+    process.env.SLUAGENT_ENGINE_VARIANT = 'cpu';
   });
 
   await T.test('체크섬이 다르면 설치하지 않는다', async () => {

@@ -2,10 +2,10 @@
 //   loraField({ get, set, highNoise }) → { el, render() }
 //     get() → [{ file, weight, highNoise }] (폼에 든 값)   set(list) → 폼에 넣고 저장
 //     highNoise: 두 단계로 그리는 모델(Wan 2.2 A14B)인가 — 맞으면 "앞 단계에" 표시를 고를 수 있다
-import { api, h, add, clear, icon, fmtBytes, timeAgo, toast, confirmDialog, modal } from './util.js';
+import { api, h, add, clear, patch, icon, fmtBytes, timeAgo, toast, confirmDialog, modal } from './util.js';
 import { store, refreshMediaLoras } from './app.js';
 
-export const LORA_MAX = 8;
+const LORA_MAX = 8;
 const M = () => store.media;
 const stemOf = (file) => String(file).replace(/\.[^.]+$/, '');
 const clampW = (v) => (Number.isFinite(Number(v)) && v !== '' ? Math.round(Math.min(4, Math.max(-4, Number(v))) * 100) / 100 : 1);
@@ -98,7 +98,6 @@ export function loraField({ get, set, highNoise = false }) {
 
   // ---------- 가져오기 · 고르기 창 ----------
   function openPicker() {
-    let close = () => {};
     let choose = null; // { repo, files: [{ path, size }] } — 저장소에 LoRA 가 여럿일 때
     let pull = null; // 받는 중인 상태
     let busy = false;
@@ -176,18 +175,18 @@ export function loraField({ get, set, highNoise = false }) {
     }
 
     function drawPull() {
-      clear(pullBox);
       hfBtn.disabled = busy || !!pull;
       fileBtn.disabled = busy || !!pull;
       if (pull) {
         const pct = Math.min(100, pull.percent || 0);
         const what = pull.phase === 'download' ? `받는 중 ${pct.toFixed(0)}%` + (pull.total ? ` · ${fmtBytes(pull.completed)} / ${fmtBytes(pull.total)}` : '') : pull.phase === 'verify' ? '받은 파일을 확인하는 중' : pull.phase === 'finalize' ? '마무리하는 중' : '저장소를 확인하는 중';
-        add(
+        patch(
           pullBox,
           h('div', { class: 'lora-pull-row' }, h('div', { class: 'grow' }, h('div', { class: 'lora-pull-text' }, what), h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: pct + '%' } }))), h('button', { class: 'btn small', type: 'button', 'data-act': 'lora-hf-cancel', onClick: () => api.media.cancelLoraImport().catch(() => {}) }, '취소'))
         );
         return;
       }
+      clear(pullBox);
       if (choose) {
         add(
           pullBox,
@@ -279,12 +278,11 @@ export function loraField({ get, set, highNoise = false }) {
         if (pullBox.isConnected) drawPull();
       })
       .catch(() => {});
-    modal({ title: 'LoRA', body, width: 620, cls: 'lora-modal', actions: [{ label: '닫기', value: false }], onOpen: (c) => (close = c) }).then(() => {
+    modal({ title: 'LoRA', body, width: 620, cls: 'lora-modal', actions: [{ label: '닫기', value: false }] }).then(() => {
       unsub();
-      if (typeof offPull === 'function') offPull();
+      offPull();
       render();
     });
-    void close;
   }
 
   render();

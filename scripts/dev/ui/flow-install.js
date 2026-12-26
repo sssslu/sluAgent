@@ -1,4 +1,4 @@
-// 화면 확인(가짜 Hugging Face 서버용): 추천 목록 → 설치 → 취소 → 다시 설치(이어받기) → 들어가기 → 대화 오류 안내 → 제거
+// 화면 확인(가짜 Hugging Face 서버용): 추천 목록 → 설치 → 취소(받던 파일을 지운다) → 다시 설치 → 들어가기 → 대화 오류 안내 → 제거
 //   node scripts/dev/cdp.js <port> evalfile scripts/dev/ui/flow-install.js
 // 실제 모델을 받지 않도록 mock-hf.js 에 붙은 앱(SLUAGENT_HF_BASE, 시험용 SLUAGENT_HOME)에서만 돌린다.
 (async () => {
@@ -42,7 +42,7 @@
   await until(() => toasts().some((t) => /취소했습니다/.test(t)), 8000);
   out.afterCancel = { pullGone: !document.querySelector('.pull'), toasts: toasts().filter((t) => /취소/.test(t)) };
 
-  // 다시 설치: 받던 데서 이어받고 끝까지
+  // 다시 설치: 처음부터 끝까지
   await w(600);
   const rec2 = [...document.querySelectorAll('.rec')].find((r) => r.querySelector('.rec-name').title.startsWith(name));
   btn(rec2, '설치').click();

@@ -6,11 +6,7 @@ const path = require('path');
 const paths = require('./paths');
 const store = require('./store');
 const hf = require('./hf');
-const { fetchFile } = require('./fetchfile');
-
-const SPARE_BYTES = 1024 ** 3; // 받고 나서도 이만큼은 남아야 한다
-
-const gb = (n) => (n / 1e9).toFixed(1) + 'GB';
+const { fetchFile, checkSpace, oneAtATime } = require('./fetchfile');
 
 async function pull(name, onProgress = () => {}, signal) {
   if (await store.has(name)) return true;
@@ -19,8 +15,11 @@ async function pull(name, onProgress = () => {}, signal) {
   }
   const tell = (phase, completed, total) => onProgress({ phase, status: phase, total, completed, percent: total ? (completed / total) * 100 : 0 });
   tell('prepare', 0, 0);
-  const f = await hf.resolve(name);
-  if (signal && signal.aborted) throw Object.assign(new Error('취소됨'), { name: 'AbortError' });
+  const f = await hf.resolve(name, signal);
+  return oneAtATime(f.sha256 || f.url, signal, () => install(name, f, tell, signal));
+}
+
+async function install(name, f, tell, signal) {
   const source = { kind: 'hf', repo: f.repo, file: f.file, revision: f.revision };
 
   // 같은 내용의 파일이 이미 있으면 받지 않고 연결만 한다(다른 이름으로 설치했거나, Ollama 저장소에 있는 경우)
@@ -44,17 +43,7 @@ async function pull(name, onProgress = () => {}, signal) {
     ready = !!f.sha256 && (await fsp.stat(dest)).size === f.size;
   } catch {}
   if (!ready) {
-    let have = 0;
-    try {
-      have = (await fsp.stat(dest + '.part')).size;
-    } catch {}
-    try {
-      const st = await fsp.statfs(dir);
-      const free = Number(st.bavail) * Number(st.bsize);
-      if (free < f.size - have + SPARE_BYTES) throw new Error(`디스크 공간이 부족합니다. 필요 ${gb(f.size - have)} + 여유 1GB, 남은 공간 ${gb(free)}.`);
-    } catch (e) {
-      if (/디스크 공간/.test(e.message)) throw e;
-    }
+    await checkSpace(dir, [{ dest, size: f.size }]);
     await fetchFile({ url: f.url, dest, size: f.size, sha256: f.sha256, signal, onProgress: (p) => tell(p.phase, p.completed, f.size) });
   }
   tell('finalize', f.size, f.size);

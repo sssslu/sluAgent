@@ -1,13 +1,13 @@
-import { api, h, clear, icon, fmtBytes, fmtCount, fmtCtx, timeAgo, toast, confirmDialog, modal, normName } from './util.js';
+import { api, h, clear, patch, icon, fmtBytes, fmtCount, fmtCtx, timeAgo, toast, confirmDialog, modal, normName } from './util.js';
 import { store, navigate, refreshInstalled, installModel, cancelInstall, installEngine, dismissPullError } from './app.js';
 import { openAppSettings, openImportDialog } from './appsettings.js';
 import { vramGB, ramGB, gpuShort, hwSummary } from './hw.js';
 import { kindTabs } from './kinds.js';
+import { engineProgressBanner } from './studio-common.js';
 
 const Fit = window.Fit; // shared/fit.js — 메인 프로세스와 같은 계산
 const Facets = window.Facets; // shared/facets.js — 순위표 필터의 규칙
 const GiB = 1024 ** 3;
-const ENGINE_PHASE = { download: '내려받는 중', verify: '받은 파일 확인 중', extract: '압축 푸는 중', check: '실행 확인 중' };
 
 // 고른 양자화 파일이 메모리에 어떻게 들어가는지(shared/fit.js 의 fitOf 결과)
 const FIT = {
@@ -102,28 +102,12 @@ export function mountHome(root) {
 
   // 엔진 파일 설치 안내·진행, 그리고 Ollama 를 쓰던 PC 라면 모델 가져오기 제안
   function renderBanner() {
-    clear(banner);
     const b = store.backend;
-    if (!b.checked) return;
     const e = b.engine || {};
     const p = store.engineProgress || (e.state === 'installing' ? e : null);
-    if (p) {
-      const pct = Math.max(0, Math.min(100, p.percent || 0));
-      banner.appendChild(
-        h(
-          'div',
-          { class: 'banner info' },
-          h(
-            'div',
-            { class: 'banner-grow' },
-            h('div', null, h('strong', null, '엔진을 설치하는 중입니다. '), `${ENGINE_PHASE[p.phase] || '준비 중'} · ${pct.toFixed(0)}%` + (p.total ? ` · ${fmtBytes(p.completed)} / ${fmtBytes(p.total)}` : '')),
-            h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: pct + '%' } }))
-          ),
-          h('button', { class: 'btn', onClick: () => api.engine.cancel().catch(() => {}) }, '취소')
-        )
-      );
-      return;
-    }
+    if (b.checked && p) return void patch(banner, engineProgressBanner(p, () => api.engine.cancel()));
+    clear(banner);
+    if (!b.checked) return;
     if (!b.canChat) {
       banner.appendChild(
         h(
@@ -371,7 +355,7 @@ export function mountHome(root) {
     for (const m of list) {
       const sc = store.sessionCounts[m.name];
       const rank = rankOf.get(normName(m.name));
-      const meta = [m.parameterSize, m.quantization, m.remote ? '클라우드' : fmtBytes(m.size)].filter(Boolean).join(' · ');
+      const meta = [m.parameterSize, m.quantization, fmtBytes(m.size)].filter(Boolean).join(' · ');
       grid.appendChild(
         h(
           'div',

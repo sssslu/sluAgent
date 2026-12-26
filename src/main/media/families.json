@@ -400,6 +400,22 @@
       20,
       40
     ],
+    "fast": {
+      "steps": 4,
+      "cfg": 1,
+      "repo": "lightx2v/Qwen-Image-Edit-2511-Lightning",
+      "path": "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+      "size": 849608296,
+      "sha256": "22226e8d05d354bb356627d428809f5afd7819399b077238a2b70a82883a904f"
+    },
+    "olds": [
+      {
+        "quant": "Q4_K_M",
+        "path": "qwen-image-edit-2511-Q4_K_M.gguf",
+        "size": 13244758624,
+        "sha256": "8677bac90627adbbc11efab87b1870e701c4eb3689ee865a3de8ab81b705a723"
+      }
+    ],
     "pick": {
       "order": 3,
       "use": "그림 고치기",

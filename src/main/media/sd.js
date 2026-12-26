@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { abortError } = require('../abort');
 const paths = require('./paths');
 const runtime = require('./runtime');
 const proc = require('./proc');
@@ -14,7 +15,7 @@ const { request } = require('./http');
 // pollMs: 작업 상태를 읽는 간격(시험에서 줄인다)
 // lowVram(m): 이 모델이 그래픽카드 메모리에 한꺼번에 다 들어가지 않는가 — 그러면 엔진을 메모리를 아끼는 방식으로 띄운다
 const cfg = { idleSeconds: 300, pollMs: 400, lowVram: null };
-let srv = null; // { s, port, key, offload, formats }
+let srv = null; // { s, port, key, sig, offload, formats }
 let starting = null;
 let active = 0; // 만드는 중인 작업 수
 
@@ -37,8 +38,6 @@ function configure(next) {
   Object.assign(cfg, next);
 }
 
-const abortError = () => Object.assign(new Error('중지됨'), { name: 'AbortError' });
-
 // 엔진이 끝나며 남긴 로그에서 까닭을 찾는다
 function explainExit(log) {
   const tail = log.slice(-60).join('\n');
@@ -49,15 +48,16 @@ function explainExit(log) {
 
 // offload: 가중치를 RAM 에 두고 쓸 때만 그래픽카드에 올린다(--offload-to-cpu). 글 인코더 · 생성 모델 · VAE 가 번갈아 올라가므로
 //   전부 합친 것이 VRAM 보다 큰 모델도 돈다. 대신 만들 때마다 다시 올리느라 조금 느리다 — 그래서 다 들어가는 모델에는 쓰지 않는다.
-//   서버를 띄울 때만 정할 수 있어서, 방식이 바뀌면 서버를 다시 띄운다(모델 없이 뜨므로 금방이다).
+//   서버를 띄울 때만 정할 수 있어서, 방식이 바뀌면(엔진 종류 · 쉬면 내리는 시간도) 서버를 다시 띄운다(모델 없이 뜨므로 금방이다).
 async function ensure(signal, { offload = false } = {}) {
   if (starting) await starting.catch(() => {});
-  if (srv && !srv.s.exited && srv.offload !== !!offload) await stop();
+  const st = await runtime.status('sd');
+  if (st.state !== 'ready') throw Object.assign(new Error('이미지 · 영상 엔진이 아직 설치되지 않았습니다.'), { code: 'no-engine' });
+  const sig = JSON.stringify([st.exe, !!offload, cfg.idleSeconds]);
+  if (srv && !srv.s.exited && srv.sig !== sig) await stop();
   if (srv && !srv.s.exited) return srv;
   if (starting) return starting;
   starting = (async () => {
-    const st = await runtime.status('sd');
-    if (st.state !== 'ready') throw Object.assign(new Error('이미지 · 영상 엔진이 아직 설치되지 않았습니다.'), { code: 'no-engine' });
     const root = paths.ensure(paths.root());
     paths.ensure(paths.modelsDir('sd'));
     paths.ensure(paths.runDir());
@@ -66,7 +66,7 @@ async function ensure(signal, { offload = false } = {}) {
     const keyFile = path.join(paths.runDir(), 'sd-key.txt');
     fs.writeFileSync(keyFile, key + '\n', { mode: 0o600 });
     const args = ['--model-dir', 'models/sd', '--listen-ip', '127.0.0.1', '--listen-port', String(port), '--api-key-file', 'run/sd-key.txt', '--output-dir', 'run/sd-out', '--no-media-view', '--weight-residency-ttl', String(cfg.idleSeconds > 0 ? Math.round(cfg.idleSeconds) : -1), ...(offload ? ['--offload-to-cpu'] : [])];
-    const mine = { s: null, port, key, offload: !!offload, formats: null };
+    const mine = { s: null, port, key, sig, offload: !!offload, formats: null };
     mine.s = await proc.start({
       id: 'sd',
       exe: st.exe,
@@ -167,7 +167,6 @@ function buildBody(m, p, opt = {}) {
   if (p.sampler) sample.sample_method = p.sampler;
   if (p.scheduler) sample.scheduler = p.scheduler;
   if (p.flowShift !== null && p.flowShift !== undefined) sample.flow_shift = p.flowShift;
-  if (p.guidance !== null && p.guidance !== undefined) sample.guidance.distilled_guidance = p.guidance;
   const body = {
     model: { recipe: m.recipe, models: m.slots },
     prompt: p.prompt,
@@ -182,7 +181,8 @@ function buildBody(m, p, opt = {}) {
     body.preview_interval = Math.max(1, Math.round(p.steps / 12));
   }
   // LoRA: 프롬프트의 <lora:…> 는 엔진이 읽지 않는다. path 는 loras 폴더 기준 상대 경로.
-  if (p.loras && p.loras.length) body.lora = p.loras.map((l) => (l.highNoise ? { path: l.rel, multiplier: l.weight, is_high_noise: true } : { path: l.rel, multiplier: l.weight }));
+  const loras = [...(p.loras || []), ...(p.fastLora ? [p.fastLora] : [])];
+  if (loras.length) body.lora = loras.map((l) => (l.highNoise ? { path: l.rel, multiplier: l.weight, is_high_noise: true } : { path: l.rel, multiplier: l.weight }));
   if (p.kind === 'video') {
     body.video_frames = p.frames;
     body.fps = p.fps;
@@ -194,7 +194,7 @@ function buildBody(m, p, opt = {}) {
     // 메모리가 빠듯하면 VAE 를 조각내어 푼다(마지막 단계에서 메모리가 모자라 다 만든 것을 버리지 않게)
     if (opt.tiling) body.vae_tiling_params = { enabled: true };
   } else {
-    body.batch_count = p.count || 1;
+    body.batch_count = 1; // 여러 장은 대기열이 한 장씩 이어서 만든다: 한 장이 끝날 때마다 저장되고, 멈춰도 만든 것은 남는다
     body.output_format = 'png';
     if (p.refImages && p.refImages.length) body.ref_images = p.refImages.map(b64); // 그림 고치기
     else if (p.initImage) {
@@ -206,42 +206,32 @@ function buildBody(m, p, opt = {}) {
 }
 
 // 진행 상태 → 0~100. 단계마다 걸리는 시간이 달라 어림으로 나눈다(그리는 단계가 대부분이다).
-function percentOf(pr, count) {
+function percentOf(pr) {
   const frac = pr && pr.total ? Math.min(1, (pr.completed || 0) / pr.total) : 0;
-  const pass = Math.max(1, (pr && pr.pass) || 1);
   const within = (lo, hi) => lo + (hi - lo) * frac;
-  let one;
   switch (pr && pr.stage) {
     case 'loading':
-      one = within(0, 8);
-      break;
+      return within(0, 8);
     case 'conditioning':
     case 'vae_encode':
-      one = 10;
-      break;
+      return 10;
     case 'sampling':
-      one = within(12, 90);
-      break;
+      return within(12, 90);
     case 'vae_decode':
     case 'audio_decode':
-      one = 93;
-      break;
+      return 93;
     case 'upscaling':
     case 'adetailer':
-      one = 96;
-      break;
+      return 96;
     case 'encoding':
-      one = 99;
-      break;
+      return 99;
     default:
-      one = 0;
+      return 0;
   }
-  const n = Math.max(1, count || 1);
-  return Math.min(99, ((Math.min(pass, n) - 1) * 100 + one) / n);
 }
 
 // 하나를 만든다. onProgress({ stage, text, step, steps, unit, percent, preview?(base64 PNG) })
-// → 이미지: { images: [Buffer], format: 'png' }   영상: { video: Buffer, format, mime, fps, frames }
+// → 이미지: { image: Buffer, format: 'png' }   영상: { video: Buffer, format, fps, frames }
 async function generate(m, p, { onProgress, signal } = {}) {
   active++;
   try {
@@ -291,17 +281,17 @@ async function generate(m, p, { onProgress, signal } = {}) {
         const r = j.result || {};
         if (p.kind === 'video') {
           if (!r.b64_json) throw new Error('엔진이 영상을 돌려주지 않았습니다.');
-          return { video: Buffer.from(r.b64_json, 'base64'), format: r.output_format || format || 'webm', mime: r.mime_type || '', fps: r.fps || p.fps, frames: r.frame_count || p.frames };
+          return { video: Buffer.from(r.b64_json, 'base64'), format: r.output_format || format || 'webm', fps: r.fps || p.fps, frames: r.frame_count || p.frames };
         }
-        const images = (r.images || []).filter((i) => i && i.b64_json).map((i) => Buffer.from(i.b64_json, 'base64'));
-        if (!images.length) throw new Error('엔진이 이미지를 돌려주지 않았습니다.');
-        return { images, format: r.output_format || 'png' };
+        const pic = (r.images || []).find((i) => i && i.b64_json);
+        if (!pic) throw new Error('엔진이 이미지를 돌려주지 않았습니다.');
+        return { image: Buffer.from(pic.b64_json, 'base64'), format: r.output_format || 'png' };
       }
       if (j.status === 'cancelled') throw abortError();
       if (j.status === 'failed') throw new Error(explainFail(j.error, s.s.log));
       const pr = j.progress || {};
       const stage = j.status === 'queued' ? 'queued' : pr.stage || 'waiting';
-      const ev = { stage, text: STAGE[stage] || '만드는 중', step: pr.completed || 0, steps: pr.total || 0, unit: pr.unit || '', percent: percentOf(pr, p.kind === 'video' ? 1 : p.count) };
+      const ev = { stage, text: STAGE[stage] || '만드는 중', step: pr.completed || 0, steps: pr.total || 0, unit: pr.unit || '', percent: percentOf(pr) };
       const pv = j.preview;
       if (pv && pv.b64_json) {
         const key = `${pv.pass}:${pv.step}`;

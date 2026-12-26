@@ -1,29 +1,29 @@
 // 미디어 모델 설치: 필요한 파일들을 Hugging Face 에서 받아(이어받기 · sha256 확인) 모델 폴더에 놓고 기록을 남긴다.
 //   plan: { id, kind, engine, family, name, quant, license, files: [{ repo, path, rel, slot? }], …기록에 그대로 넣을 것(recipe, slots, pkg 등) }
 // 이미 있는 파일(다른 모델이 받아 둔 글 인코더 · VAE)은 다시 받지 않는다.
+// 받다가 취소하면 받던 조각과, 이 모델만 쓰려고 이미 다 받아 둔 파일까지 지운다.
+// 다른 프로그램의 폴더에서 찾아 둔 파일(adopt.js — files[].src)은 받지 않고, 같은 파일인지 확인해서 가져온다.
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const hf = require('../engine/hf');
-const { fetchFile, sha256File, renameRetry } = require('../engine/fetchfile');
+const { abortError, cancelled } = require('../abort');
+const { fetchFile, dropPartial, sha256File, copyFile, canLink, renameRetry, checkSpace } = require('../engine/fetchfile');
 const paths = require('./paths');
 const store = require('./store');
 const catalog = require('./catalog');
 
-const SPARE_BYTES = 1024 ** 3;
-const gb = (n) => (n / 1024 ** 3).toFixed(1) + 'GB';
-const dirOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 const fileLocks = new Map(); // 받는 중인 파일(엔진:rel) -> Promise. 두 설치가 같은 파일을 동시에 받지 않게 한다
-
-const abortError = () => Object.assign(new Error('중지됨'), { name: 'AbortError' });
 
 // 이미지 · 영상 모델 파일이 놓일 곳: <분류>/<소유자>__<저장소>/<파일 이름>
 const sdRel = (category, repo, file) => `${category}/${repo.replace('/', '__')}/${file.slice(file.lastIndexOf('/') + 1)}`;
 
 // 목록 항목 + 양자화 → 설치 계획(이미지 · 영상)
-function sdPlan(item, quant) {
+//   local: { files: Map(rel → 이 PC 에 있는 파일), old: 저장소가 바뀌기 전의 생성 모델 파일 }
+function sdPlan(item, quant, local) {
   const q = String(quant || '').toUpperCase();
-  const files = catalog.plan(item, q).map((f) => ({ ...f, rel: sdRel(f.category, f.repo, f.path) }));
+  const files = catalog.plan(item, q, local && local.old).map((f) => ({ ...f, rel: sdRel(f.category, f.repo, f.path) }));
+  if (local) for (const f of files) if (local.files.has(f.rel)) f.src = local.files.get(f.rel);
   const slots = {};
   for (const f of files) slots[f.slot] = f.rel;
   return { id: `sd/${item.id}/${q}`, kind: item.kind, engine: 'sd', family: item.id, name: item.name, quant: q, license: item.license || '', recipe: item.recipe, slots, files };
@@ -32,10 +32,32 @@ function sdPlan(item, quant) {
 async function resolveFile(look, f) {
   const r = await look.repo(f.repo);
   if (r.gated) throw new Error(`Hugging Face 에 로그인해 약관에 동의해야 받을 수 있는 저장소입니다: ${f.repo}`);
-  const hit = (await look.dir(f.repo, dirOf(f.path))).find((g) => g.path === f.path);
+  const hit = (await look.dir(f.repo, catalog.dirOf(f.path))).find((g) => g.path === f.path);
   if (!hit || !hit.size) throw new Error(`파일을 찾을 수 없습니다: ${f.repo}/${f.path}`);
-  const url = `${hf.base()}/${f.repo}/resolve/${r.revision}/${f.path.split('/').map(encodeURIComponent).join('/')}`;
-  return { ...f, size: hit.size, sha256: hit.sha256, revision: r.revision, url };
+  return { ...f, size: hit.size, sha256: hit.sha256, revision: r.revision, url: hf.fileUrl(f.repo, r.revision, f.path) };
+}
+
+// 이 PC 에 있는 파일(f.src)을 가져온다: 같은 파일인지 확인한 뒤 하드링크로 잇거나 복사한다. tell(단계, 0~1)
+async function bring(f, dest, tell, signal) {
+  const link = canLink(f.src, path.dirname(dest));
+  const got = await sha256File(f.src, (n) => tell('check', (n / f.size) * (link ? 1 : 0.5)), signal);
+  if (got !== f.sha256) throw new Error(`가진 파일이 이 모델의 것과 다릅니다: ${path.basename(f.src)}. 목록에서 [설치]를 눌러 새로 받으세요.`);
+  await fsp.rm(dest, { force: true });
+  if (link && (await fsp.link(f.src, dest).then(() => true, () => false))) return;
+  const half = dest + COPYING;
+  try {
+    await copyFile(f.src, half, { signal, onProgress: (n) => tell('copy', 0.5 + (n / f.size) * 0.5) });
+    await renameRetry(half, dest);
+  } catch (e) {
+    await fsp.rm(half, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+const COPYING = '.copying';
+
+// 복사하다가 앱이 꺼지면 남는 파일을 치운다(앱 시작 때 한 번). 복사는 이어서 하지 않고 처음부터 다시 한다
+async function cleanupStale() {
+  for (const n of await fsp.readdir(paths.downloadsDir()).catch(() => [])) if (n.endsWith(COPYING)) await fsp.rm(path.join(paths.downloadsDir(), n), { force: true }).catch(() => {});
 }
 
 // 그 자리에 온전한 파일이 이미 있는가
@@ -52,15 +74,29 @@ async function present(engine, f, signal) {
   return (await sha256File(abs, null, signal)) === f.sha256;
 }
 
-// onProgress({ id, phase: 'prepare'|'download'|'verify'|'finalize', file, index, count, completed, total, percent })
-async function run(plan, onProgress, signal) {
+// onProgress({ id, phase: 'prepare'|'download'|'verify'|'check'|'copy'|'finalize', file, index, count, completed, total, percent })
+// wanted(): 지금 받는 중인 다른 모델들이 쓸 파일(rel) — 취소해도 남긴다
+async function run(plan, onProgress, signal, wanted = () => []) {
+  try {
+    return await install(plan, onProgress, signal, wanted);
+  } catch (e) {
+    if (cancelled(signal)) {
+      const keep = wanted();
+      for (const f of plan.files) if (!keep.includes(f.rel)) await dropPartial(tmpOf(paths.downloadsDir(), plan.engine, f));
+      await store.removeUnlisted(plan.engine, plan.files.map((f) => f.rel), keep);
+    }
+    throw e;
+  }
+}
+
+async function install(plan, onProgress, signal, wanted) {
   const tell = (p) => onProgress && onProgress({ id: plan.id, ...p });
   tell({ phase: 'prepare', file: '', index: 0, count: plan.files.length, completed: 0, total: 0, percent: 0 });
   const look = catalog.lookup();
   const files = [];
   for (const f of plan.files) {
     if (signal && signal.aborted) throw abortError();
-    files.push(await resolveFile(look, f));
+    files.push(f.src ? f : await resolveFile(look, f));
   }
   const total = files.reduce((n, f) => n + f.size, 0);
   const root = paths.ensure(paths.modelsDir(plan.engine));
@@ -73,21 +109,7 @@ async function run(plan, onProgress, signal) {
     if (!(await present(plan.engine, f, signal))) missing.push(f);
   }
   const need = missing.reduce((n, f) => n + f.size, 0);
-  if (need) {
-    try {
-      const st = await fsp.statfs(root);
-      const free = Number(st.bavail) * Number(st.bsize);
-      let have = 0; // 이어받을 수 있는 만큼은 이미 디스크에 있다
-      for (const f of missing) {
-        try {
-          have += (await fsp.stat(tmpOf(dl, plan.engine, f) + '.part')).size;
-        } catch {}
-      }
-      if (free < need - have + SPARE_BYTES) throw new Error(`디스크 공간이 부족합니다. 필요 ${gb(need - have)} + 여유 1GB, 남은 공간 ${gb(free)}.`);
-    } catch (e) {
-      if (/디스크 공간/.test(e.message)) throw e;
-    }
-  }
+  if (need) await checkSpace(root, missing.filter((f) => !f.src || !canLink(f.src, root)).map((f) => ({ dest: tmpOf(dl, plan.engine, f), size: f.size })));
 
   let done = total - need; // 이미 있는 파일은 끝난 것으로 센다
   let index = 0;
@@ -104,16 +126,12 @@ async function run(plan, onProgress, signal) {
       done += f.size;
       continue;
     }
+    // got: 이 파일 가운데 끝난 바이트
+    const at = (phase, got) => tell({ phase, file: f.path, index, count: missing.length, completed: done + got, total, percent: total ? ((done + got) / total) * 100 : 0 });
     const job = (async () => {
       const tmp = tmpOf(dl, plan.engine, f);
-      await fetchFile({
-        url: f.url,
-        dest: tmp,
-        size: f.size,
-        sha256: f.sha256,
-        signal,
-        onProgress: (p) => tell({ phase: p.phase, file: f.path, index, count: missing.length, completed: done + (p.phase === 'download' ? p.completed : f.size), total, percent: total ? ((done + (p.phase === 'download' ? p.completed : f.size)) / total) * 100 : 0 }),
-      });
+      if (f.src) await bring(f, tmp, (phase, part) => at(phase, Math.round(f.size * part)), signal);
+      else await fetchFile({ url: f.url, dest: tmp, size: f.size, sha256: f.sha256, signal, keep: () => wanted().includes(f.rel), onProgress: (p) => at(p.phase, p.phase === 'download' ? p.completed : f.size) });
       const abs = store.absOf(plan.engine, f.rel);
       await fsp.mkdir(path.dirname(abs), { recursive: true });
       await fsp.rm(abs, { force: true });
@@ -129,7 +147,7 @@ async function run(plan, onProgress, signal) {
   }
   tell({ phase: 'finalize', file: '', index: missing.length, count: missing.length, completed: total, total, percent: 100 });
   const { files: _drop, ...rest } = plan;
-  return store.add({ ...rest, files: files.map((f) => ({ rel: f.rel, size: f.size, sha256: f.sha256, repo: f.repo, path: f.path, revision: f.revision })) });
+  return store.add({ ...rest, files: files.map((f) => ({ rel: f.rel, size: f.size, sha256: f.sha256, repo: f.repo, path: f.path, revision: f.revision || '' })) });
 }
 
 // 받는 중인 파일의 임시 이름(같은 파일은 어느 모델을 설치하든 같은 이름이어야 이어받는다)
@@ -137,4 +155,4 @@ function tmpOf(dl, engine, f) {
   return path.join(dl, `${engine}-${f.rel.replace(/[^\w.-]+/g, '_')}`.slice(0, 180));
 }
 
-module.exports = { run, sdPlan, sdRel };
+module.exports = { run, sdPlan, cleanupStale };

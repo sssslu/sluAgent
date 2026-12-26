@@ -4,7 +4,6 @@
 // 이미지 · 영상 모델은 파일이 여러 개(생성 모델 + 글 인코더 + VAE)이고 엔진에 "레시피"를 알려 줘야 해서, 계열표에 적어 둔 것만 설치할 수 있다.
 // 목록은 userData\media-catalog.json 에 하루 동안 기억하고, 처음에는 앱에 넣어 둔 assets/media-seed.json 을 보여 준다.
 const fs = require('fs');
-const fsp = fs.promises;
 const path = require('path');
 const hf = require('../engine/hf');
 const families = require('./families.json');
@@ -15,6 +14,7 @@ const RECIPES = require('../../../assets/sd-recipes.json').recipes;
 const SEED_FILE = path.join(__dirname, '..', '..', '..', 'assets', 'media-seed.json');
 const VERSION = 4; // 4: 그림 고치기(edit)와 그 판의 점수 · 품질 단계(quality) · 제작자 추천(pick)  2: 항목에 순위 점수(score · scores), 목록에 arena(순위 자료를 받은 때 · 발표 날짜)  3: 소리가 붙는 영상(sound) · 고정 단계(limits.fixedSteps) · 참고 그림(r2v)
 const TTL_MS = 24 * 3600 * 1000;
+const RETRY_MS = 30 * 60 * 1000; // 일부를 확인하지 못한 목록은 하루를 기다리지 않고 곧 다시 해 본다
 
 let cacheFile = null;
 let memo = null; // { version, fetchedAt, items }
@@ -31,9 +31,7 @@ const recipeOf = (id) => RECIPES[id] || null;
 async function listDir(repo, revision, dir) {
   const sub = dir ? '/' + dir.split('/').map(encodeURIComponent).join('/') : '';
   const tree = await hf.getJson(`${hf.base()}/api/models/${repo}/tree/${revision}${sub}`, repo);
-  return (Array.isArray(tree) ? tree : [])
-    .filter((f) => f.type === 'file')
-    .map((f) => ({ path: f.path, size: (f.lfs && f.lfs.size) || f.size || 0, sha256: (f.lfs && f.lfs.oid) || '' }));
+  return hf.filesIn(tree);
 }
 
 // 저장소 하나의 정보를 한 번만 묻는다(같은 저장소를 여러 계열이 같이 쓴다)
@@ -100,10 +98,12 @@ const tasksOf = (f, recipe) => {
   return [...(f.noText ? [] : ['t2i']), ...(canEdit(f, recipe) ? ['edit'] : []), ...(feats.has('img2img') && !f.noText ? ['i2i'] : [])];
 };
 // 계열표에만 적혀 있는 것(파일을 확인하지 않아도 안다)
-const extrasOf = (f) => ({ quality: f.quality || null, english: !!f.english, pick: f.pick || null });
+//   fast: 몇 단계 만에 그리게 해 주는 LoRA — { steps, cfg, file: 파일 이름, spec: 받을 곳, size }
+const extrasOf = (f) => ({ quality: f.quality || null, english: !!f.english, pick: f.pick || null, fast: f.fast ? { steps: f.fast.steps, cfg: f.fast.cfg, file: baseOf(f.fast.path), spec: f.fast.repo + '/' + f.fast.path, size: f.fast.size } : null });
 
 // 계열 하나 → 목록 항목. 파일을 못 찾으면 unavailable 에 까닭을 적는다(목록에서는 설치 단추를 막는다).
-async function buildItem(f, look) {
+//   old: 지난번 항목, failed: 잠깐의 일로 확인하지 못한 까닭을 모으는 곳
+async function buildItem(f, look, old, failed) {
   const recipe = recipeOf(f.recipe);
   const feats = new Set((recipe && recipe.features) || []);
   const item = {
@@ -186,6 +186,12 @@ async function buildItem(f, look) {
     else if (!item.variants.length) item.unavailable = '받을 수 있는 파일을 찾지 못했습니다.';
   } catch (e) {
     item.unavailable = String(e.message || e);
+    if (e.transient) {
+      failed.push(item.unavailable);
+      // 저장소가 없어진 것이 아니라 이번에 못 물어본 것이다: 지난번에 확인한 파일 목록을 그대로 쓴다.
+      // 예전에는 저장소 하나가 요청을 한 번 거절하면, 그것을 쓰는 모델들이 다음 날까지 "받을 수 없음"으로 나왔다
+      if (old && old.variants.length) for (const k of ['variants', 'parts', 'partsBytes', 'downloads', 'updatedAt', 'unavailable']) item[k] = old[k];
+    }
   }
   return item;
 }
@@ -193,11 +199,15 @@ async function buildItem(f, look) {
 async function build({ log } = {}) {
   const look = lookup();
   const items = [];
+  const failed = [];
+  const prev = new Map(cached().items.map((i) => [i.id, i]));
   for (const f of families) {
     if (log) log(`${f.name} 확인 중…`);
-    items.push(await buildItem(f, look));
+    items.push(await buildItem(f, look, prev.get(f.id), failed));
   }
-  return { version: VERSION, fetchedAt: Date.now(), arena: await attachScores(items, { log }), items };
+  // failed: 이번에 확인하지 못한 계열이 있다(지난번 것으로 메웠다). all: 하나도 확인하지 못했다(인터넷이 안 됨)
+  const asked = families.filter((f) => recipeOf(f.recipe)).length;
+  return { version: VERSION, fetchedAt: Date.now(), arena: await attachScores(items, { log }), items, ...(failed.length ? { failed: { count: failed.length, all: failed.length === asked, why: failed[0] } } : {}) };
 }
 
 // 순위 점수를 붙인다. 순위 자료를 받지 못했으면 지난번에 붙여 둔 점수를 그대로 쓴다(목록은 그대로 쓸 수 있어야 한다).
@@ -237,10 +247,11 @@ function readJson(file) {
   }
 }
 
-// 계열표에서 빠진 항목은 버리고, 새로 생긴 계열은 아직 확인 전인 항목으로 넣는다
+// 계열표에서 빠진 항목은 버리고, 새로 생긴 계열은 아직 확인 전인 항목으로 넣는다. 계열표에만 적혀 있는 것은 늘 지금 것을 쓴다
 function reconcile(data) {
   const byId = new Map(data.items.map((i) => [i.id, i]));
-  const items = families.map((f) => byId.get(f.id) || { id: f.id, kind: f.kind, engine: 'sd', name: f.name, maker: f.maker || '', about: f.about || '', license: f.license || '', url: f.url || '', recipe: f.recipe, tasks: tasksOf(f, recipeOf(f.recipe)), ...extrasOf(f), features: [], defaults: defaultsOf(recipeOf(f.recipe), f.params), limits: { sizeMultiple: 8, maxRefs: 0, refTag: false, frameStep: 1, frameOffset: 0, fixedFps: 0, fixedSteps: 0 }, variants: [], parts: [], partsBytes: 0, sound: false, unavailable: '아직 확인하지 못했습니다. [새로 고침]을 눌러 주세요.' });
+  const known = (f) => byId.has(f.id) && { ...byId.get(f.id), ...extrasOf(f) };
+  const items = families.map((f) => known(f) || { id: f.id, kind: f.kind, engine: 'sd', name: f.name, maker: f.maker || '', about: f.about || '', license: f.license || '', url: f.url || '', recipe: f.recipe, tasks: tasksOf(f, recipeOf(f.recipe)), ...extrasOf(f), features: [], defaults: defaultsOf(recipeOf(f.recipe), f.params), limits: { sizeMultiple: 8, maxRefs: 0, refTag: false, frameStep: 1, frameOffset: 0, fixedFps: 0, fixedSteps: 0 }, variants: [], parts: [], partsBytes: 0, sound: false, unavailable: '아직 확인하지 못했습니다. [새로 고침]을 눌러 주세요.' });
   return { ...data, items };
 }
 
@@ -254,15 +265,14 @@ function cached() {
   return memo;
 }
 
-const isStale = (data) => !data || !data.fetchedAt || Date.now() - data.fetchedAt > TTL_MS;
+const isStale = (data) => !data || !data.fetchedAt || Date.now() - data.fetchedAt > (data.failed ? RETRY_MS : TTL_MS);
 
 // 새로 받는다. 한 계열도 확인하지 못했으면(인터넷이 안 됨) 예전 목록을 그대로 둔다.
 function refresh(opts = {}) {
   if (refreshing) return refreshing;
   refreshing = (async () => {
     const next = await build(opts);
-    const usable = next.items.some((i) => i.variants.length);
-    if (!usable && cached().items.some((i) => i.variants.length)) throw new Error(next.items[0] ? next.items[0].unavailable || '목록을 받지 못했습니다.' : '목록을 받지 못했습니다.');
+    if (next.failed && next.failed.all) throw new Error(next.failed.why);
     memo = next;
     if (cacheFile) await writeFileAtomic(cacheFile, JSON.stringify(next)).catch(() => {});
     return next;
@@ -276,8 +286,9 @@ const item = (id) => cached().items.find((i) => i.id === id) || null;
 const family = (id) => families.find((f) => f.id === id) || null;
 
 // 고른 양자화로 받아야 할 파일들. 크기 · sha256 은 설치할 때 Hugging Face 에 다시 물어 확정한다(여기 값은 표시용).
-function plan(it, quant) {
-  const v = it.variants.find((x) => x.quant === String(quant || '').toUpperCase());
+//   old: 저장소가 파일을 새로 올리기 전의 생성 모델 파일(이 PC 에 있는 것을 가져올 때)
+function plan(it, quant, old) {
+  const v = old || it.variants.find((x) => x.quant === String(quant || '').toUpperCase());
   if (!v) throw new Error(`이 모델에 ${quant} 파일이 없습니다.`);
   const f = family(it.id);
   const files = [{ slot: f.main.slot, category: f.main.category, repo: f.main.repo, path: v.path, size: v.size, sha256: v.sha256 }];
@@ -286,4 +297,4 @@ function plan(it, quant) {
   return files;
 }
 
-module.exports = { init, cached, isStale, refresh, build, item, family, plan, recipeOf, canEdit, visionSlot, listDir, lookup, defaultsOf, fixedStepsOf, TTL_MS, SEED_FILE, VERSION };
+module.exports = { init, cached, isStale, refresh, build, item, family, plan, recipeOf, visionSlot, lookup, dirOf, defaultsOf, fixedStepsOf, TTL_MS, SEED_FILE, VERSION };

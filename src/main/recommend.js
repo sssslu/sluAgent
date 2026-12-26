@@ -173,8 +173,7 @@ function matchArena(arena, cand) {
         if (!sibling || d < sibling.d - 0.01 || (Math.abs(d - sibling.d) <= 0.01 && e.ratings.overall < sibling.e.ratings.overall)) sibling = { e, d };
       }
     } else {
-      // 리더보드 이름에 크기가 없으면 "계열 최상위 사양" 점수로 보고, 후보가 그 계열의 최대 사양일 때만 인정
-      if (!cand.isLargest) continue;
+      // 리더보드 이름에 크기가 없으면 이름이 똑같을 때만 인정한다
       const ok = e.key === cand.k0 || e.key === cand.kFull || (e.key.endsWith(cand.k0) && ORG_PREFIX.test(e.key.slice(0, -cand.k0.length)));
       if (ok && (!best || (e.ratings.overall || 0) > (best.ratings.overall || 0))) best = e;
     }
@@ -250,6 +249,7 @@ async function fetchHF(log, { uncensored = false, prev = null, stat = { reused: 
   // 그래도 절반도 못 받았으면 이번 갱신은 실패로 친다. 받은 것만으로 만들면 모델이 한꺼번에 빠진 짧은 순위가
   // "방금 갱신한 순위"로 저장되어 다음 갱신 때까지 그대로 보인다 — 지난번 순위를 그대로 두는 편이 낫다.
   const got = lists.filter(Boolean).length;
+  if (stat) stat.missed = urls.length - got;
   if (got * 2 < urls.length) {
     throw new Error((got ? `Hugging Face 목록을 ${urls.length}개 가운데 ${got}개만 받았습니다` : 'Hugging Face 에 연결하지 못했습니다') + (lastErr ? ': ' + netWhy(lastErr) : ''));
   }
@@ -382,7 +382,7 @@ async function fetchHF(log, { uncensored = false, prev = null, stat = { reused: 
       url: `https://huggingface.co/${id}`,
       arch: c.m.gguf?.architecture || '',
       pop01: c.pop01,
-      match: { k0: sp.key, kFull: norm(baseName), sizeB: sp.size || Math.round(c.params), isLargest: true },
+      match: { k0: sp.key, kFull: norm(baseName), sizeB: sp.size || Math.round(c.params) },
       baseKey: norm(baseName),
       ...(uncensored ? { uncensored: true, original: baseName } : {}),
     };
@@ -451,8 +451,8 @@ async function build({ log, prevArena, prev } = {}) {
     sources.arena = { ok: false, error: String(a.reason?.message || a.reason), usedPrevious: !!arena };
   }
   const hfItems = h.status === 'fulfilled' ? h.value : [];
-  // reused: 파일 목록을 이번에 못 받아 지난번 양자화 목록을 그대로 쓴 모델 수
-  sources.hf = h.status === 'fulfilled' ? { ok: true, count: hfItems.length, reused: stat.reused } : { ok: false, error: String(h.reason?.message || h.reason) };
+  // reused: 파일 목록을 이번에 못 받아 지난번 양자화 목록을 그대로 쓴 모델 수, missed: 받지 못한 목록 수(순위가 짧을 수 있다)
+  sources.hf = h.status === 'fulfilled' ? { ok: true, count: hfItems.length, reused: stat.reused, missed: stat.missed } : { ok: false, error: String(h.reason?.message || h.reason) };
   if (!hfItems.length) {
     throw new Error(h.status === 'rejected' ? String(h.reason?.message || h.reason) : 'Hugging Face 에서 조건에 맞는 모델을 찾지 못했습니다');
   }
@@ -465,7 +465,7 @@ async function build({ log, prevArena, prev } = {}) {
   // 미검열(검열 해제 개조판) 목록: 같은 원본에서 나온 개조판은 점수 높은 둘까지만
   let uncensored;
   if (u.status === 'fulfilled') {
-    sources.uncensored = { ok: true, count: u.value.length, reused: statU.reused };
+    sources.uncensored = { ok: true, count: u.value.length, reused: statU.reused, missed: statU.missed };
     // 한 사람이 올린 비슷한 변형으로 목록이 채워지지 않게 제작자당 셋까지만
     const seenCount = new Map();
     const under = (key, max) => {
@@ -528,7 +528,7 @@ async function cached() {
 function isStale(data) {
   if (!data || data.seed) return true;
   // 받지 못한 소스가 있던 갱신(지난번 점수·목록으로 메운 것)은 6시간을 기다리지 않고 곧 다시 해 본다
-  const partial = !!data.sources && Object.values(data.sources).some((s) => s && s.ok === false);
+  const partial = !!data.sources && Object.values(data.sources).some((s) => s && (s.ok === false || s.missed > 0));
   return Date.now() - (data.updatedAt || 0) > (partial ? RETRY_MS : TTL_MS);
 }
 

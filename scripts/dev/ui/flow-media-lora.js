@@ -56,10 +56,10 @@
     await w(150);
   };
   const waitJob = async (ms = 60000) => {
-    await until(() => window.api && go() && /중지/.test(go().textContent), 5000);
-    await until(() => go() && !/중지/.test(go().textContent), ms);
+    await until(() => $('.now-run'), 5000);
+    await until(() => go() && !$('.now-run'), ms);
     await w(400);
-    return window.api.media.job();
+    return (await window.api.media.state()).job;
   };
   const install = async (fam, kind) => {
     $(`.kind-tabs [data-kind=${kind}]`).click();
@@ -174,7 +174,7 @@
   check('고른 LoRA 의 파일이 없어지면 "파일 없음"으로 알린다', !!$('.lora-row.gone') && /파일 없음/.test(text($('.lora-row.gone'))), text(fld()));
   go().click();
   await until(() => toasts().some((t) => /LoRA 파일이 없습니다: watercolor style\.safetensors/.test(t)), 5000);
-  check('없는 LoRA 로는 시작하지 않고 까닭을 알린다', toasts().some((t) => /LoRA 파일이 없습니다: watercolor style\.safetensors/.test(t)) && !/중지/.test(go().textContent), toasts());
+  check('없는 LoRA 로는 시작하지 않고 까닭을 알린다', toasts().some((t) => /LoRA 파일이 없습니다: watercolor style\.safetensors/.test(t)) && !$('.now-run'), toasts());
   $('.lora-row [data-act=lora-drop]').click();
   await w(200);
 

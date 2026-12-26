@@ -11,7 +11,7 @@ const paths = require('./paths');
 const gguf = require('./gguf');
 const caps = require('./caps');
 const { writeFileAtomic } = require('../atomic');
-const { renameRetry } = require('./fetchfile');
+const { renameRetry, copyFile } = require('./fetchfile');
 
 const MODEL_FILE = 'model.gguf';
 const VISION_FILE = 'mmproj.gguf'; // 그림을 읽는 추가 파일(vision.js 가 받아 넣는다). 없으면 글만 주고받는다
@@ -86,7 +86,6 @@ async function list() {
       parameterSize: m.meta?.parameterSize || '',
       quantization: m.meta?.quantization || '',
       format: 'gguf',
-      remote: false,
       missing,
     });
   }
@@ -190,6 +189,7 @@ async function add({ name, srcPath, mode = 'hardlink', fallback = 'reference', s
   await fsp.rm(dir, { recursive: true, force: true });
   await fsp.mkdir(dir, { recursive: true });
   const dest = path.join(dir, MODEL_FILE);
+  const copy = () => copyFile(srcPath, dest, { onProgress: (completed) => onProgress && onProgress({ completed, total: st.size }) });
   let link = mode;
   let moved = false;
   try {
@@ -199,14 +199,14 @@ async function add({ name, srcPath, mode = 'hardlink', fallback = 'reference', s
       } catch (e) {
         // 다른 드라이브(EXDEV), 권한(EPERM), 지원 안 함 → 정해 둔 다른 방식으로
         if (fallback === 'copy') {
-          await copyWithProgress(srcPath, dest, st.size, onProgress);
+          await copy();
           link = 'copy';
         } else {
           link = 'reference';
         }
       }
     } else if (mode === 'copy') {
-      await copyWithProgress(srcPath, dest, st.size, onProgress);
+      await copy();
     } else if (mode === 'move') {
       // 방금 다 받은 큰 파일은 백신이 잠깐 잡고 있을 수 있다: 몇 번 다시 해 본다
       await renameRetry(srcPath, dest);
@@ -224,22 +224,6 @@ async function add({ name, srcPath, mode = 'hardlink', fallback = 'reference', s
     await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
     throw e;
   }
-}
-
-function copyWithProgress(src, dest, total, onProgress) {
-  return new Promise((resolve, reject) => {
-    let done = 0;
-    const rs = fs.createReadStream(src, { highWaterMark: 4 << 20 });
-    const ws = fs.createWriteStream(dest, { flags: 'wx' });
-    rs.on('data', (b) => {
-      done += b.length;
-      if (onProgress) onProgress({ completed: done, total });
-    });
-    rs.on('error', reject);
-    ws.on('error', reject);
-    ws.on('finish', resolve);
-    rs.pipe(ws);
-  });
 }
 
 async function remove(name) {

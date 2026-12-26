@@ -18,6 +18,9 @@ export const engineOf = (id) => {
   return k ? k.engine : null;
 };
 
+// 엔진 파일을 받는 단계
+export const ENGINE_PHASE = { download: '내려받는 중', verify: '받은 파일 확인 중', extract: '압축 푸는 중', check: '실행 확인 중' };
+
 // 엔진 이름(상태 표시용)
 export const ENGINE_NAME = { sd: 'stable-diffusion.cpp', audio: 'audio.cpp' };
 

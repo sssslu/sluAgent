@@ -21,14 +21,14 @@
     return Math.max(0.8, Math.min(4, (px / (1024 * 1024)) * 2.2)) * GiB;
   }
 
-  // 고른 양자화로 필요한 양: main = 그릴 때 그래픽카드에 올라가야 하는 가장 큰 덩어리, all = 파일 전부
+  // 고른 양자화로 필요한 양: main = 한 번에 그래픽카드에 올라가야 하는 가장 큰 덩어리(생성 모델, 또는 그보다 큰 글 인코더), all = 파일 전부
   function need(item, variant) {
     const more = (variant && variant.more) || [];
     const sizes = [(variant && variant.size) || 0, ...more.map((m) => m.size || 0)];
-    const main = Math.max(...sizes); // 생성 모델이 둘인 계열(Wan 2.2 A14B)은 번갈아 쓴다고 본다
-    const parts = ((item && item.parts) || []).reduce((n, p) => n + (p.size || 0), 0);
-    const all = sizes.reduce((a, b) => a + b, 0) + parts;
-    return { main, parts, all, work: workBytes(item), download: all };
+    const parts = ((item && item.parts) || []).map((p) => p.size || 0);
+    const gen = Math.max(...sizes); // 생성 모델이 둘인 계열(Wan 2.2 A14B)은 번갈아 쓴다고 본다
+    const all = [...sizes, ...parts].reduce((a, b) => a + b, 0);
+    return { gen, part: Math.max(0, ...parts), all, work: workBytes(item) };
   }
 
   // 다른 프로그램과 엔진 몫을 뺀, 모델이 쓸 수 있는 VRAM
@@ -51,7 +51,8 @@
     }
     const vram = usableVram(budget.vramBytes);
     if (n.all * 1.05 + n.work <= vram) return 'gpu';
-    if (n.main * 1.05 + n.work <= vram && n.all * 1.1 <= vram + ram) return 'tight';
+    // 글 인코더도 쓸 때는 통째로 올라간다. 그릴 때의 작업 메모리는 그때 필요 없다
+    if (n.gen * 1.05 + n.work <= vram && n.part * 1.05 <= vram && n.all * 1.1 <= vram + ram) return 'tight';
     if (n.all * 1.1 + n.work <= vram + ram) return 'partial';
     return 'no';
   }

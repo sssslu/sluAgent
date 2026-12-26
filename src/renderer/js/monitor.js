@@ -1,9 +1,6 @@
 import { api, h, clear, icon, fmtMem, fmtBytes, fmtCtx, toast } from './util.js';
 import { store } from './app.js';
 
-// 리소스 표에서 엔진 프로세스를 부르는 이름
-const engineLabel = () => '엔진';
-
 const HISTORY = 60; // 2초 간격 × 60 = 최근 2분
 
 function spark() {
@@ -92,7 +89,7 @@ export function createMonitor({ model: first }) {
   const el = h(
     'aside',
     { class: 'monitor' },
-    h('div', { class: 'mon-head' }, icon('cpu', 15), '리소스', h('span', { class: 'mon-hint' }, '이 프로그램 + ' + engineLabel())),
+    h('div', { class: 'mon-head' }, icon('cpu', 15), '리소스', h('span', { class: 'mon-hint' }, '이 프로그램 + 엔진')),
     h('div', { class: 'mon-card' }, h('div', { class: 'mon-title' }, 'CPU'), cpuVal, cpuSpark.canvas, cpuRows),
     h('div', { class: 'mon-card' }, h('div', { class: 'mon-title' }, '메모리 (RAM)'), ramVal, ramBar.el, ramSpark.canvas, ramRows),
     h('div', { class: 'mon-card' }, h('div', { class: 'mon-title' }, 'GPU 메모리 (VRAM)', h('span', { class: 'mon-hint' }, '로드된 모델')), vramVal, vramBar.el, vramRows),
@@ -198,7 +195,7 @@ export function createMonitor({ model: first }) {
     // CPU
     cpuVal.textContent = pct(d.total.cpu);
     cpuSpark.push(d.total.cpu, '#7c9cff', 25);
-    clear(cpuRows).append(row('이 프로그램(화면)', pct(d.app.cpu)), row(`${engineLabel()}${d.engine.count ? '' : ' (꺼짐)'}`, pct(d.engine.cpu)), row('논리 코어', d.cores + '개', 'dim'));
+    clear(cpuRows).append(row('이 프로그램(화면)', pct(d.app.cpu)), row('엔진' + (d.engine.count ? '' : ' (꺼짐)'), pct(d.engine.cpu)), row('논리 코어', d.cores + '개', 'dim'));
 
     // RAM
     ramVal.textContent = fmtMem(d.total.mem);
@@ -206,7 +203,7 @@ export function createMonitor({ model: first }) {
     ramSpark.push(d.total.mem / 1073741824, '#4cc38a', 2);
     clear(ramRows).append(
       row('이 프로그램(화면)', fmtMem(d.app.mem)),
-      row(engineLabel(), fmtMem(d.engine.mem)),
+      row('엔진', fmtMem(d.engine.mem)),
       row('시스템 전체', `${fmtMem(d.system.memTotal - d.system.memFree)} / ${fmtMem(d.system.memTotal)}`, 'dim')
     );
 

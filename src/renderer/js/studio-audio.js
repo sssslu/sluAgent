@@ -1,12 +1,15 @@
 // 소리 화면: 왼쪽에 입력(모델이 하는 일마다 다르다), 오른쪽에 지금 하는 것과 그동안 만든 것.
 //   하는 일: 글 → 음성 · 목소리 복제 · 목소리 설계 · 목소리 바꾸기 · 받아쓰기 · 음악 · 효과음 · 소리 나누기
 // 이미지 · 영상 화면(studio.js)과 같은 뼈대를 쓴다. 소리 엔진은 진행률을 알려 주지 않아서 흐른 시간만 보여 준다.
-import { api, h, add, clear, icon, fmtBytes, fmtDuration, timeAgo, toast, confirmDialog, modal, copyText } from './util.js';
-import { store, navigate, refreshMediaStatus, refreshMediaModels, installMediaEngine } from './app.js';
-import { kindOf, ENGINE_NAME, AUDIO_TASKS } from './kinds.js';
+import { api, h, add, clear, patch, icon, fmtBytes, fmtDuration, timeAgo, toast, copyText } from './util.js';
+import { store, navigate, refreshMediaStatus, refreshMediaModels } from './app.js';
+import { engineChip, engineBanner, fillModels } from './studio-common.js';
+import { queued, runButtons, batchText, queueView, tellQueued, once } from './studio-queue.js';
+import { mountGallery } from './gallery.js';
+import { openViewer, row } from './viewer.js';
+import { kindOf, AUDIO_TASKS } from './kinds.js';
 import { toWav, startRecording, fmtSeconds } from './wav.js';
 
-const PAGE = 40;
 const kind = 'audio';
 const TEXT_MODES = ['tts', 'clone', 'design', 'music', 'sfx'];
 const FILE_ACCEPT = 'audio/*,video/mp4,video/webm,.wav,.mp3,.m4a,.flac,.ogg,.opus,.aac,.wma,.mp4,.webm';
@@ -30,8 +33,6 @@ export function mountStudioAudio(root, { model }) {
   const inputs = { audio: null, voiceRef: null }; // 넣은 소리(저장하지 않는다): { dataUrl, url, seconds, name, cut, fullSeconds }
   const recorders = new Set();
   let pickerCleanups = []; // 입력 칸을 다시 그릴 때 하던 녹음을 멈춘다
-  let gallery = { total: 0, items: [], loading: false };
-  let lastJobId = '';
   let galleryTimer = null;
 
   const models = () => M.models.filter((m) => m.kind === kind && !m.broken);
@@ -90,10 +91,11 @@ export function mountStudioAudio(root, { model }) {
   const modelSel = h('select', { class: 'select model-select', title: '쓸 모델', onChange: (e) => pickModel(e.target.value) });
   const statusBox = h('div', { class: 'status-chips' });
   const formBox = h('aside', { class: 'studio-form' });
-  const nowBox = h('div', { class: 'stage-now' });
-  const galHead = h('div', { class: 'gallery-head' });
-  const galBox = h('div', { class: 'aud-list' });
-  const galMore = h('div', { class: 'gallery-more' });
+  const bannerBox = h('div', { class: 'contents' }); // 엔진 안내
+  const resultBox = h('div', { class: 'contents' }); // 하는 중 · 방금 만든 것
+  const queueBox = h('div', { class: 'contents' }); // 기다리는 것들
+  const nowBox = h('div', { class: 'stage-now' }, bannerBox, resultBox, queueBox);
+  const gallery = mountGallery({ K, cell: rowOf, open: enlarge, onGone: gone, cls: 'list' });
   const view = h(
     'div',
     { class: 'studio studio-audio' },
@@ -105,27 +107,12 @@ export function mountStudioAudio(root, { model }) {
       modelSel,
       h('div', { class: 'topbar-right' }, statusBox)
     ),
-    h('div', { class: 'studio-body' }, formBox, h('main', { class: 'studio-stage' }, nowBox, galHead, galBox, galMore))
+    h('div', { class: 'studio-body' }, formBox, h('main', { class: 'studio-stage' }, nowBox, gallery.el))
   );
   root.appendChild(view);
 
-  function renderModels() {
-    clear(modelSel);
-    const list = models();
-    if (!current() && list.length) modelId = list[0].id;
-    if (!list.length) modelId = '';
-    for (const m of list) modelSel.appendChild(h('option', { value: m.id, selected: m.id === modelId }, `${m.name} · ${m.quant}`));
-    modelSel.style.display = list.length ? '' : 'none';
-  }
-
-  function renderStatus() {
-    clear(statusBox);
-    const e = engine();
-    const p = M.engineProgress[K.engine] || (e && e.state === 'installing' ? e : null);
-    const cls = !M.enginesLoaded || p ? 'idle' : e && e.state === 'ready' ? 'good' : 'bad';
-    const text = !M.enginesLoaded ? '엔진 확인 중…' : p ? `엔진 내려받는 중 ${Math.round(p.percent || 0)}%` : e && e.state === 'ready' ? `엔진 · ${ENGINE_NAME[K.engine]} ${e.version || ''}`.trim() : '엔진 설치 필요';
-    statusBox.appendChild(h('div', { class: 'chip status ' + cls }, h('span', { class: 'dot' }), text));
-  }
+  const renderModels = () => (modelId = fillModels(modelSel, models(), modelId));
+  const renderStatus = () => patch(statusBox, engineChip(K.engine));
 
   function pickModel(id) {
     saveForm();
@@ -165,13 +152,21 @@ export function mountStudioAudio(root, { model }) {
       syncGo();
     }
 
+    let asking = false; // 마이크를 여는 중
     async function record() {
-      if (rec || busy) return;
+      if (rec || busy || asking) return;
+      asking = true;
+      let r;
       try {
-        rec = await startRecording();
+        r = await startRecording();
       } catch (e) {
         return toast(e.message, 'error', 9000);
+      } finally {
+        asking = false;
       }
+      // 마이크가 열리는 사이에 이 칸이 사라졌으면(화면을 나감, 모델을 바꿈) 바로 끈다 — 두면 앱을 끌 때까지 마이크가 켜져 있다
+      if (!box.isConnected) return r.cancel();
+      rec = r;
       recorders.add(rec);
       draw();
     }
@@ -327,7 +322,7 @@ export function mountStudioAudio(root, { model }) {
         onKeydown: (e) => {
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
-            start();
+            if (!e.repeat && !goBtn.disabled) go();
           }
         },
       });
@@ -580,7 +575,7 @@ export function mountStudioAudio(root, { model }) {
       );
     }
 
-    goBtn = h('button', { class: 'btn go primary', type: 'button', 'data-act': 'go', onClick: () => (running() ? stop() : start()) });
+    goBtn = h('button', { class: 'btn go primary', type: 'button', 'data-act': 'go', onClick: () => go() });
     goHint = h('span', { class: 'fld-hint center' });
     add(formBox, scroll, h('div', { class: 'form-foot' }, goBtn, goHint));
     syncGo();
@@ -614,21 +609,12 @@ export function mountStudioAudio(root, { model }) {
   function syncGo() {
     if (!goBtn) return;
     const e = engine();
-    clear(goBtn);
-    goBtn.classList.toggle('danger', running());
-    goBtn.classList.toggle('primary', !running());
-    if (running()) {
-      goBtn.disabled = false;
-      goBtn.title = '';
-      goBtn.append(icon('stop', 15), '중지');
-      if (goHint) goHint.textContent = '';
-      return;
-    }
     const ready = e && e.state === 'ready';
     const miss = missing();
+    const wait = queued(); // 하는 중이거나 기다리는 것이 있다: 그 뒤에 선다
     goBtn.disabled = !ready || !!miss;
-    goBtn.title = !ready ? '엔진을 먼저 내려받아야 합니다' : miss;
-    goBtn.append(icon(modeNow() === 'asr' ? 'edit' : 'wave', 15), goLabel(modeNow()));
+    goBtn.title = !ready ? '엔진을 먼저 내려받아야 합니다' : miss || (wait ? '지금 것이 끝나면 이어서 합니다' : '');
+    clear(goBtn).append(icon(wait ? 'plus' : modeNow() === 'asr' ? 'edit' : 'wave', 15), wait ? '대기열에 넣기' : goLabel(modeNow()));
     if (goHint) goHint.textContent = ready && miss ? miss : '';
   }
 
@@ -636,7 +622,7 @@ export function mountStudioAudio(root, { model }) {
 
   async function start() {
     const m = current();
-    if (!m || !form || running()) return;
+    if (!m || !form) return;
     const miss = missing();
     if (miss) return toast(miss + '.', 'error');
     const mode = modeNow();
@@ -657,15 +643,16 @@ export function mountStudioAudio(root, { model }) {
     if (inputs.voiceRef && ['clone', 'vc'].includes(mode)) Object.assign(payload, { voiceRef: inputs.voiceRef.dataUrl, refName: inputs.voiceRef.name });
     try {
       goBtn.disabled = true;
-      M.job = await api.media.generate(payload);
+      const r = await api.media.generate(payload);
+      Object.assign(M, { job: r.job, queue: r.queue });
       store.emit('media:job');
+      tellQueued(r);
     } catch (e) {
       toast(String(e.message || e), 'error', 7000);
       syncGo();
     }
   }
-
-  const stop = () => api.media.cancel().catch(() => {});
+  const go = once(start);
 
   // ---------- 결과 하나 ----------
   const taskLabel = (o) => AUDIO_TASKS[o.task] || '소리';
@@ -686,63 +673,53 @@ export function mountStudioAudio(root, { model }) {
 
   // ---------- 지금 하는 것 ----------
   let elapsedEl = null;
+  let shown = ''; // 지금 보이는 것(하는 중이면 'running')
   function renderNow() {
+    patch(bannerBox, engineBanner(K));
+    patch(queueBox, queueView());
     const j = job();
-    const e = engine();
-    const p = M.engineProgress[K.engine] || (e && e.state === 'installing' ? e : null);
-    clear(nowBox);
+    if (running()) {
+      if (shown !== 'running') clear(resultBox);
+      shown = 'running';
+      patch(resultBox, runningView(j));
+      elapsedEl = resultBox.querySelector('.now-time');
+      return;
+    }
+    // 방금 만든 소리는 듣는 중일 수 있다: 달라진 것이 없으면 그대로 둔다
+    const key = JSON.stringify(j ? [j.id, j.status, (j.outputs || []).map((o) => o.id)] : modeNow());
+    if (key === shown) return;
+    shown = key;
     elapsedEl = null;
-    if (M.enginesLoaded && (!e || e.state !== 'ready')) {
-      const pct = p ? Math.max(0, Math.min(100, p.percent || 0)) : 0;
-      nowBox.appendChild(
-        p
-          ? h('div', { class: 'banner info' }, h('div', { class: 'banner-grow' }, h('div', null, h('strong', null, '엔진을 설치하는 중입니다. '), `${pct.toFixed(0)}%` + (p.total ? ` · ${fmtBytes(p.completed)} / ${fmtBytes(p.total)}` : '')), h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: pct + '%' } }))), h('button', { class: 'btn', onClick: () => api.media.cancelEngine(K.engine).catch(() => {}) }, '취소'))
-          : h(
-              'div',
-              { class: 'banner ' + (e && e.state === 'error' ? 'bad' : 'warn') },
-              h('div', null, h('strong', null, e && e.state === 'error' ? '엔진 설치에 실패했습니다. ' : `${K.engineWhat}이 아직 없습니다. `), e && e.state === 'error' ? String(e.error || '') + ' ' : '', `${ENGINE_NAME[K.engine]} 엔진(${(e && e.label) || ''}, 약 ${fmtBytes((e && e.downloadBytes) || 0, 0)})을 한 번 내려받으면 됩니다.`),
-              h('button', { class: 'btn primary', 'data-act': 'install-engine', onClick: () => installMediaEngine(K.engine) }, icon('download', 14), '엔진 내려받기')
-            )
-      );
-    }
-    if (!j) {
-      nowBox.appendChild(h('div', { class: 'now-empty' }, icon(K.icon, 30), h('div', null, EMPTY_HINT[modeNow()] || '왼쪽에서 시작하세요.'), h('div', { class: 'muted' }, '하는 동안에는 대화 모델이 메모리에서 내려갑니다. 한 번에 하나씩 합니다.')));
-      return;
-    }
-    if (j.status === 'running') {
-      elapsedEl = h('span', { class: 'now-time' }, fmtDuration(Date.now() - j.startedAt));
-      const other = j.kind !== kind ? ` (${kindOf(j.kind) ? kindOf(j.kind).label : j.kind})` : '';
-      const own = j.kind === kind;
-      nowBox.appendChild(
-        h(
-          'div',
-          { class: 'now-run audio' },
-          h('div', { class: 'now-wave' }, h('span', { class: 'spinner big' })),
-          h(
-            'div',
-            { class: 'now-info' },
-            h('div', { class: 'now-stage' }, `${j.text || '준비 중'}` + (j.steps ? ` ${j.step}/${j.steps}` : '') + other),
-            own ? h('div', { class: 'bar indet' }, h('div', { class: 'bar-fill' })) : h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: Math.max(0, Math.min(100, j.percent || 0)) + '%' } })),
-            h('div', { class: 'now-sub' }, `${j.modelName} · `, elapsedEl),
-            own ? h('div', { class: 'now-note' }, '소리 엔진은 얼마나 됐는지 알려 주지 않습니다. 처음에는 모델을 올리느라 더 걸립니다.') : null,
-            h('div', { class: 'now-prompt' }, (j.params && (j.params.text || j.params.prompt || j.params.audioName)) || ''),
-            h('button', { class: 'btn danger', 'data-act': 'stop', onClick: stop }, icon('stop', 14), '중지')
-          )
-        )
-      );
-      return;
-    }
-    if (j.status === 'error') {
-      nowBox.appendChild(h('div', { class: 'banner bad' }, h('div', null, h('strong', null, '하지 못했습니다. '), j.error || '알 수 없는 오류'), j.kind === kind ? h('button', { class: 'btn', onClick: start }, icon('refresh', 14), '다시 시도') : null));
-      return;
-    }
-    if (j.status === 'cancelled') {
-      nowBox.appendChild(h('div', { class: 'banner info' }, h('div', null, '중지했습니다.')));
-      return;
-    }
-    if (j.kind !== kind || !j.outputs || !j.outputs.length) return;
-    // 방금 만든 것
-    nowBox.appendChild(
+    add(clear(resultBox), endedView(j));
+  }
+
+  function runningView(j) {
+    const other = j.kind !== kind ? ` (${kindOf(j.kind) ? kindOf(j.kind).label : j.kind})` : '';
+    const own = j.kind === kind;
+    return h(
+      'div',
+      { class: 'now-run audio' },
+      h('div', { class: 'now-wave' }, h('span', { class: 'spinner big' })),
+      h(
+        'div',
+        { class: 'now-info' },
+        h('div', { class: 'now-stage' }, `${j.text || '준비 중'}` + (j.steps ? ` ${j.step}/${j.steps}` : '') + other),
+        own ? h('div', { class: 'bar indet' }, h('div', { class: 'bar-fill' })) : h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: Math.max(0, Math.min(100, j.percent || 0)) + '%' } })),
+        h('div', { class: 'now-sub' }, `${j.modelName} · `, h('span', { class: 'now-time' }, fmtDuration(Date.now() - j.startedAt)), h('span', { class: 'now-batch' }, batchText(j).map((t) => ' · ' + t))),
+        own ? h('div', { class: 'now-note' }, '소리 엔진은 얼마나 됐는지 알려 주지 않습니다. 처음에는 모델을 올리느라 더 걸립니다.') : null,
+        h('div', { class: 'now-prompt' }, (j.params && (j.params.text || j.params.prompt || j.params.audioName)) || ''),
+        runButtons()
+      )
+    );
+  }
+
+  // 하고 있지 않을 때: 안내 · 실패한 까닭 · 방금 만든 것
+  function endedView(j) {
+    if (!j) return h('div', { class: 'now-empty' }, icon(K.icon, 30), h('div', null, EMPTY_HINT[modeNow()] || '왼쪽에서 시작하세요.'), h('div', { class: 'muted' }, '하는 중에 또 누르면 대기열에 들어가 차례로 합니다. 하는 동안에는 대화 모델이 메모리에서 내려갑니다.'));
+    if (j.status === 'error') return h('div', { class: 'banner bad' }, h('div', null, h('strong', null, '하지 못했습니다. '), j.error || '알 수 없는 오류'), j.kind === kind ? h('button', { class: 'btn', onClick: () => go() }, icon('refresh', 14), '다시 시도') : null);
+    if (j.status === 'cancelled') return h('div', { class: 'banner info' }, h('div', null, '중지했습니다.'));
+    if (j.kind !== kind || !j.outputs || !j.outputs.length) return null;
+    return [
       h(
         'div',
         { class: 'now-done-audio' },
@@ -750,90 +727,50 @@ export function mountStudioAudio(root, { model }) {
           h(
             'div',
             { class: 'aud-card', 'data-out': o.id },
-            h('div', { class: 'aud-card-top' }, h('span', { class: 'tag accent' }, o.label || taskLabel(o)), o.seconds ? h('span', { class: 'muted' }, fmtSeconds(o.seconds)) : null, h('span', { class: 'grow' }), o.ext === 'txt' ? h('button', { class: 'btn small', onClick: (e) => copyText(o.text || '', e.currentTarget) }, icon('copy', 13), '복사') : null, h('button', { class: 'btn small ghost', onClick: () => openViewer(o) }, '자세히')),
+            h('div', { class: 'aud-card-top' }, h('span', { class: 'tag accent' }, o.label || taskLabel(o)), o.seconds ? h('span', { class: 'muted' }, fmtSeconds(o.seconds)) : null, h('span', { class: 'grow' }), o.ext === 'txt' ? h('button', { class: 'btn small', onClick: (e) => copyText(o.text || '', e.currentTarget) }, icon('copy', 13), '복사') : null, h('button', { class: 'btn small ghost', onClick: () => enlarge(o) }, '자세히')),
             playerOf(o, { big: true })
           )
         )
-      )
-    );
-    nowBox.appendChild(h('div', { class: 'now-cap' }, `${j.modelName} · ${fmtDuration(j.endedAt - j.startedAt)} 걸림` + (j.outputs[0].seed !== null && j.outputs[0].seed !== undefined ? ` · 시드 ${j.outputs[0].seed}` : '')));
+      ),
+      h('div', { class: 'now-cap' }, `${j.modelName} · ${fmtDuration(j.endedAt - j.startedAt)} 걸림` + (j.outputs[0].seed !== null && j.outputs[0].seed !== undefined ? ` · 시드 ${j.outputs[0].seed}` : '')),
+    ];
   }
 
   // ---------- 만든 것들 ----------
-  async function loadGallery(reset = true) {
-    if (gallery.loading) return;
-    gallery.loading = true;
-    try {
-      const r = await api.media.outputs(kind, { offset: reset ? 0 : gallery.items.length, limit: reset ? Math.max(PAGE, gallery.items.length) : PAGE });
-      gallery = { total: r.total, items: reset ? r.items : [...gallery.items, ...r.items], loading: false };
-    } catch {
-      gallery.loading = false;
-    }
-    renderGallery();
-  }
-
-  function renderGallery() {
-    clear(galHead);
-    clear(galBox);
-    clear(galMore);
-    galHead.append(
-      h('h3', null, '만든 것'),
-      h('span', { class: 'sec-sub' }, gallery.total ? `${gallery.total}${K.unit}` : ''),
-      h('button', { class: 'btn small ghost', style: { marginLeft: 'auto' }, title: '결과가 저장된 폴더를 엽니다', onClick: () => api.media.openOutputs(kind).catch((e) => toast(e.message, 'error')) }, icon('folder', 14), '폴더 열기')
-    );
-    if (!gallery.items.length) {
-      galBox.appendChild(h('div', { class: 'empty' }, '아직 만든 소리가 없습니다.'));
-      return;
-    }
-    for (const o of gallery.items) {
-      galBox.appendChild(
-        h(
-          'div',
-          { class: 'aud-row', 'data-out': o.id },
-          h(
-            'div',
-            { class: 'aud-row-main' },
-            h('div', { class: 'aud-row-title', title: titleOf(o).slice(0, 400) }, h('span', { class: 'tag mini' }, taskLabel(o)), h('span', { class: 'aud-row-text' }, titleOf(o))),
-            h('div', { class: 'aud-row-sub' }, [o.modelName, o.voiceLabel, o.seconds ? fmtSeconds(o.seconds) : '', o.createdAt ? timeAgo(o.createdAt) : ''].filter(Boolean).join(' · '))
-          ),
-          o.ext === 'txt' ? h('button', { class: 'btn small', onClick: (e) => copyText(o.text || '', e.currentTarget) }, icon('copy', 13), '복사') : playerOf(o),
-          h('button', { class: 'icon-btn', title: '자세히 · 저장 · 삭제', 'data-act': 'detail', onClick: () => openViewer(o) }, icon('info', 16))
-        )
-      );
-    }
-    if (gallery.items.length < gallery.total) galMore.appendChild(h('button', { class: 'btn', onClick: () => loadGallery(false) }, `더 보기 (${gallery.total - gallery.items.length}${K.unit} 남음)`));
-  }
-
-  // 결과 하나를 자세히 보고, 저장 · 다시 쓰기 · 삭제
-  function openViewer(o) {
-    let close = () => {};
-    const row = (k, v) => (v === undefined || v === null || v === '' ? null : h('div', { class: 'vrow' }, h('span', { class: 'vk' }, k), h('span', { class: 'vv' }, String(v))));
-    const reuse = () => {
-      const m = models().find((x) => x.id === o.model);
-      if (m && m.id !== modelId) {
-        resetInputs();
-        modelId = m.id;
-        renderModels();
-      }
-      const cur = current();
-      if (!cur) return toast('이 결과를 만든 모델이 지금은 설치되어 있지 않습니다.', 'error');
-      form = { ...loadForm(cur), mode: modesOf(cur).includes(o.task) ? o.task : modesOf(cur)[0], text: o.prompt || '', voice: o.voice || '', language: o.task === 'asr' ? '' : o.language || '', instruct: o.instruct || '', refText: o.refText || '', lyrics: o.lyrics || '', seed: o.seed === null || o.seed === undefined ? '' : o.seed };
-      if (o.speed) form.speed = o.speed;
-      if ((o.task === 'music' || o.task === 'sfx') && o.seconds) form.seconds = Math.round(o.seconds);
-      saveForm();
-      renderForm();
-      renderNow();
-      close();
-      toast('이 결과의 설정을 왼쪽에 채웠습니다.' + (o.audioName || o.refName ? ' 넣었던 소리 파일은 다시 넣어 주세요.' : ''), 'ok', 5000);
-    };
-    const canReuse = o.task !== 'sep' && o.task !== 'asr';
-    const body = h(
+  // 목록의 한 줄
+  function rowOf(o, { check, star, tags }) {
+    return h(
       'div',
-      { class: 'viewer audio' },
-      h('div', { class: 'viewer-media audio' }, playerOf(o, { big: true })),
+      { class: 'aud-row' },
+      check,
       h(
         'div',
-        { class: 'viewer-side' },
+        { class: 'aud-row-main' },
+        h('div', { class: 'aud-row-title', title: titleOf(o).slice(0, 400) }, h('span', { class: 'tag mini' }, taskLabel(o)), h('span', { class: 'aud-row-text' }, titleOf(o)), tags),
+        h('div', { class: 'aud-row-sub' }, [o.modelName, o.voiceLabel, o.seconds ? fmtSeconds(o.seconds) : '', new Date(o.createdAt).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' })].filter(Boolean).join(' · '))
+      ),
+      o.ext === 'txt' ? h('button', { class: 'btn small', onClick: (e) => copyText(o.text || '', e.currentTarget) }, icon('copy', 13), '복사') : playerOf(o),
+      star,
+      h('button', { class: 'icon-btn gal-open', title: '자세히 · 저장 · 휴지통', 'data-act': 'detail' }, icon('info', 16))
+    );
+  }
+
+  // 휴지통으로 가거나 지워진 것은 "방금 만든 것"에서도 뺀다
+  function gone(ids) {
+    if (!M.job || !(M.job.outputs || []).some((o) => ids.includes(o.id))) return;
+    M.job = { ...M.job, outputs: M.job.outputs.filter((o) => !ids.includes(o.id)) };
+    renderNow();
+  }
+
+  // ---------- 자세히 보기 ----------
+  function enlarge(o) {
+    openViewer(o, { gallery, content: contentOf, width: 860, cls: 'audio' });
+  }
+
+  function contentOf(o, { close }) {
+    return {
+      media: () => playerOf(o, { big: true }),
+      info: [
         o.prompt ? h('div', { class: 'viewer-prompt' }, o.prompt) : null,
         o.lyrics ? h('div', { class: 'viewer-neg' }, '가사: ' + o.lyrics) : null,
         h(
@@ -855,51 +792,31 @@ export function mountStudioAudio(root, { model }) {
           row('만든 때', o.createdAt ? `${new Date(o.createdAt).toLocaleString('ko-KR')} (${timeAgo(o.createdAt)})` : ''),
           row('파일', `${o.file} · ${fmtBytes(o.bytes)}`)
         ),
-        h(
-          'div',
-          { class: 'viewer-actions' },
-          canReuse ? h('button', { class: 'btn', 'data-act': 'reuse', onClick: reuse }, icon('refresh', 14), '이 설정으로 다시') : null,
-          h('button', { class: 'btn', onClick: (e) => copyText(o.ext === 'txt' ? o.text || '' : o.prompt || '', e.currentTarget) }, icon('copy', 14), '글 복사'),
-          h(
-            'button',
-            {
-              class: 'btn',
-              onClick: () =>
-                api.media
-                  .exportOutput(o.kind, o.id)
-                  .then((p) => p && toast('저장했습니다: ' + p, 'ok', 5000))
-                  .catch((e) => toast('저장하지 못했습니다: ' + e.message, 'error', 6000)),
-            },
-            icon('download', 14),
-            '다른 곳에 저장'
-          ),
-          h('button', { class: 'btn', onClick: () => api.media.revealOutput(o.kind, o.id).catch((e) => toast(e.message, 'error')) }, icon('folder', 14), '폴더에서 보기'),
-          h(
-            'button',
-            {
-              class: 'btn ghost danger-text',
-              'data-act': 'delete',
-              onClick: async () => {
-                const ok = await confirmDialog({ title: '결과 삭제', message: '이 결과 파일을 지웁니다. 되돌릴 수 없습니다.', confirmLabel: '삭제', danger: true });
-                if (!ok) return;
-                try {
-                  await api.media.removeOutput(o.kind, o.id);
-                  close();
-                  if (M.job && M.job.outputs) M.job = { ...M.job, outputs: M.job.outputs.filter((x) => x.id !== o.id) };
-                  renderNow();
-                  loadGallery(true);
-                } catch (e) {
-                  toast('삭제하지 못했습니다: ' + e.message, 'error', 6000);
-                }
-              },
-            },
-            icon('trash', 14),
-            '삭제'
-          )
-        )
-      )
-    );
-    modal({ body, width: 860, cls: 'viewer-modal', actions: [{ label: '닫기', value: false }], onOpen: (c) => (close = c) });
+      ],
+      actions: [
+        o.task !== 'sep' && o.task !== 'asr' ? h('button', { class: 'btn', 'data-act': 'reuse', onClick: () => reuse(o, close) }, icon('refresh', 14), '이 설정으로 다시') : null,
+        h('button', { class: 'btn', onClick: (e) => copyText(o.ext === 'txt' ? o.text || '' : o.prompt || '', e.currentTarget) }, icon('copy', 14), '글 복사'),
+      ],
+    };
+  }
+
+  function reuse(o, close) {
+    const cur = models().find((x) => x.id === o.model);
+    if (!cur) return toast('이 결과를 만든 모델이 지금은 설치되어 있지 않습니다.', 'error');
+    if (cur.id !== modelId) {
+      saveForm();
+      resetInputs();
+      modelId = cur.id;
+      renderModels();
+    }
+    form = { ...loadForm(cur), mode: modesOf(cur).includes(o.task) ? o.task : modesOf(cur)[0], text: o.prompt || '', voice: o.voice || '', language: o.task === 'asr' ? '' : o.language || '', instruct: o.instruct || '', refText: o.refText || '', lyrics: o.lyrics || '', seed: o.seed === null || o.seed === undefined ? '' : o.seed };
+    if (o.speed) form.speed = o.speed;
+    if ((o.task === 'music' || o.task === 'sfx') && o.seconds) form.seconds = Math.round(o.seconds);
+    saveForm();
+    renderForm();
+    renderNow();
+    close();
+    toast('이 결과의 설정을 왼쪽에 채웠습니다.' + (o.audioName || o.refName ? ' 넣었던 소리 파일은 다시 넣어 주세요.' : ''), 'ok', 5000);
   }
 
   const unsub = store.subscribe((what) => {
@@ -922,17 +839,12 @@ export function mountStudioAudio(root, { model }) {
         renderForm();
         renderNow();
       }
-    } else if (what === 'media:job') {
-      const j = job();
+    } else if (what === 'media:job' || what === 'media:queue') {
       renderNow();
       syncGo();
-      if (j && j.status !== 'running' && j.id !== lastJobId) {
-        lastJobId = j.id;
-        loadGallery(true);
-      }
     } else if (what === 'media:outputs') {
       clearTimeout(galleryTimer);
-      galleryTimer = setTimeout(() => loadGallery(true), 150);
+      galleryTimer = setTimeout(gallery.load, 150);
     }
   });
 
@@ -941,19 +853,15 @@ export function mountStudioAudio(root, { model }) {
   form = current() ? loadForm(current()) : null;
   renderForm();
   renderNow();
-  renderGallery();
-  loadGallery(true);
+  gallery.load();
   refreshMediaStatus();
   refreshMediaModels();
   api.media
-    .job()
-    .then((j) => {
-      if (j) {
-        M.job = j;
-        if (j.status !== 'running') lastJobId = j.id;
-        renderNow();
-        syncGo();
-      }
+    .state()
+    .then((s) => {
+      Object.assign(M, { job: s.job || M.job, queue: s.queue });
+      renderNow();
+      syncGo();
     })
     .catch(() => {});
   const tick = setInterval(() => {
@@ -966,6 +874,7 @@ export function mountStudioAudio(root, { model }) {
     for (const fn of pickerCleanups) fn();
     resetInputs();
     unsub();
+    gallery.dispose();
     clearInterval(tick);
     clearTimeout(galleryTimer);
   };

@@ -8,6 +8,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const assert = require('assert');
+const { listen } = require('./media-fakes');
 const { execFileSync } = require('child_process');
 
 const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'update-test-' + Date.now());
@@ -57,7 +58,7 @@ const server = http.createServer((req, res) => {
 
 (async () => {
   fs.mkdirSync(tmp, { recursive: true });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await listen(server);
   const base = `http://127.0.0.1:${server.address().port}`;
   process.env.SLUAGENT_ENGINE_API = base + '/latest';
   const runtime = require('../../src/main/engine/runtime');
@@ -120,6 +121,13 @@ const server = http.createServer((req, res) => {
   u = await runtime.checkUpdate();
   const phases = new Set();
   const during = [];
+  // 받다가 취소하면 받던 것이 남지 않고, 쓰던 엔진은 그대로다
+  const { cancel } = require('../../src/main/abort');
+  const user = new AbortController();
+  await assert.rejects(runtime.install({ spec: u.spec, signal: user.signal, onProgress: (p) => p.phase === 'download' && cancel(user) }), (e) => e.name === 'AbortError');
+  assert.deepStrictEqual(fs.readdirSync(paths.buildsDir()).filter((f) => /99999|^\.(tmp|download)/.test(f)), [], '취소했는데 받던 것이 남았다');
+  assert.strictEqual((await runtime.status()).state, 'ready');
+  dlHits.clear();
   await runtime.install({
     spec: u.spec,
     onProgress: (p) => {

@@ -1,4 +1,4 @@
-import { api, h, add, clear, toast, normName } from './util.js';
+import { api, h, clear, patch, icon, toast, modal, normName, fmtNum, fmtLeft } from './util.js';
 import { mountHome } from './home.js';
 import { mountWorkspace } from './workspace.js';
 import { mountMediaHome } from './media-home.js';
@@ -9,7 +9,7 @@ import { KINDS, engineOf } from './kinds.js';
 // 앱 전역 상태. 화면(view)들은 store.subscribe 로 변경을 받아 다시 그린다.
 export const store = {
   // 엔진 상태. ready = 모델 목록·설치를 쓸 수 있음, canChat = 엔진 파일이 있어 대화 가능, action = 사용자가 해야 할 일
-  backend: { label: '엔진', ready: false, canChat: false, starting: false, version: null, action: null, engine: null, checked: false },
+  backend: { label: '엔진', ready: false, canChat: false, version: null, action: null, engine: null, checked: false },
   hw: null, // 이 PC 의 그래픽카드·RAM·CPU 와 모델이 쓸 수 있는 메모리(budget). 알아내는 데 1~2초 걸린다
   installed: [], // 설치된 모델
   installedLoaded: false,
@@ -32,6 +32,7 @@ export const store = {
     pulls: new Map(), // 모델 id -> 받는 중인 상태
     pullErrors: new Map(), // 모델 id -> 마지막 설치가 실패한 이유
     job: null, // 지금(또는 마지막으로) 만든 작업
+    queue: { active: false, running: false, paused: false, reason: '', waiting: 0, batches: [], more: 0, etaAt: null }, // 만들기 대기열(main 의 media/queue.js)
     loras: null, // 가져온 LoRA 파일들(아직 안 읽었으면 null)
   },
   listeners: new Set(),
@@ -59,7 +60,7 @@ export const store = {
 };
 
 // 화면에 영향을 주는 값만 뽑아 비교한다(같으면 다시 그리지 않는다)
-const backendKey = (b) => JSON.stringify([b.ready, b.canChat, !!b.starting, b.action, b.version, b.engine && b.engine.state, b.engine && b.engine.build, b.engine && b.engine.variant, b.engine && !!b.engine.gpuMissing, b.engine && Math.round(b.engine.percent || 0), b.checked]);
+const backendKey = (b) => JSON.stringify([b.ready, b.canChat, b.action, b.version, b.engine && b.engine.state, b.engine && b.engine.build, b.engine && b.engine.variant, b.engine && !!b.engine.gpuMissing, b.engine && Math.round(b.engine.percent || 0), b.checked]);
 
 export async function refreshBackend() {
   try {
@@ -111,6 +112,7 @@ export async function refreshMediaStatus() {
     const st = await api.media.status();
     const key = JSON.stringify(st.engines);
     store.media.job = st.job || store.media.job;
+    if (st.queue) store.media.queue = st.queue;
     if (store.media.enginesLoaded && key === mediaKey.engines) return;
     mediaKey.engines = key;
     store.media.engines = st.engines || {};
@@ -211,7 +213,6 @@ export async function cancelInstall(name) {
 // ---------- 화면 전환 ----------
 const root = document.getElementById('app');
 let unmount = null;
-let current = { view: 'home', model: null };
 // 홈에서 보던 종류(대화 · 이미지 · 영상 · 소리)를 기억한다
 const savedKind = () => {
   try {
@@ -232,10 +233,6 @@ export function navigate(view, params = {}) {
     unmount = null;
   }
   clear(root);
-  current = { view, ...params };
-  try {
-    localStorage.setItem('lastView', JSON.stringify(current));
-  } catch {}
   if (view === 'workspace' && params.model) {
     unmount = mountWorkspace(root, params.model);
   } else if (view === 'studio' && params.kind && engineOf(params.kind)) {
@@ -247,6 +244,21 @@ export function navigate(view, params = {}) {
     } catch {}
     unmount = kind !== 'chat' && engineOf(kind) ? mountMediaHome(root, kind) : mountHome(root);
   }
+  if (view === 'studio') return;
+  const right = root.querySelector('.topbar-right');
+  if (right) right.prepend(queueChip);
+  else root.querySelector('.topbar')?.lastElementChild.before(queueChip); // 대화 화면: [리소스] 단추 앞
+}
+
+// 만들기 화면 밖에서도 대기열이 도는 것을 알 수 있게, 위쪽 막대에 남은 수를 보인다. 누르면 그 화면으로 간다
+const queueChip = h('button', { class: 'chip toggle queue-chip', type: 'button', hidden: true, 'data-act': 'queue-chip', onClick: () => navigate('studio', { kind: (store.media.queue.batches[0] || {}).kind || 'image' }) });
+function renderQueueChip() {
+  const q = store.media.queue;
+  const left = q.waiting + (q.running ? 1 : 0);
+  const stopped = q.paused && !q.running;
+  queueChip.hidden = !left;
+  queueChip.title = (stopped ? '만들기 대기열이 멈춰 있습니다' : '만드는 중입니다' + (q.etaAt ? ` · 남은 시간 ${fmtLeft(q.etaAt - Date.now())}` : '')) + ' · 눌러서 만들기 화면으로';
+  patch(queueChip, stopped ? icon('pause', 13) : h('span', { class: 'spinner' }), stopped ? `대기 ${fmtNum(left)}개 멈춤` : `만드는 중 · ${fmtNum(left)}개 남음`);
 }
 
 // ---------- 이벤트 연결 ----------
@@ -260,7 +272,7 @@ api.on('engine:progress', (p) => {
   if (p.phase === 'done' || p.phase === 'error') {
     store.engineProgress = null;
     if (p.phase === 'done') toast(p.text || '엔진을 설치했습니다', 'ok');
-    else if (p.cancelled) toast('엔진 내려받기를 취소했습니다');
+    else if (p.cancelled) toast('엔진 내려받기를 취소했습니다. 받던 파일은 지웠습니다.');
     else toast('엔진 설치 실패: ' + p.error, 'error', 8000);
     refreshBackend();
   } else {
@@ -286,7 +298,7 @@ api.on('pull:done', (r) => {
   } else if (!r.cancelled) {
     toast(`${r.name} 설치 실패: ${r.error}`, 'error', 7000);
   } else {
-    toast(`${r.name} 설치를 취소했습니다`);
+    toast(`${r.name} 설치를 취소했습니다. 받던 파일은 지웠습니다.`);
   }
 });
 api.on('recs:status', (st) => {
@@ -303,7 +315,7 @@ api.on('media:engine', (p) => {
   const m = store.media;
   if (p.phase === 'done' || p.phase === 'error') {
     if (p.phase === 'done') toast('엔진을 설치했습니다', 'ok');
-    else if (p.cancelled) toast('엔진 내려받기를 취소했습니다');
+    else if (p.cancelled) toast('엔진 내려받기를 취소했습니다. 받던 파일은 지웠습니다.');
     else toast('엔진 설치 실패: ' + p.error, 'error', 8000);
     // 새 상태를 읽은 뒤에 진행 표시를 지운다(먼저 지우면 옛 상태가 잠깐 보여 띠가 깜박인다)
     refreshMediaStatus().finally(() => {
@@ -323,7 +335,7 @@ api.on('media:pull', (st) => {
     if (!st.ok && !st.cancelled) m.pullErrors.set(st.id, String(st.error || '알 수 없는 오류'));
     else m.pullErrors.delete(st.id);
     if (st.ok) toast(`${st.name} 설치 완료`, 'ok');
-    else if (st.cancelled) toast(`${st.name} 설치를 취소했습니다`);
+    else if (st.cancelled) toast(`${st.name} 설치를 취소했습니다. 받던 파일은 지웠습니다.`);
     else toast(`${st.name} 설치 실패: ${st.error}`, 'error', 7000);
     refreshMediaModels();
   } else {
@@ -334,6 +346,33 @@ api.on('media:pull', (st) => {
 api.on('media:job', (j) => {
   store.media.job = j;
   store.emit('media:job');
+});
+api.on('media:queue', (q) => {
+  store.media.queue = q;
+  store.emit('media:queue');
+  renderQueueChip();
+});
+
+api.on('media:zipping', (z) => z.count > 20 && toast('ZIP 파일을 만드는 중입니다…'));
+
+// 만드는 중에 창을 닫으려고 한다: 창만 닫고 계속 만들지, 앱을 끌지 물어본다
+let closing = false;
+api.on('app:closing', async () => {
+  api.close('seen');
+  if (closing) return;
+  closing = true;
+  const q = store.media.queue;
+  const left = q.waiting + (q.running ? 1 : 0);
+  const body = h(
+    'div',
+    null,
+    h('p', null, `${fmtNum(left)}개가 남아 있습니다` + (q.etaAt ? `(${fmtLeft(q.etaAt - Date.now())})` : '') + '.'),
+    h('p', { class: 'muted' }, '창만 닫으면 뒤에서 계속 만들고, 다 만들면 앱이 저절로 꺼집니다. 화면 오른쪽 아래의 알림 영역에서 창을 다시 열 수 있습니다.'),
+    h('p', { class: 'muted' }, '앱을 끄면 지금 만들던 것은 멈춥니다. 남은 것은 다음에 켰을 때 이어서 만들 수 있습니다.')
+  );
+  const answer = await modal({ title: '아직 만드는 중입니다', body, width: 480, cls: 'closing-modal', actions: [{ label: '취소', value: '' }, { label: '앱 끄기', value: 'quit' }, { label: '창만 닫고 계속 만들기', value: 'background', kind: 'primary' }] });
+  closing = false;
+  if (answer) api.close(answer);
 });
 api.on('media:changed', (c) => {
   if (c && c.engines) refreshMediaStatus();
@@ -369,11 +408,14 @@ function renderUpdate() {
         class: 'btn small ' + cls,
         type: 'button',
         onClick: async (e) => {
-          e.currentTarget.disabled = true;
+          const el = e.currentTarget;
+          el.disabled = true;
           try {
             await fn();
           } catch (err) {
             toast(String(err.message || err), 'error', 7000);
+          } finally {
+            el.disabled = false; // 띠가 그대로 남는 일(릴리스 페이지 열기)은 다시 누를 수 있게
           }
         },
       },
@@ -403,8 +445,7 @@ function renderUpdate() {
     text = u.error || `새 버전 ${u.latest} 이 있습니다. 릴리스 페이지에서 직접 받아 주세요.`;
     acts = [page, hide];
   }
-  clear(updBar);
-  add(updBar, h('span', { class: 'upd-text', 'data-state': u.state }, text), u.state === 'downloading' ? h('span', { class: 'upd-meter' }, h('span', { style: { width: Math.floor(u.percent || 0) + '%' } })) : null, h('span', { class: 'upd-acts' }, acts));
+  patch(updBar, h('span', { class: 'upd-text', 'data-state': u.state }, text), u.state === 'downloading' ? h('span', { class: 'upd-meter' }, h('span', { style: { width: Math.floor(u.percent || 0) + '%' } })) : null, h('span', { class: 'upd-acts' }, acts));
 }
 api.on('update:state', (s) => {
   store.update = s;
@@ -448,7 +489,12 @@ function boot() {
     })
     .catch(() => {});
   refreshSessionCounts();
-  refreshMediaStatus();
+  // 지난번에 만들다 만 것이 대기열에 남아 있으면 알린다(저절로 시작하지는 않는다)
+  refreshMediaStatus().then(() => {
+    const q = store.media.queue;
+    renderQueueChip();
+    if (q.paused && q.waiting) toast(`지난번에 만들다 만 ${fmtNum(q.waiting)}개가 대기열에 있습니다. 만들기 화면에서 [이어가기]를 누르면 이어서 만듭니다.`, 'info', 9000);
+  });
   refreshMediaModels();
   loadMediaCatalog();
   api.media

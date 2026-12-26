@@ -23,7 +23,6 @@
       for (const t of document.querySelectorAll('.rec-list .rec-title .tag')) c[t.textContent.trim()] = (c[t.textContent.trim()] || 0) + 1;
       return c;
     })(),
-    filterOptions: [...document.querySelector('.vram-select').options].slice(0, 3).map((o) => o.textContent),
   });
   const change = async (value) => {
     document.querySelector('.topbar .icon-btn').click();

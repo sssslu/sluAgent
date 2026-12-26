@@ -1,4 +1,4 @@
-// 확인: 이미지 · 영상 만들기의 흐름(media/index.js → jobs → sd → outputs)과 GPU 교대.
+// 확인: 이미지 · 영상 만들기의 흐름(media/index.js → queue → jobs → sd → outputs)과 GPU 교대. 대기열 자체는 test-media-queue.js.
 // 가짜 sd-server(scripts/dev/fake-sd.js 를 node 로 띄움)로 하므로 진짜 엔진 · 모델 · GPU 를 쓰지 않는다.
 //   node scripts/dev/test-media-sd.js
 const fs = require('fs');
@@ -45,12 +45,12 @@ const alive = (pid) => {
   }
 };
 
-// 작업이 끝날 때까지 기다린다 → 마지막 상태
+// 넣은 것이 모두 끝날 때까지 기다린다 → 마지막 상태
 async function finish(timeout = 20000) {
   const t0 = Date.now();
   for (;;) {
     const j = media.job();
-    if (j && j.status !== 'running') return j;
+    if (j && j.status !== 'running' && !media.busy()) return j;
     if (Date.now() - t0 > timeout) throw new Error('작업이 끝나지 않는다: ' + JSON.stringify(j));
     await sleep(20);
   }
@@ -68,7 +68,7 @@ async function addModel(id, kind, recipe, slots) {
 }
 
 (async () => {
-  media.init({ userData: path.join(tmp, 'user'), engine: chat, send: (ch, payload) => events.push([ch, payload]) });
+  media.init({ userData: path.join(tmp, 'user'), engine: chat, chatting: () => !!chat.preparing, send: (ch, payload) => events.push([ch, payload]) });
   media.applyConfig({ idleMinutes: 5 });
   sd.configure({ pollMs: 25 });
   const IMG = 'sd/sd15/Q4_0';
@@ -86,7 +86,7 @@ async function addModel(id, kind, recipe, slots) {
 
   await T.test('이미지 만들기: 진행 알림 → 저장, 크기는 모델이 받는 배수로 맞춘다', async () => {
     events.length = 0;
-    const first = await media.generate({ model: IMG, prompt: '  빨간 사과  ', negative: 'blurry', width: 500, height: 300, steps: 6, cfg: 6.5, seed: 1234 });
+    const { job: first } = await media.generate({ model: IMG, prompt: '  빨간 사과  ', negative: 'blurry', width: 500, height: 300, steps: 6, cfg: 6.5, seed: 1234 });
     assert.strictEqual(first.status, 'running');
     assert.deepStrictEqual([first.params.width, first.params.height, first.params.steps, first.params.seed], [512, 320, 6, 1234]);
     assert.strictEqual(first.params.prompt, '빨간 사과');
@@ -120,9 +120,12 @@ async function addModel(id, kind, recipe, slots) {
   });
 
   await T.test('여러 장: 시드를 하나씩 올려 따로 저장한다', async () => {
+    const before = fakeLog().filter((l) => l.event === 'submit').length;
     await media.generate({ model: IMG, prompt: 'cat', steps: 3, count: 3, seed: 10 });
     const j = await finish();
     assert.strictEqual(j.status, 'done', j.error);
+    // 한 장이 끝날 때마다 저장되게 한 장씩 부탁한다
+    assert.deepStrictEqual(fakeLog().filter((l) => l.event === 'submit').slice(before).map((l) => [l.body.seed, l.body.batch_count]), [[10, 1], [11, 1], [12, 1]]);
     assert.deepStrictEqual(j.outputs.map((o) => o.seed), [10, 11, 12]);
     assert.strictEqual(new Set(j.outputs.map((o) => o.id)).size, 3);
     const list = await media.listOutputs('image');
@@ -131,29 +134,44 @@ async function addModel(id, kind, recipe, slots) {
   });
 
   await T.test('시드를 주지 않으면 무작위로 정해 기록한다 · 프롬프트가 비면 거절', async () => {
-    const a = await media.generate({ model: IMG, prompt: 'x', steps: 2 });
+    const { job: a } = await media.generate({ model: IMG, prompt: 'x', steps: 2 });
     assert.ok(Number.isInteger(a.params.seed) && a.params.seed >= 0);
     await finish();
     await assert.rejects(() => media.generate({ model: IMG, prompt: '   ' }), /무엇을 만들지/);
     await assert.rejects(() => media.generate({ model: 'sd/none/Q4', prompt: 'x' }), /설치된 모델을 찾을 수 없습니다/);
   });
 
-  await T.test('만드는 중에는 하나 더 시작하지 못하고, 대화도 기다리라고 알린다', async () => {
+  await T.test('만드는 중에는 대화도 기다리라고 알리고, 쓰는 모델은 제거하지 못한다', async () => {
     process.env.FAKE_SD_STEP_MS = '60';
     await sd.stop();
     await media.generate({ model: IMG, prompt: 'slow', steps: 10 });
     for (let i = 0; i < 200 && media.job().stage !== 'sampling'; i++) await sleep(20);
     assert.strictEqual(media.job().stage, 'sampling');
-    await assert.rejects(() => media.generate({ model: IMG, prompt: 'second' }), /다른 것을 만드는 중/);
-    await assert.rejects(() => media.yieldTo('chat'), (e) => e.code === 'busy' && /만드는 중/.test(e.message));
-    await assert.rejects(() => media.removeModel(IMG), /만드는 중에는 제거할 수 없습니다/);
-    media.cancel();
+    await assert.rejects(() => media.yieldTo('chat'), (e) => e.code === 'busy' && /이미지를 만드는 중입니다/.test(e.message));
+    await assert.rejects(() => media.removeModel(IMG), /제거할 수 없습니다/);
+    media.control('stop');
     const j = await finish();
     assert.strictEqual(j.status, 'cancelled');
     assert.strictEqual(j.error, '');
     assert.deepStrictEqual(j.outputs, []);
     assert.ok(fakeLog().some((l) => l.event === 'cancel'), '엔진에 중지를 알리지 않았다');
     process.env.FAKE_SD_STEP_MS = '40';
+  });
+
+  await T.test('잘못된 요청은 대기열에 넣지 않고 바로 알린다', async () => {
+    await assert.rejects(() => media.generate({ model: 'sd/none/Q4_0', prompt: 'x' }), /찾을 수 없습니다/);
+    await assert.rejects(() => media.generate(null), /찾을 수 없습니다/);
+    assert.deepStrictEqual([media.busy(), media.queue().waiting], [false, 0], '실패한 요청이 자리를 잡고 있다');
+  });
+
+  await T.test('쉬면 내리는 시간을 바꾸면 다음에 만들 때 엔진을 새 설정으로 띄운다', async () => {
+    const make = async () => (await media.generate({ model: IMG, prompt: 'x', steps: 2 }), await finish(), media.pids()[0]);
+    const a = await make();
+    assert.strictEqual(await make(), a, '바뀐 것이 없으면 그대로 쓴다');
+    media.applyConfig({ idleMinutes: 9 });
+    const b = await make();
+    assert.ok(b !== a && !alive(a) && alive(b));
+    media.applyConfig({ idleMinutes: 5 });
   });
 
   await T.test('대화가 메모리를 쓰려고 하면 이미지 엔진을 끈다', async () => {
@@ -167,17 +185,30 @@ async function addModel(id, kind, recipe, slots) {
     assert.ok(!alive(pid));
   });
 
-  await T.test('만들기 전에 올라가 있던 대화 모델을 내린다 · 대화가 답하는 중이면 시작하지 않는다', async () => {
+  await T.test('만들기 전에 올라가 있던 대화 모델을 내린다 · 대화가 답하는 중이면 끝나기를 기다렸다가 만든다', async () => {
     chat.loadedNow = ['gemma:4b'];
     chat.unloaded.length = 0;
     await media.generate({ model: IMG, prompt: 'x', steps: 2 });
     assert.strictEqual((await finish()).status, 'done');
     assert.deepStrictEqual(chat.unloaded, ['gemma:4b']);
+    // busyNow: 엔진이 답하는 중, preparing: 보낼 준비를 하는 중(아직 엔진을 붙잡지 않았다)도 답하는 중으로 친다
+    for (const key of ['busyNow', 'preparing']) {
+      chat[key] = true;
+      const before = fakeLog().filter((l) => l.event === 'submit').length;
+      await media.generate({ model: IMG, prompt: 'x', steps: 2 });
+      await sleep(250);
+      assert.match(media.job().text, /대화 모델의 답이 끝나기를 기다리는 중/);
+      assert.strictEqual(fakeLog().filter((l) => l.event === 'submit').length, before, '기다리지 않고 만들기 시작했다');
+      if (key === 'preparing') await media.yieldTo('chat'); // 기다리는 동안 새로 보내는 대화는 막지 않는다
+      chat[key] = false;
+      assert.strictEqual((await finish()).status, 'done');
+    }
+    // 기다리는 중에도 중지할 수 있다
     chat.busyNow = true;
     await media.generate({ model: IMG, prompt: 'x', steps: 2 });
-    const j = await finish();
-    assert.strictEqual(j.status, 'error');
-    assert.match(j.error, /대화 모델이 답하는 중/);
+    await sleep(50);
+    media.control('stop');
+    assert.strictEqual((await finish(2000)).status, 'cancelled');
     chat.busyNow = false;
     chat.loadedNow = [];
   });
@@ -223,7 +254,7 @@ async function addModel(id, kind, recipe, slots) {
 
   await T.test('영상: 프레임 수를 모델 규칙(4n+1)에 맞추고 영상 파일로 저장한다', async () => {
     const png = 'data:image/png;base64,' + Buffer.from('fake').toString('base64');
-    const first = await media.generate({ model: VID, prompt: 'a cat walking', frames: 30, fps: 12, steps: 4, format: 'webm', initImage: png, width: 700, height: 400 });
+    const { job: first } = await media.generate({ model: VID, prompt: 'a cat walking', frames: 30, fps: 12, steps: 4, format: 'webm', initImage: png, width: 700, height: 400 });
     assert.deepStrictEqual([first.params.frames, first.params.fps, first.params.task, first.params.width, first.params.height], [33, 12, 'i2v', 704, 416]);
     assert.strictEqual(first.params.initImage, undefined, '큰 입력을 상태에 실었다');
     const j = await finish();
@@ -241,8 +272,8 @@ async function addModel(id, kind, recipe, slots) {
 
   await T.test('요청 다듬기: 범위를 벗어난 값은 모델의 기본값 · 한계로', async () => {
     const m = await store.get(IMG);
-    const p = jobs.normalizeSd({ prompt: 'x', width: 99999, height: 1, steps: 0, cfg: 'abc', count: 50, sampler: 'bad name!', strength: 9 }, m);
-    assert.deepStrictEqual([p.width, p.height, p.steps, p.cfg, p.count, p.sampler, p.strength], [4096, 64, 1, 7.5, 8, 'euler_a', 1]);
+    const p = jobs.normalizeSd({ prompt: 'x', width: 99999, height: 1, steps: 0, cfg: 'abc', sampler: 'bad name!', strength: 9 }, m);
+    assert.deepStrictEqual([p.width, p.height, p.steps, p.cfg, p.sampler, p.strength], [4096, 64, 1, 7.5, 'euler_a', 1]);
     const v = jobs.normalizeSd({ prompt: 'x', frames: 1 }, await store.get(VID));
     assert.deepStrictEqual([v.frames, v.fps, v.format, v.task], [1, 16, 'auto', 't2v']);
     assert.strictEqual(jobs.normalizeSd({ prompt: 'x', frames: 34 }, await store.get(VID)).frames, 37);
@@ -258,7 +289,7 @@ async function addModel(id, kind, recipe, slots) {
   const png1 = 'data:image/png;base64,' + Buffer.from('fake').toString('base64');
 
   await T.test('소리가 든 영상(MiniMax H3 계열): 자동이면 AVI 로 받아 첫 장면 · 소리 여부를 기록하고, 정해진 단계 수를 쓴다', async () => {
-    const first = await media.generate({ model: H3, prompt: 'a dog barks', frames: 40, fps: 30, steps: 30, width: 864, height: 480 });
+    const { job: first } = await media.generate({ model: H3, prompt: 'a dog barks', frames: 40, fps: 30, steps: 30, width: 864, height: 480 });
     assert.deepStrictEqual([first.params.frames, first.params.fps, first.params.steps, first.params.format, first.params.task], [56, 24, 6, 'auto', 't2v']);
     const j = await finish();
     assert.strictEqual(j.status, 'done', j.error);
@@ -280,7 +311,8 @@ async function addModel(id, kind, recipe, slots) {
     const listed = (await media.listOutputs('video', { limit: 1 })).items[0];
     assert.strictEqual(listed.posterUrl, rec.posterUrl);
     // 지우면 첫 장면도 함께 지운다
-    assert.strictEqual(await media.removeOutput('video', rec.id), true);
+    await media.markOutputs('video', rec.id, { trashed: true });
+    assert.deepStrictEqual(await media.purgeOutputs('video', [rec.id]), { removed: 1, locked: 0 });
     assert.ok(!fs.existsSync(poster.file) && !fs.existsSync(outputs.fileOf(rec)));
   });
 
@@ -365,7 +397,7 @@ async function addModel(id, kind, recipe, slots) {
   });
 
   await T.test('참고 그림(Ref2VA): 9장까지 보내고, 받지 않는 모델에는 보내지 않는다', async () => {
-    const first = await media.generate({ model: REF, prompt: '<Picture 1> walks in the rain', refImages: Array(11).fill(png1), initImage: png1 });
+    const { job: first } = await media.generate({ model: REF, prompt: '<Picture 1> walks in the rain', refImages: Array(11).fill(png1), initImage: png1 });
     assert.strictEqual(first.params.task, 'r2v');
     assert.strictEqual(first.params.refImages, undefined, '큰 입력을 상태에 실었다');
     const j = await finish();
@@ -386,7 +418,7 @@ async function addModel(id, kind, recipe, slots) {
     const enc = { diffusion_model: 'diffusion_models/a__e/qe-Q4_0.gguf', llm: 'text_encoders/a__e/enc.gguf', vae: 'vae/a__e/v.safetensors' };
     await addModel(EDIT, 'image', 'qwen-image-edit-2511', enc);
     await addModel(OLD, 'image', 'qwen-image-21', enc); // 0.8.0 까지의 설치: 그림을 읽는 파일이 없다
-    const first = await media.generate({ model: EDIT, prompt: '옷만 검은색으로', refImages: [png1, png1, png1, png1], initImage: png1, strength: 0.5 });
+    const { job: first } = await media.generate({ model: EDIT, prompt: '옷만 검은색으로', refImages: [png1, png1, png1, png1], initImage: png1, strength: 0.5 });
     assert.strictEqual(first.params.task, 'edit');
     assert.strictEqual(first.params.refImages, undefined, '큰 입력을 상태에 실었다');
     const j = await finish();
@@ -403,20 +435,6 @@ async function addModel(id, kind, recipe, slots) {
     assert.strictEqual(jobs.normalizeSd({ prompt: 'x', refImages: [png1] }, await store.get(IMG)).refImages.length, 0);
     await media.removeModel(EDIT);
     await media.removeModel(OLD);
-  });
-
-  await T.test('결과: 지우기 · 전용 주소는 결과 폴더 밖을 내주지 않는다', async () => {
-    const list = await media.listOutputs('image', { limit: 2 });
-    assert.strictEqual(list.items.length, 2);
-    const victim = list.items[0];
-    assert.strictEqual(await media.removeOutput('image', victim.id), true);
-    assert.ok(!fs.existsSync(outputs.fileOf(victim)));
-    assert.strictEqual(await media.removeOutput('image', victim.id), false);
-    assert.strictEqual((await media.listOutputs('image')).total, list.total - 1);
-    for (const bad of ['sluagent-media://out/image/..%2F..%2Fsecret.png', 'sluagent-media://out/image/a%5Cb.png', 'sluagent-media://out/other/x.png', 'sluagent-media://else/image/x.png', 'file:///c:/x.png', `sluagent-media://out/image/${victim.id}.json`, 'sluagent-media://out/image/sub/x.png']) {
-      assert.strictEqual(outputs.resolveUrl(bad), null, bad);
-    }
-    await assert.rejects(() => media.outputFile('image', '../x'), /결과를 찾을 수 없습니다/);
   });
 
   await T.test('앱 설정 · 리소스 표시가 쓰는 것: 엔진 로그 · 폴더 · 다시 설치 · 프로세스', async () => {

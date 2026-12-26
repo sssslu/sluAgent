@@ -51,6 +51,28 @@ ok('xlsx: 시트 순서 · 공유 문자열 · 빈 칸 · 날짜 · 참거짓 ·
   });
   assert.strictEqual(textOf('a.xlsx', b), '[시트: 둘째]\n\t직접\n\n[시트: 매출 & 비용]\n품목\t\t굵은 글\n2023-03-15\t2023-03-15\t1200\t2023-03-15 12:00\tTRUE\t7.5');
 });
+ok('xlsx: 걸린 시간의 합계 · 앞말이 붙은 태그 · 서식만 있는 빈 칸', () => {
+  const sheet = (x, styles, rows) =>
+    zip({
+      'xl/workbook.xml': `<${x}workbook><${x}sheets><${x}sheet name="A" sheetId="1" r:id="rId1"/></${x}sheets></${x}workbook>`,
+      'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+      'xl/sharedStrings.xml': `<${x}sst><${x}si><${x}t>근무</${x}t></${x}si></${x}sst>`,
+      'xl/styles.xml': `<${x}styleSheet>${styles}</${x}styleSheet>`,
+      'xl/worksheets/sheet1.xml': `<${x}worksheet><${x}sheetData>${rows}</${x}sheetData></${x}worksheet>`,
+    });
+  const styles = (x) => `<${x}numFmts><${x}numFmt numFmtId="170" formatCode="[h]:mm"/></${x}numFmts><${x}cellXfs><${x}xf numFmtId="0"/><${x}xf numFmtId="46"/><${x}xf numFmtId="170"/><${x}xf numFmtId="20"/></${x}cellXfs>`;
+  // 40.5시간 = 1.6875일. 시계의 시각으로 읽으면 16:30 이 된다
+  const row = (x) => `<${x}row><${x}c r="A1" t="s"><${x}v>0</${x}v></${x}c><${x}c r="B1" s="2"><${x}v>1.6875</${x}v></${x}c><${x}c r="C1" s="1"><${x}v>1.6875115740740741</${x}v></${x}c><${x}c r="D1" s="3"><${x}v>0.6875</${x}v></${x}c><${x}c r="XFD1" s="1"/></${x}row>`;
+  for (const x of ['', 'x:']) assert.strictEqual(textOf('a.xlsx', sheet(x, styles(x), row(x))), '[시트: A]\n근무\t40:30\t40:30:01\t16:30', x || '앞말 없음');
+});
+ok('docx · hwpx: 줄바꿈 없는 하이픈과 묶음 빈칸이 사라지지 않는다', () => {
+  assert.strictEqual(textOf('a.docx', docx('<w:p><w:r><w:t>010</w:t><w:noBreakHyphen/><w:t>1234</w:t></w:r></w:p>')), '010-1234');
+  assert.strictEqual(textOf('a.hwpx', zip({ 'Contents/section0.xml': '<hs:sec><hp:p><hp:run><hp:t>제1조<hp:nbSpace/>목적<hp:fwSpace/>끝</hp:t></hp:run></hp:p></hs:sec>' })), '제1조 목적 끝');
+});
+ok('글 속에 PDF 표시가 적힌 메모는 글로 읽는다', () => {
+  assert.strictEqual(textOf('note.md', '# 형식\nPDF 는 %PDF-1.7 로 시작한다'), '# 형식\nPDF 는 %PDF-1.7 로 시작한다');
+  assert.throws(() => read('noext', '%PDF-1.4 garbage'), /손상/);
+});
 ok('pptx: 슬라이드는 파일 번호가 아니라 발표 순서로', () => {
   const slide = (t) => `<p:sld><a:p><a:r><a:t>${t}</a:t></a:r></a:p></p:sld>`;
   const b = zip({

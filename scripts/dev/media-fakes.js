@@ -35,11 +35,17 @@ function serveBytes(req, res, data, { slowMs = 0, chunk = 64 * 1024 } = {}) {
   tick();
 }
 
-function listen(server, port = 0) {
-  return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => resolve(server.address().port));
-  });
+// 빈 포트에 연다. fetch 는 몇몇 낮은 포트(6000, 10080 등)로는 접속하지 않으므로("bad port") 그런 것이 걸리면 다시 고른다
+async function listen(server, port = 0) {
+  for (;;) {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', resolve);
+    });
+    const got = server.address().port;
+    if (port || got > 10080) return got;
+    await new Promise((r) => server.close(r));
+  }
 }
 
 // repos: { 'owner/name': { files: { 'dir/file': Buffer }, gated?, missing? } }
@@ -124,7 +130,7 @@ function runner(name) {
         results.push('  ok   ' + title);
       } catch (e) {
         failed++;
-        results.push('  FAIL ' + title + '\n       ' + String((e && e.stack) || e).split('\n').slice(0, 4).join('\n       '));
+        results.push('  FAIL ' + title + '\n       ' + String((e && e.stack) || e).split('\n').slice(0, 14).join('\n       '));
       }
     },
     done() {
@@ -135,4 +141,4 @@ function runner(name) {
   };
 }
 
-module.exports = { fakeHF, fakeRelease, sha256, runner };
+module.exports = { fakeHF, fakeRelease, listen, sha256, runner };

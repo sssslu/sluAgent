@@ -121,7 +121,12 @@ function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500, recentTo = 0, t
       if (last && last.role === 'user') {
         last.content = [last.content, u.content].filter(Boolean).join('\n\n');
         if (u.media.length) last.media = [...(last.media || []), ...u.media];
-      } else out.push({ role: 'user', content: u.content, ...(u.media.length ? { media: u.media } : {}) });
+        return;
+      }
+      // 도구를 쓰다가 멈춘 차례(중지, 단계 제한) 뒤의 새 말: 사이에 답이 없으면 도구 메시지를 건너뛰고 순서를 보는
+      // 템플릿(Mistral 등)이 "사용자가 잇달아 말했다"며 거절한다. 그 대화도 무엇을 보내든 계속 실패한다.
+      if (last && last.role === 'tool') out.push({ role: 'assistant', content: '(The user stopped this turn before an answer was written.)', toolCalls: [] });
+      out.push({ role: 'user', content: u.content, ...(u.media.length ? { media: u.media } : {}) });
     } else if (m.role === 'assistant') {
       const calls = (m.toolCalls || []).map((c) => ({ id: c.id, name: c.name, args: c.args || {} }));
       if (m.content || calls.length) out.push({ role: 'assistant', content: m.content || '', toolCalls: calls });
@@ -135,4 +140,4 @@ function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500, recentTo = 0, t
   return out;
 }
 
-module.exports = { toolPrompt, buildMessages, shrinkFiles };
+module.exports = { buildMessages, shrinkFiles };

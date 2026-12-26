@@ -32,7 +32,13 @@ function walk(xml, on) {
   }
 }
 
-// 문단으로 된 글(docx · pptx · hwpx). names: { p: 문단, t: 글자, tr · tc: 표의 줄과 칸, tab, br: [...], skip: [...] }
+// 태그 이름의 앞말(x:row → row)을 떼고 부른다. 엑셀 파일은 만든 프로그램에 따라 앞말이 붙기도 한다
+const walkLocal = (xml, on) => {
+  const local = (n) => n.slice(n.indexOf(':') + 1);
+  walk(xml, { ...on, open: on.open && ((n, a, self) => on.open(local(n), a, self)), close: on.close && ((n) => on.close(local(n))) });
+};
+
+// 문단으로 된 글(docx · pptx · hwpx). names: { p: 문단, t: 글자, tr · tc: 표의 줄과 칸, tab, br: [...], skip: [...], as: { 태그로 적는 글자 } }
 function paragraphs(xml, names) {
   let out = '';
   let textDepth = 0;
@@ -50,6 +56,7 @@ function paragraphs(xml, names) {
       else if (n === names.tc) cells.push('');
       else if (n === names.tab) put('\t');
       else if (names.br.includes(n)) put('\n');
+      else if (names.as && names.as[n]) put(names.as[n]);
     },
     close(n) {
       if (names.skip.includes(n)) {
@@ -84,7 +91,7 @@ function rels(zip, part) {
   const dir = part.slice(0, i + 1);
   const xml = zip.text(`${dir}_rels/${part.slice(i + 1)}.rels`) || '';
   const map = {};
-  walk(xml, {
+  walkLocal(xml, {
     open(n, a) {
       if (n !== 'Relationship') return;
       const target = attrOf(a, 'Target');
@@ -98,9 +105,9 @@ function rels(zip, part) {
   return map;
 }
 
-const DOCX = { p: 'w:p', t: 'w:t', tr: 'w:tr', tc: 'w:tc', tab: 'w:tab', br: ['w:br', 'w:cr'], skip: ['mc:Fallback', 'w:tabs'] };
+const DOCX = { p: 'w:p', t: 'w:t', tr: 'w:tr', tc: 'w:tc', tab: 'w:tab', br: ['w:br', 'w:cr'], skip: ['mc:Fallback', 'w:tabs'], as: { 'w:noBreakHyphen': '-' } };
 const PPTX = { p: 'a:p', t: 'a:t', tr: 'a:tr', tc: 'a:tc', tab: 'a:tab', br: ['a:br'], skip: ['mc:Fallback'] };
-const HWPX = { p: 'hp:p', t: 'hp:t', tr: 'hp:tr', tc: 'hp:tc', tab: 'hp:tab', br: ['hp:lineBreak'], skip: ['hp:ctrl', 'hp:secPr'] };
+const HWPX = { p: 'hp:p', t: 'hp:t', tr: 'hp:tr', tc: 'hp:tc', tab: 'hp:tab', br: ['hp:lineBreak'], skip: ['hp:ctrl', 'hp:secPr'], as: { 'hp:nbSpace': ' ', 'hp:fwSpace': ' ' } };
 
 const docx = (zip) => tidy(paragraphs(zip.text('word/document.xml'), DOCX));
 
@@ -134,7 +141,7 @@ function sharedStrings(zip) {
   let cur = '';
   let inT = false;
   let phonetic = 0; // 발음 표기(rPh)는 셀 내용이 아니다
-  walk(xml, {
+  walkLocal(xml, {
     open(n) {
       if (n === 'si') cur = '';
       else if (n === 'rPh') phonetic++;
@@ -150,7 +157,7 @@ function sharedStrings(zip) {
   return out;
 }
 
-// 셀 서식 번호 → 'date' | 'time' | 'datetime' | ''. 날짜는 숫자로 저장돼 있어서(45000 = 2023-03-15) 서식을 봐야 날짜인 줄 안다
+// 셀 서식 번호 → 'date' | 'time' | 'datetime' | 'elapsed'(걸린 시간 [h]:mm) | ''. 날짜는 숫자로 저장돼 있어서(45000 = 2023-03-15) 서식을 봐야 날짜인 줄 안다
 function dateStyles(zip) {
   const xml = zip.text('xl/styles.xml');
   const out = [];
@@ -159,14 +166,16 @@ function dateStyles(zip) {
   let inXfs = false;
   const kind = (id) => {
     if (id >= 14 && id <= 17) return 'date';
+    if (id === 46) return 'elapsed';
     if ((id >= 18 && id <= 21) || (id >= 45 && id <= 47)) return 'time';
     if (id === 22) return 'datetime';
+    if (/\[(h+|m+|s+)\]/i.test(custom[id] || '')) return 'elapsed';
     const code = String(custom[id] || '').replace(/"[^"]*"|\\.|\[(?!h|m|s)[^\]]*\]/gi, '');
     const d = /[yd]/i.test(code);
     const t = /[hs]/i.test(code);
     return d && t ? 'datetime' : d ? 'date' : t ? 'time' : '';
   };
-  walk(xml, {
+  walkLocal(xml, {
     open(n, a) {
       if (n === 'numFmt') custom[Number(attrOf(a, 'numFmtId'))] = attrOf(a, 'formatCode');
       else if (n === 'cellXfs') inXfs = true;
@@ -178,6 +187,12 @@ function dateStyles(zip) {
 }
 
 function serialDate(v, kind, base1904) {
+  if (kind === 'elapsed') {
+    // 하루를 넘는 시간의 합계: 시계의 시각으로 바꾸면 40시간 30분이 16:30 이 된다
+    const sec = Math.round(Math.abs(v) * 86400);
+    const two = (n) => String(n).padStart(2, '0');
+    return `${v < 0 ? '-' : ''}${Math.floor(sec / 3600)}:${two(Math.floor(sec / 60) % 60)}${sec % 60 ? ':' + two(sec % 60) : ''}`;
+  }
   const ms = Math.round((v + (base1904 ? 1462 : 0) - 25569) * 86400000);
   const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return String(v);
@@ -192,7 +207,7 @@ function xlsx(zip) {
   const map = rels(zip, 'xl/workbook.xml');
   const sheets = [];
   let base1904 = false;
-  walk(zip.text('xl/workbook.xml'), {
+  walkLocal(zip.text('xl/workbook.xml'), {
     open(n, a) {
       if (n === 'sheet') sheets.push({ name: attrOf(a, 'name'), path: map[attrOf(a, 'r:id')] });
       else if (n === 'workbookPr') base1904 = /^(1|true)$/.test(attrOf(a, 'date1904'));
@@ -206,7 +221,7 @@ function xlsx(zip) {
     let row = [];
     let cell = null;
     let grab = false;
-    walk(xml, {
+    walkLocal(xml, {
       open(n, a) {
         if (n === 'row') row = [];
         else if (n === 'c') cell = { col: colOf(attrOf(a, 'r')), type: attrOf(a, 't'), style: Number(attrOf(a, 's')) || 0, text: '' };
@@ -226,7 +241,7 @@ function xlsx(zip) {
           row[col] = v.replace(/\s*\n\s*/g, ' / ').replace(/\t/g, ' ');
           cell = null;
         } else if (n === 'row') {
-          const line = Array.from(row, (v) => v ?? '').join('\t');
+          const line = Array.from(row, (v) => v ?? '').join('\t').replace(/\t+$/, ''); // 서식만 있는 빈 칸은 글이 아니다
           if (line.trim()) lines.push(line);
         }
       },
@@ -247,4 +262,4 @@ function extract(buf) {
   throw new Error('압축 파일은 붙일 수 없습니다. 풀어서 안의 파일을 붙이세요.');
 }
 
-module.exports = { extract, unescape };
+module.exports = { extract };

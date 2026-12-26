@@ -1,18 +1,19 @@
 // 이미지 · 영상(· 소리) 홈: 엔진 설치 안내, 설치한 모델, 설치할 수 있는 모델 목록.
 // 대화 홈(home.js)과 같은 모양을 쓴다 — 위쪽의 종류 전환으로 오간다.
-import { api, h, clear, icon, fmtBytes, fmtCount, timeAgo, toast, confirmDialog } from './util.js';
+import { api, h, clear, patch, icon, fmtBytes, fmtCount, timeAgo, toast, confirmDialog } from './util.js';
 import { store, navigate, refreshMediaStatus, refreshMediaModels, installMediaEngine, installMediaModel, dismissMediaPullError } from './app.js';
 import { openAppSettings } from './appsettings.js';
 import { vramGB, ramGB, gpuShort, hwSummary } from './hw.js';
 import { kindTabs, kindOf, ENGINE_NAME, AUDIO_TASKS } from './kinds.js';
+import { engineProgressBanner } from './studio-common.js';
+import { openAdopt } from './media-adopt.js';
 
 const MediaFit = window.MediaFit; // shared/mediafit.js
 const MF = window.MediaFacets; // shared/mediafacets.js — 줄 세우기 · 이름 검색 · 필터의 규칙
 const SEARCH_DELAY = 120;
 const KIND_HINT = { any: '여러 개를 고르면 그 가운데 하나라도 맞는 모델을 보여 줍니다.', one: '하나만 고릅니다. 다시 누르면 풀립니다.' };
-const ENGINE_PHASE = { download: '내려받는 중', verify: '받은 파일 확인 중', extract: '압축 푸는 중', check: '실행 확인 중' };
 // 이 PC 에서 어떻게 도는가(파일 크기로 셈한 어림)
-export const MEDIA_FIT = {
+const MEDIA_FIT = {
   gpu: { label: 'GPU에 전부 올라감', cls: 'good', tip: '모델 파일이 모두 그래픽카드 메모리에 들어갑니다.' },
   tight: { label: 'GPU에 올라감 · 빠듯', cls: 'warn', tip: '그리는 모델은 그래픽카드에 올라가고, 글을 읽는 모델은 번갈아 올리거나 RAM에서 돕니다. 큰 그림이나 긴 영상은 느려질 수 있습니다.' },
   partial: { label: '일부 CPU 사용 · 느림', cls: 'bad', tip: '그래픽카드 메모리보다 커서 일부가 RAM에서 돕니다. 돌아가지만 많이 느립니다.' },
@@ -114,27 +115,11 @@ export function mountMediaHome(root, kind) {
 
   // ---------- 엔진 설치 안내 ----------
   function renderBanner() {
-    clear(banner);
-    if (!M.enginesLoaded) return;
     const e = engine() || {};
     const p = engineBusy();
-    if (p) {
-      const pct = Math.max(0, Math.min(100, p.percent || 0));
-      banner.appendChild(
-        h(
-          'div',
-          { class: 'banner info' },
-          h(
-            'div',
-            { class: 'banner-grow' },
-            h('div', null, h('strong', null, '엔진을 설치하는 중입니다. '), `${ENGINE_PHASE[p.phase] || '준비 중'} · ${pct.toFixed(0)}%` + (p.total ? ` · ${fmtBytes(p.completed)} / ${fmtBytes(p.total)}` : '')),
-            h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: pct + '%' } }))
-          ),
-          h('button', { class: 'btn', onClick: () => api.media.cancelEngine(engineId).catch(() => {}) }, '취소')
-        )
-      );
-      return;
-    }
+    if (M.enginesLoaded && p) return void patch(banner, engineProgressBanner(p, () => api.media.cancelEngine(engineId)));
+    clear(banner);
+    if (!M.enginesLoaded) return;
     if (e.state !== 'ready') {
       const bad = e.state === 'error';
       banner.appendChild(
@@ -176,6 +161,8 @@ export function mountMediaHome(root, kind) {
       let text;
       if (st.waiting) text = '같은 파일을 받는 다른 설치를 기다리는 중…';
       else if (st.phase === 'verify') text = '무결성 확인 중…';
+      else if (st.phase === 'check') text = `가진 파일이 같은 것인지 확인하는 중… ${pct.toFixed(0)}%`;
+      else if (st.phase === 'copy') text = `가진 파일을 복사하는 중… ${pct.toFixed(0)}%`;
       else if (st.phase === 'finalize') text = '마무리 중…';
       else if (st.total > 0 && pct < 100) text = `${pct.toFixed(pct < 10 ? 1 : 0)}% · ${fmtBytes(st.completed)} / ${fmtBytes(st.total)}` + (st.count > 1 ? ` · 파일 ${Math.max(1, st.index)}/${st.count}` : '');
       else if (st.total > 0) text = '마무리 중…';
@@ -215,7 +202,7 @@ export function mountMediaHome(root, kind) {
     clear(installedBox);
     const list = myModels();
     const total = list.reduce((s, m) => s + (m.bytes || 0), 0);
-    installedBox.appendChild(h('div', { class: 'sec-head' }, h('h2', null, `내 ${K.label} 모델`), h('span', { class: 'sec-sub' }, M.modelsLoaded ? `${list.length}개 설치됨${list.length ? ' · 디스크 ' + fmtBytes(total) : ''}` : '')));
+    installedBox.appendChild(h('div', { class: 'sec-head' }, h('h2', null, `내 ${K.label} 모델`), h('span', { class: 'sec-sub' }, M.modelsLoaded ? `${list.length}개 설치됨${list.length ? ' · 디스크 ' + fmtBytes(total) : ''}` : ''), isAudio ? null : h('button', { class: 'btn small ghost', style: { marginLeft: 'auto' }, title: 'ChromaMotion · ComfyUI 가 받아 둔 모델 파일을 다시 받지 않고 씁니다', 'data-act': 'adopt', onClick: openAdopt }, icon('folder', 13), '가진 파일 가져오기')));
     const pulling = [...M.pulls.values()].filter((p) => p.kind === kind && !installedById(p.id));
     const failed = [...M.pullErrors.keys()].filter((id) => !installedById(id) && !M.pulls.has(id) && itemOfId(id));
     if (!list.length && !pulling.length && !failed.length) {
@@ -279,9 +266,10 @@ export function mountMediaHome(root, kind) {
     const v = picked || mine || (b ? MediaFit.pick(it, b) : it.variants[Math.floor(it.variants.length / 2)]) || null;
     if (!v) return { it, v: null };
     const id = modelIdOf(it, v.quant);
+    const m = installedById(id);
     const partsNeed = it.parts.filter((p) => !have.has(relOf(p)));
     const download = v.bytes + partsNeed.reduce((n, p) => n + p.size, 0);
-    return { it, v, id, download, partsHave: it.parts.length - partsNeed.length, fit: b ? MediaFit.fitOf(it, v, b) : null, installed: !!installedById(id), pulling: M.pulls.has(id) };
+    return { it, v, id, download, partsHave: it.parts.length - partsNeed.length, fit: b ? MediaFit.fitOf(it, v, b) : null, installed: !!m && !m.broken, pulling: M.pulls.has(id) };
   }
 
   async function installRow(row) {

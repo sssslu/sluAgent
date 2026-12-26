@@ -203,14 +203,12 @@
   await until(() => $$('.gallery .thumb').length === 3, 8000);
   $$('.gallery .thumb')[0].click();
   await until(() => $('#modal-root .viewer'), 3000);
-  check('결과 보기: 참고 그림 수가 적혀 있다', /참고 그림 \| 2장/.test(text($('#modal-root .viewer-side'))), text($('#modal-root .viewer-side')));
-  // 삭제: 첫 장면 파일도 함께
-  modalBtn('삭제').click();
-  await until(() => $$('#modal-root .modal').length === 2, 3000);
-  $$('#modal-root .modal')[1].querySelector('.btn.danger').click();
-  await until(() => $$('.gallery .thumb').length === 2 && !$('#modal-root .viewer'), 5000);
-  const gone = await fetch(rec3.posterUrl).then((r) => r.status).catch(() => 'blocked');
-  check('삭제: 목록에서 사라진다', $$('.gallery .thumb').length === 2, gone);
+  check('결과 보기: 넣었던 참고 그림이 보인다', $$('#modal-root .src-list img').length === 2 && (await until(() => $('#modal-root .src-list img').naturalWidth > 0, 3000)), text($('#modal-root .viewer-side')));
+  modalBtn('휴지통으로').click();
+  await until(() => $$('.gallery .thumb').length === 2, 5000);
+  if (modalBtn('닫기')) modalBtn('닫기').click(); // 다음 것을 보여 주고 있다
+  await until(() => !$('#modal-root .viewer'), 3000);
+  check('휴지통으로: 목록에서 사라진다', $$('.gallery .thumb').length === 2);
 
   // ---------- 이미지: 고정 단계 ----------
   $('[data-act=back]').click();

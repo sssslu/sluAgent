@@ -1,4 +1,4 @@
-import { api, h, add, clear, icon, fmtBytes, fmtMem, fmtCtx, timeAgo, fmtDuration, renderMarkdown, copyText, toast, confirmDialog, promptDialog, modal } from './util.js';
+import { api, h, add, clear, patch, icon, fmtBytes, fmtCtx, timeAgo, fmtDuration, clock, renderMarkdown, copyText, toast, confirmDialog, promptDialog, modal } from './util.js';
 import { store, navigate } from './app.js';
 import { createMonitor } from './monitor.js';
 import { prepare, release, docSub } from './attach.js';
@@ -12,6 +12,31 @@ const CTX_OPTIONS = [
   [65536, '64K'],
   [131072, '128K'],
 ];
+
+// 보내지 않고 둔 것. 모델 목록에 다녀오거나(글과 붙인 것) 앱을 껐다 켜도(글) 남아 있게 화면 밖에 둔다
+const DRAFT_KEY = 'drafts'; // localStorage: 대화 id → 적어 둔 글
+const keptFiles = new Map(); // 대화 id → 붙여 둔 것들
+function keptTexts() {
+  try {
+    const j = JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}');
+    return j && typeof j === 'object' ? j : {};
+  } catch {
+    return {};
+  }
+}
+
+// 옆으로 넘치는 줄을 마우스 휠로 넘긴다(스크롤 막대는 숨겨 두었다)
+function wheelSideways(el) {
+  el.addEventListener(
+    'wheel',
+    (e) => {
+      if (el.scrollWidth <= el.clientWidth || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    },
+    { passive: false }
+  );
+}
 
 const TOOL_LABEL = {
   list_dir: '폴더 보기',
@@ -163,15 +188,8 @@ export function mountWorkspace(root, model) {
     modelStrip.scrollLeft = left;
   }
 
-  modelStrip.addEventListener(
-    'wheel',
-    (e) => {
-      if (modelStrip.scrollWidth <= modelStrip.clientWidth || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-      e.preventDefault();
-      modelStrip.scrollLeft += e.deltaY;
-    },
-    { passive: false }
-  );
+  wheelSideways(modelStrip);
+  wheelSideways(tabbar);
 
   function loadInfo(name) {
     if (infos.has(name)) return Promise.resolve(infos.get(name));
@@ -247,7 +265,7 @@ export function mountWorkspace(root, model) {
     clear(metaBox);
     const m = store.findInstalled(model);
     const parts = [];
-    if (m) parts.push(...[m.parameterSize, m.quantization, m.remote ? '클라우드' : fmtBytes(m.size)].filter(Boolean));
+    if (m) parts.push(...[m.parameterSize, m.quantization, fmtBytes(m.size)].filter(Boolean));
     if (modelInfo?.contextLength) parts.push('최대 컨텍스트 ' + fmtCtx(modelInfo.contextLength));
     metaBox.appendChild(h('span', null, parts.join(' · ')));
     const caps = { tools: '도구 호출', vision: '이미지', thinking: '추론' };
@@ -260,7 +278,9 @@ export function mountWorkspace(root, model) {
   }
 
   // ---------- 세션 목록 ----------
+  let restoring = true; // 지난번 탭을 되살리는 중: 다 되살리기 전에 적으면 아직 못 연 탭이 목록에서 사라진다
   function persistTabs() {
+    if (restoring) return;
     try {
       localStorage.setItem(tabsKey, JSON.stringify({ open: order, active: activeId }));
     } catch {}
@@ -384,17 +404,6 @@ export function mountWorkspace(root, model) {
   }
 
   // ---------- 탭 ----------
-  // 탭이 많아 옆으로 넘치면 탭 줄이 옆으로 밀린다(스크롤 막대는 숨겨 두었다): 마우스 휠로 넘길 수 있게 한다
-  tabbar.addEventListener(
-    'wheel',
-    (e) => {
-      if (tabbar.scrollWidth <= tabbar.clientWidth || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-      e.preventDefault();
-      tabbar.scrollLeft += e.deltaY;
-    },
-    { passive: false }
-  );
-
   function renderTabs() {
     // 다시 그려도 탭 줄을 밀어 둔 자리는 그대로 둔다(예전에는 응답이 시작되고 끝날 때마다 맨 앞으로 돌아갔다)
     const left = tabbar.scrollLeft;
@@ -457,6 +466,7 @@ export function mountWorkspace(root, model) {
     if (tab) {
       monitor.setLastStats(tab.lastStats || null);
       requestAnimationFrame(() => {
+        autoGrow(tab.input);
         if (tab.pinned) scrollBottom(tab);
         tab.input.focus();
       });
@@ -475,7 +485,11 @@ export function mountWorkspace(root, model) {
       toast('대화를 열지 못했습니다', 'error');
       return;
     }
-    if (disposed || tabs.has(id)) return;
+    if (disposed) return;
+    if (tabs.has(id)) {
+      if (focus) activate(id); // 읽는 사이에 다른 쪽(탭 복원)이 먼저 열었다
+      return;
+    }
     const tab = createTab(session);
     loadInfo(session.model);
     tabs.set(id, tab);
@@ -557,36 +571,36 @@ export function mountWorkspace(root, model) {
     modal({ title: '다른 모델에게', width: 560, body, actions: [{ label: '닫기', value: false }], onOpen: (c) => (close = c) });
   }
 
-  function closeTab(id) {
+  // 탭을 치운다(닫기 · 대화 삭제). 보고 있던 탭이면 옆의 탭으로 넘어간다
+  function dropTab(id) {
     const tab = tabs.get(id);
-    if (!tab) return;
-    if (tab.streaming) api.chat.stop(id).catch(() => {});
     if (tab.live?.timer) clearTimeout(tab.live.timer);
-    tab.drafts.forEach(release);
+    tab.drafts.splice(0).forEach(release); // 아직 읽는 중인 파일도 목록에서 빠져, 다 읽으면 스스로 치워진다
     tab.root.remove();
     tabs.delete(id);
     const idx = order.indexOf(id);
     order = order.filter((x) => x !== id);
+    if (activeId === id) {
+      activeId = null;
+      const next = order[Math.min(idx, order.length - 1)] || null;
+      if (next) return activate(next);
+      monitor.setLastStats(null);
+    }
+    renderTabs();
+    renderSessions();
+    persistTabs();
+  }
+
+  function closeTab(id) {
+    const tab = tabs.get(id);
+    if (!tab) return;
+    if (tab.streaming) api.chat.stop(id).catch(() => {});
     // 한 번도 쓰지 않은 빈 대화는 닫을 때 정리
     if (!tab.session.messages.length) {
       api.sessions.remove(id).catch(() => {});
       metas = metas.filter((m) => m.id !== id);
     }
-    if (activeId === id) {
-      const next = order[Math.min(idx, order.length - 1)] || null;
-      activeId = null;
-      if (next) activate(next);
-      else {
-        renderTabs();
-        renderSessions();
-        persistTabs();
-        monitor.setLastStats(null);
-      }
-    } else {
-      renderTabs();
-      renderSessions();
-      persistTabs();
-    }
+    dropTab(id);
   }
 
   async function deleteSession(id) {
@@ -598,26 +612,11 @@ export function mountWorkspace(root, model) {
       danger: true,
     });
     if (!ok) return;
-    const tab = tabs.get(id);
-    if (tab) {
-      if (tab.streaming) await api.chat.stop(id).catch(() => {});
-      tab.root.remove();
-      tabs.delete(id);
-      const idx = order.indexOf(id);
-      order = order.filter((x) => x !== id);
-      if (activeId === id) {
-        activeId = null;
-        const next = order[Math.min(idx, order.length - 1)] || null;
-        if (next) activate(next);
-      }
-    }
-    try {
-      await api.sessions.remove(id);
-    } catch {}
+    if (tabs.get(id)?.streaming) await api.chat.stop(id).catch(() => {});
     metas = metas.filter((m) => m.id !== id);
-    renderTabs();
-    renderSessions();
-    persistTabs();
+    if (tabs.has(id)) dropTab(id);
+    else renderSessions();
+    await api.sessions.remove(id).catch(() => {});
   }
 
   async function renameSession(id) {
@@ -680,8 +679,6 @@ export function mountWorkspace(root, model) {
         .catch(() => img.replaceWith(h('span', { class: 'att-gone' }, '그림 없음')));
     return img;
   }
-
-  const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
   function openAttachment(tab, a) {
     let body;
@@ -779,12 +776,11 @@ export function mountWorkspace(root, model) {
 
   // 입력창 위의 첨부 줄
   function drawStrip(tab) {
-    clear(tab.strip);
     // askedVision: 그림이 든 질문을 옮겨 왔는데 이 모델에 그림을 읽는 파일이 없다 — 붙인 것이 없어도 받으라고 알린다
     if (visionOf(modelOf(tab)).state === 'ready') tab.askedVision = false;
     tab.strip.hidden = !tab.drafts.length && !tab.askedVision;
-    if (tab.strip.hidden) return;
-    add(
+    if (tab.strip.hidden) return void clear(tab.strip);
+    patch(
       tab.strip,
       !tab.drafts.length ? null : h(
         'div',
@@ -1164,6 +1160,7 @@ export function mountWorkspace(root, model) {
     autoGrow(tab.input);
     tab.drafts = [];
     drawStrip(tab);
+    tab.startedAt = performance.now();
     tab.streaming = true;
     updateComposer(tab);
     const userMsg = { role: 'user', content: text, ...(drafts.length ? { attachments: drafts.map(shownOf) } : {}), at: Date.now() };
@@ -1331,7 +1328,9 @@ export function mountWorkspace(root, model) {
       ),
       dropHint
     );
-    const tab = { id: session.id, session, root: rootEl, msgs, input, sendBtn, stopBtn, settingsBtn, streaming: false, live: null, pinned: true, lastStats: null, cards: new Map(), auto: new Set(), pendingCalls: null, attention: false, drafts: [], strip };
+    const tab = { id: session.id, session, root: rootEl, msgs, input, sendBtn, stopBtn, settingsBtn, streaming: false, live: null, pinned: true, lastStats: null, cards: new Map(), auto: new Set(), pendingCalls: null, attention: false, drafts: keptFiles.get(session.id) || [], strip, startedAt: -1e9 };
+    keptFiles.delete(session.id);
+    input.value = keptTexts()[session.id] || '';
     tab.refreshAgent = () => {
       const a = tab.session.agent || { enabled: false, cwd: '' };
       const name = modelOf(tab);
@@ -1429,6 +1428,8 @@ export function mountWorkspace(root, model) {
     });
     sendBtn.addEventListener('click', () => send(tab));
     stopBtn.addEventListener('click', () => {
+      // [보내기]를 두 번 누르면 두 번째 누름이 같은 자리에 나타난 이 단추에 떨어진다
+      if (performance.now() - tab.startedAt < 500) return;
       api.chat.stop(tab.id).catch(() => {});
       input.focus(); // 이 단추는 곧 숨는다: 초점을 입력창으로 옮겨 둔다
     });
@@ -1444,6 +1445,10 @@ export function mountWorkspace(root, model) {
     });
     tab.refreshAgent();
     renderMessages(tab);
+    if (tab.drafts.length) {
+      if (tab.drafts.some(isMedia)) checkVision(modelOf(tab));
+      drawStrip(tab);
+    }
     return tab;
   }
 
@@ -1557,6 +1562,8 @@ export function mountWorkspace(root, model) {
           tab.msgs.appendChild(messageEl(tab, p.message));
         }
         if (p.error) tab.msgs.appendChild(errorEl(p.error));
+        // 한 글자도 나오기 전에 멈추면 질문만 남는다: 왜 답이 없는지 알린다("다시 생성"이면 이전 답이 돌아와 있다)
+        else if (p.stopped && !p.message && !p.restored) toast('오류가 발생했습니다: 답이 나오기 전에 중지되었습니다.', 'error', 5000);
         if (p.stats) {
           tab.lastStats = p.stats;
           if (activeId === tab.id) monitor.setLastStats(p.stats);
@@ -1614,6 +1621,20 @@ export function mountWorkspace(root, model) {
   document.addEventListener('dragover', noOpen);
   document.addEventListener('drop', noOpen);
 
+  // 적어 둔 글을 남긴다(이 화면을 나갈 때, 앱을 닫을 때)
+  function keepTexts() {
+    const all = keptTexts();
+    for (const [id, tab] of tabs) {
+      if (tab.input.value.trim()) all[id] = tab.input.value;
+      else delete all[id];
+    }
+    for (const id of Object.keys(all)) if (metas.length && !metas.some((m) => m.id === id)) delete all[id]; // 지운 대화의 것
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(all));
+    } catch {}
+  }
+  window.addEventListener('pagehide', keepTexts);
+
   // ---------- 시작 ----------
   renderMeta();
   renderTabs();
@@ -1636,6 +1657,8 @@ export function mountWorkspace(root, model) {
     const ids = (saved?.open || []).filter((id) => metas.some((m) => m.id === id));
     for (const id of ids) await openSession(id, { focus: false });
     if (disposed) return;
+    restoring = false;
+    persistTabs();
     // 탭을 되살리는 사이에 사용자가 이미 다른 대화를 열었으면 그것을 그대로 둔다(예전에는 지난번 탭으로 도로 넘어갔다)
     if (activeId) return;
     // 들어온 모델의 탭을 연다. 그 모델의 열린 탭이 없으면 그 모델의 첫 화면(최근 대화)을 보여 준다
@@ -1648,6 +1671,8 @@ export function mountWorkspace(root, model) {
   return () => {
     disposed = true;
     persistTabs();
+    keepTexts();
+    window.removeEventListener('pagehide', keepTexts);
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('dragover', noOpen);
     document.removeEventListener('drop', noOpen);
@@ -1655,7 +1680,8 @@ export function mountWorkspace(root, model) {
     for (const tab of tabs.values()) {
       if (tab.streaming) api.chat.stop(tab.id).catch(() => {});
       if (tab.live?.timer) clearTimeout(tab.live.timer);
-      tab.drafts.forEach(release);
+      const ready = tab.drafts.filter((d) => !d.busy);
+      if (ready.length) keptFiles.set(tab.id, ready);
     }
     monitor.dispose();
   };

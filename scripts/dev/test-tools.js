@@ -58,7 +58,7 @@ const ok = (what) => console.log(`  ✓ ${what}`) || n++;
   assert(get('old.ini').equals(bytes('name=', GANA, '\r\n')), '덮어쓸 때도 원래 인코딩을 지켜야 한다');
   r = await run('write_file', { path: 'old.ini', content: 'name=😀\n' });
   assert(r.ok && r.text.includes('UTF-8 로 저장'), r.text);
-  assert(get('old.ini').equals(Buffer.from('name=😀\n', 'utf8')));
+  assert(get('old.ini').equals(Buffer.from('name=😀\r\n', 'utf8')));
   ok('덮어쓸 때 인코딩을 지키고, 못 지키면 UTF-8 로 쓰고 그렇게 알린다');
 
   put('uhc.txt', bytes('a=', [0x8c, 0x63], '\n')); // 똠 (CP949 확장 영역)
@@ -103,6 +103,33 @@ const ok = (what) => console.log(`  ✓ ${what}`) || n++;
   assert(get('plain.txt').equals(Buffer.from('alpha\n베타\n', 'utf8')));
   ok('보통의 UTF-8 파일은 전과 같다');
 
+  // ---------- 줄바꿈 ----------
+  console.log('줄바꿈 지키기');
+  put('go.bat', '@echo off\r\necho 1\r\n');
+  r = await run('write_file', { path: 'go.bat', content: '@echo off\necho 2\n' });
+  assert(r.ok && get('go.bat').equals(Buffer.from('@echo off\r\necho 2\r\n')), JSON.stringify(get('go.bat').toString()));
+  put('unix.sh', 'a\nb\n');
+  await run('write_file', { path: 'unix.sh', content: 'a\nc\n' });
+  assert(get('unix.sh').equals(Buffer.from('a\nc\n')));
+  ok('CRLF 파일을 덮어쓸 때 CRLF 로 남는다(LF 파일은 LF 로)');
+  put('crlf.txt', 'one\r\ntwo\r\n');
+  r = await run('edit_file', { path: 'crlf.txt', old_text: 'one', new_text: 'one\nand a half' });
+  assert(r.ok && get('crlf.txt').equals(Buffer.from('one\r\nand a half\r\ntwo\r\n')), JSON.stringify(get('crlf.txt').toString()));
+  put('mixed.txt', 'a\r\nb\r\nfoo\nbar\nend\r\n');
+  r = await run('edit_file', { path: 'mixed.txt', old_text: 'foo\nbar', new_text: 'foo\nBAR' });
+  assert(r.ok && get('mixed.txt').equals(Buffer.from('a\r\nb\r\nfoo\nBAR\nend\r\n')), r.text);
+  r = await run('edit_file', { path: 'mixed.txt', old_text: 'a\nb', new_text: 'A\nB' });
+  assert(r.ok && get('mixed.txt').equals(Buffer.from('A\r\nB\r\nfoo\nBAR\nend\r\n')), r.text);
+  ok('줄바꿈이 섞인 파일도 여러 줄을 한꺼번에 고친다');
+
+  // ---------- 작업 폴더 ----------
+  put('..notes.txt', 'x');
+  r = await run('read_file', { path: '..notes.txt' });
+  assert(r.ok, r.text);
+  r = await run('read_file', { path: '../x.txt' });
+  assert(!r.ok && r.text.includes('작업 폴더 밖'), r.text);
+  ok('이름이 점 두 개로 시작하는 파일은 되고, 폴더 밖은 안 된다');
+
   // ---------- 승인 미리보기 ----------
   console.log('승인 미리보기');
   put('data.bin', Buffer.from([1, 2, 0, 0, 3, 4, 0, 5]));
@@ -139,6 +166,23 @@ const ok = (what) => console.log(`  ✓ ${what}`) || n++;
   r = await run('search_text', { query: 'NEEDLE_42' });
   assert(r.ok && r.text.includes('app.min.js:1:') && r.text.includes('NEEDLE_42'), r.text);
   ok('긴 줄 뒤쪽에 있는 내용도 찾는다');
+
+  // 겹친 반복이 든 정규식: 짧은 줄 하나에서도 몇 분을 돈다. 도중에 끊지 못하면 앱의 창이 통째로 멈춘다
+  put('slow.ts', 'function foo(' + 'a'.repeat(34) + ': string) {\n');
+  t = Date.now();
+  r = await run('search_text', { query: 'function\\s+\\w+\\s*\\((\\s*\\w+\\s*,?)*\\)\\s*\\{', path: 'slow.ts' });
+  assert(r.ok && r.text.includes('너무 오래 걸려') && Date.now() - t < 5000, r.text + ' ' + (Date.now() - t));
+  ok(`끝나지 않는 정규식은 끊고 까닭을 알린다 (${Date.now() - t}ms)`);
+
+  fs.mkdirSync(path.join(root, 'build'));
+  put('build/only-here.nsh', 'HIDDEN_TOKEN');
+  r = await run('search_text', { query: 'HIDDEN_TOKEN' });
+  assert(r.ok && /일치하는 내용이 없습니다.*건너뛴 폴더: build/s.test(r.text), r.text);
+  r = await run('find_files', { pattern: '*.nsh' });
+  assert(r.ok && r.text.includes('건너뛴 폴더: build'), r.text);
+  r = await run('search_text', { query: 'HIDDEN_TOKEN', path: 'build' });
+  assert(r.ok && r.text.includes('build/only-here.nsh:1:'), r.text);
+  ok('건너뛴 폴더가 있으면 알리고, 그 폴더를 짚으면 찾는다');
 
   const lines = [];
   for (let i = 1; i <= 30000; i++) lines.push(`line ${i} ${'x'.repeat(30)}`);

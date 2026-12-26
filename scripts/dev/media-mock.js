@@ -77,6 +77,9 @@ put('test/not-lora', 'model.safetensors', (() => {
   return Buffer.concat([len, json, rnd(64)]);
 })());
 
+// 빠른 미리보기에 쓰는 LoRA
+for (const f of families) if (f.fast) put(f.fast.repo, f.fast.path, fakeLora(null));
+
 if (sd15) {
   const fam = families.find((f) => f.id === 'sd15');
   repos[fam.main.repo].files[nameFor(fam.main.match, 'Q4_0')] = fs.readFileSync(sd15);

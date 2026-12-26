@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const assert = require('assert');
+const { listen } = require('./media-fakes');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sluagent-dl-test-'));
 process.env.SLUAGENT_HOME = tmp;
@@ -93,7 +94,7 @@ const server = http.createServer((req, res) => {
 });
 
 (async () => {
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await listen(server);
   process.env.SLUAGENT_HF_BASE = `http://127.0.0.1:${server.address().port}`;
   const store = require('../../src/main/engine/store');
   const download = require('../../src/main/engine/download');
@@ -126,9 +127,16 @@ const server = http.createServer((req, res) => {
   await download.pull('hf.co/good/repo:Q4_K_M', () => {});
   assert.strictEqual(hits.length, 0);
 
-  // 3) 받는 중 취소 → 조각이 남고 목록은 그대로. 다시 누르면 이어받는다.
+  // 3) 받는 중에 사용자가 취소 → 받던 조각을 바로 지운다. 앱을 끄느라 멈춘 것 → 조각이 남고, 다시 하면 이어받는다.
+  const { cancel } = require('../../src/main/abort');
   slow = true;
   await store.remove('hf.co/good/repo:Q4_K_M');
+  const user = new AbortController();
+  await assert.rejects(
+    () => download.pull('hf.co/good/repo:Q4_K_M', (p) => p.phase === 'download' && p.completed > 700000 && cancel(user), user.signal),
+    (e) => e.name === 'AbortError'
+  );
+  assert.deepStrictEqual([parts(), (await store.list()).length], [[], 0], '취소했는데 받던 파일이 남았다');
   const ctrl = new AbortController();
   await assert.rejects(
     () => download.pull('hf.co/good/repo:Q4_K_M', (p) => p.phase === 'download' && p.completed > 700000 && ctrl.abort(), ctrl.signal),

@@ -7,28 +7,44 @@ const fsp = require('fs/promises');
 
 const tmpOf = (file) => `${file}.${process.pid}.tmp`;
 
+// 이름 바꾸기가 막혔을 때만(다른 프로그램이 파일을 잡고 있는 등) 그 자리에 쓴다. 이것도 안 되면 오류가 나간다.
+// 임시 파일을 쓰지 못한 것(디스크가 꽉 참 등)이면 원래 파일에 손대지 않는다 — 예전에는 이때도 그 자리에 쓰려고 해서,
+// 디스크가 꽉 찬 채로 답을 저장하면 멀쩡하던 대화 파일까지 비워졌다.
 function writeFileAtomicSync(file, text) {
   const tmp = tmpOf(file);
-  try {
-    fs.writeFileSync(tmp, text, 'utf8');
-    fs.renameSync(tmp, file);
-  } catch {
+  const clean = () => {
     try {
       fs.rmSync(tmp, { force: true });
     } catch {}
-    // 이름 바꾸기가 막혔다(다른 프로그램이 파일을 잡고 있는 등): 예전처럼 그 자리에 쓴다. 이것도 안 되면 오류가 나간다.
+  };
+  try {
+    fs.writeFileSync(tmp, text, 'utf8');
+  } catch (e) {
+    clean();
+    throw e;
+  }
+  try {
+    fs.renameSync(tmp, file);
+  } catch {
     fs.writeFileSync(file, text, 'utf8');
+    clean();
   }
 }
 
 async function writeFileAtomic(file, text) {
   const tmp = tmpOf(file);
+  const clean = () => fsp.rm(tmp, { force: true }).catch(() => {});
   try {
     await fsp.writeFile(tmp, text, 'utf8');
+  } catch (e) {
+    await clean();
+    throw e;
+  }
+  try {
     await fsp.rename(tmp, file);
   } catch {
-    await fsp.rm(tmp, { force: true }).catch(() => {});
     await fsp.writeFile(file, text, 'utf8');
+    await clean();
   }
 }
 

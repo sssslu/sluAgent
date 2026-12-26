@@ -338,7 +338,7 @@ async function showAppSettings() {
     closeDialog(); // 설정 창을 닫고 가져오기 창을 연다
   });
   const save = await pending;
-  if (typeof offApp === 'function') offApp();
+  offApp();
   if (wantImport) return showImportDialog();
   if (save !== true) return;
   try {
