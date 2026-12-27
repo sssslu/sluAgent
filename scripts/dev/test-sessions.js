@@ -5,12 +5,15 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const assert = require('assert');
+
+const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'sessions-test-' + Date.now());
+fs.mkdirSync(tmp, { recursive: true });
+process.env.SLUAGENT_HOME = path.join(tmp, 'home');
+process.env.OLLAMA_MODELS = path.join(tmp, 'none');
 const sessions = require('../../src/main/sessions');
 const { buildMessages } = require('../../src/main/messages');
 const web = require('../../src/main/web');
 
-const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'sessions-test-' + Date.now());
-fs.mkdirSync(tmp, { recursive: true });
 let n = 0;
 const ok = (what) => console.log(`  ✓ ${what}`) || n++;
 const fileOf = (id) => path.join(tmp, 'sessions', id + '.json');
@@ -86,6 +89,44 @@ const append = (id, msg) => sessions.edit(id, (s) => s.messages.push(msg));
   assert.ok(!fs.readdirSync(path.join(tmp, 'sessions')).some((f) => f.endsWith('.tmp')), '임시 파일이 남았다');
   ok('디스크가 꽉 차면 저장은 실패해도 저장돼 있던 대화는 그대로다');
 
+  // 저장하는 중에 읽으면 저장이 끝난 것을 받는다(Windows 에서는 읽는 중인 파일을 바꿔치기하지 못해 저장이 어긋나기도 했다)
+  const slow = await sessions.create('model:slow');
+  fsp.writeFile = async (...args) => {
+    await new Promise((r) => setTimeout(r, 300));
+    return realWrite(...args);
+  };
+  try {
+    const saving = append(slow.id, { role: 'user', content: '방금 한 말' });
+    assert.deepStrictEqual((await sessions.get(slow.id)).messages.map((m) => m.content), ['방금 한 말']);
+    await saving;
+  } finally {
+    fsp.writeFile = realWrite;
+  }
+  ok('저장하는 중에 읽으면 저장이 끝나기를 기다린다');
+
+  // 같은 파일에 거의 동시에 여러 번 쓰기(모델 기록에 두 가지를 함께 적을 때 등): 섞이지 않고, 마지막에 부른 것이 남는다
+  const { writeFileAtomic } = require('../../src/main/atomic');
+  const shared = path.join(tmp, 'shared.json');
+  for (let n = 0; n < 40; n++) {
+    const texts = [0, 1, 2, 3].map((k) => JSON.stringify({ n, k, pad: 'x'.repeat(5000 * (4 - k)) }));
+    await Promise.all(texts.map((t) => writeFileAtomic(shared, t)));
+    assert.strictEqual(fs.readFileSync(shared, 'utf8').slice(0, 20), texts[3].slice(0, 20), `${n}번째: 먼저 부른 것이 나중에 남았다`);
+    assert.strictEqual(fs.readFileSync(shared, 'utf8').length, texts[3].length, `${n}번째: 내용이 섞였다`);
+  }
+  assert.ok(!fs.readdirSync(tmp).some((f) => f.endsWith('.tmp')));
+  ok('같은 파일에 겹쳐 써도 섞이지 않고 마지막 것이 남는다');
+
+  // 읽지 못하는 대화 파일(전원이 나가 0 으로 채워짐, 반쯤 쓰임): 목록에서 말없이 빠지지 않게 수를 센다
+  const hurt = path.join(tmp, 'hurt');
+  sessions.init(hurt);
+  const fine = await sessions.create('model:x');
+  const broken = { 'aaaaaaaa-0000-4000-8000-000000000001.json': Buffer.alloc(200), 'aaaaaaaa-0000-4000-8000-000000000002.json': '{"id":"aaaaaaaa-0000-4000-8000-000000000002","messages":[{"role":"us' };
+  for (const [name, data] of Object.entries(broken)) fs.writeFileSync(path.join(hurt, 'sessions', name), data);
+  sessions.init(hurt);
+  assert.deepStrictEqual([(await sessions.list()).map((m) => m.id), await sessions.unreadable()], [[fine.id], 2]);
+  for (const [name, data] of Object.entries(broken)) assert(fs.readFileSync(path.join(hurt, 'sessions', name)).equals(Buffer.from(data)), '읽지 못한 파일을 건드렸다');
+  ok('읽지 못하는 대화 파일은 세어 두고, 지우지 않는다');
+
   console.log('모델에게 보낼 메시지');
   const mode = { files: false, web: false };
   const conv = (messages) => ({ system: '', agent: { cwd: '' }, messages });
@@ -116,6 +157,22 @@ const append = (id, msg) => sessions.edit(id, (s) => s.messages.push(msg));
   const lv2 = sizes(buildMessages(withTools, mode, { keepRecent: 1, trimTo: 600, recentTo: 3000 }));
   assert(lv2[0] < 700 && lv2[1] < 700 && lv2[2] < 700 && lv2[3] > 3000 && lv2[3] < 3100, lv2.join());
   ok('컨텍스트가 넘칠 때: 오래된 결과만 줄이는 단계, 가장 최근 것까지 줄이는 단계');
+
+  // 줄이는 자리는 keepRecent 개마다 한 번씩만 옮긴다. 하나씩 옮기면 보낼 글의 앞부분이 매번 달라져 엔진이 처음부터 다시 읽는다
+  const kept = (count, keepRecent) => sizes(buildMessages(conv([{ role: 'user', content: 'q' }, ...Array.from({ length: count }, (_, i) => tool(i)).flat()]), mode, { keepRecent })).filter((n) => n === 10000).length;
+  assert.deepStrictEqual([1, 2, 3, 4, 5, 6, 7].map((count) => kept(count, 2)), [1, 2, 3, 2, 3, 2, 3]);
+  assert.deepStrictEqual([5, 6, 11, 12, 17, 18].map((count) => kept(count, 6)), [5, 6, 11, 6, 11, 6]);
+  assert.deepStrictEqual([kept(5, 1), kept(5, 0)], [1, 0]);
+  ok('줄이는 자리는 정해 둔 개수마다 한 번씩만 옮긴다');
+
+  // 예전에 쓴 파일의 내용처럼 호출에 든 긴 글도 결과와 함께 줄인다. 짧은 것과 글이 아닌 것은 그대로 둔다
+  const past = [
+    { role: 'assistant', content: '', toolCalls: [{ id: '1', name: 'edit_file', args: { path: 'a.js', old_text: long, new_text: 'y', replace_all: true } }] },
+    { role: 'tool', name: 'edit_file', callId: '1', content: '수정함' },
+  ];
+  const sent = (o) => buildMessages(conv(past), mode, o)[0].toolCalls[0].args;
+  assert.deepStrictEqual([sent({ keepRecent: 0 }), sent({})], [{ path: 'a.js', old_text: '[omitted from the history: 10000 characters]', new_text: 'y', replace_all: true }, past[0].toolCalls[0].args]);
+  ok('오래된 호출에 든 긴 글은 줄여 보내고, 최근 것은 그대로 보낸다');
 
   console.log('검색 결과의 주소');
   const text = web.formatSearch({

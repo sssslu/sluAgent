@@ -14,6 +14,20 @@ const live = new Set(); // 지금 떠 있는 서버들
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// 쉬면 엔진을 끈다: 일이 끝날 때마다 arm(), 시작할 때 off(). 쓰는 중이면 끄지 않고, seconds 가 0 이면(내리지 않음) 두고 본다
+//   모델은 엔진이 스스로 내리지만, 프로세스가 떠 있으면 그래픽카드 메모리를 조금 쥐고 있다
+function idler({ busy, seconds, stop }) {
+  let timer = null;
+  const off = () => clearTimeout(timer);
+  const arm = () => {
+    off();
+    if (busy() || !(seconds() > 0)) return;
+    timer = setTimeout(() => busy() || stop(), seconds() * 1000);
+    timer.unref();
+  };
+  return { arm, off };
+}
+
 // 물려받은 환경에서 엔진 동작을 바꿀 만한 것은 뺀다
 function cleanEnv(extra = {}) {
   const env = {};
@@ -123,4 +137,4 @@ function killAllSync() {
   }
 }
 
-module.exports = { start, stopAll, killAllSync, sweepOrphans: running.sweep, pids, freePort, sleep };
+module.exports = { idler, start, stopAll, killAllSync, sweepOrphans: running.sweep, pids, freePort, sleep };

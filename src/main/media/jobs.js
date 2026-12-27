@@ -227,7 +227,8 @@ async function run(payload, info) {
         job.step = ev.step;
         job.steps = ev.steps;
         job.unit = ev.unit;
-        job.percent = Math.max(job.percent, ev.percent || 0);
+        job.percent = ev.again ? 0 : Math.max(job.percent, ev.percent || 0);
+        if (ev.again) job.preview = null;
         if (ev.preview) job.preview = (ev.preview.startsWith('/9j/') ? 'data:image/jpeg;base64,' : 'data:image/png;base64,') + ev.preview;
         push(stageChanged);
       },

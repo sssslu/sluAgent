@@ -58,8 +58,8 @@ async function readRec(kind, id) {
   try {
     const r = JSON.parse(await fsp.readFile(recFile(kind, id), 'utf8'));
     return r && r.id === id && r.kind === kind && typeof r.file === 'string' ? r : null;
-  } catch {
-    return null;
+  } catch (e) {
+    return e.code ? null : false; // null: 지금 읽지 못했다, false: 내용이 깨져 다시 읽어도 같다
   }
 }
 
@@ -82,7 +82,7 @@ const parse = (text) => {
 async function readInto(b, kind, names, ids) {
   const many = ids.length >= MANY;
   const shelf = many ? parse(await fsp.readFile(shelfFile(kind), 'utf8').catch(() => '')) : {};
-  const next = {};
+  const next = Object.fromEntries(Object.entries(shelf).filter(([id]) => names.has(id + '.json')));
   let opened = 0;
   let i = 0;
   const reader = async () => {
@@ -92,7 +92,12 @@ async function readInto(b, kind, names, ids) {
       const kept = Object.hasOwn(shelf, id) && m && shelf[id].m === m ? shelf[id].r : null;
       if (!kept) opened++;
       const r = kept || (await readRec(kind, id));
-      if (!r || !names.has(r.file)) continue;
+      if (r === false) lost.get(kind).set(id, '');
+      if (!r) continue;
+      if (!names.has(r.file)) {
+        lost.get(kind).set(id, r.file);
+        continue;
+      }
       if (m) next[id] = { m, r };
       if (!b.has(id)) b.set(id, r); // 읽는 사이에 표시를 바꿨으면 그쪽이 새것이다
     }
@@ -105,6 +110,7 @@ async function readInto(b, kind, names, ids) {
 }
 
 // 폴더와 맞춘 기록들. 탐색기에서 직접 지우거나 넣은 것도 반영한다
+const lost = new Map(KINDS.map((k) => [k, new Map()])); // 그림만 지워진 기록: id -> 파일 이름. 부를 때마다 다시 읽지 않게(앱을 켤 때 cleanup 이 치운다)
 const loading = new Map(); // 종류 -> 읽는 중인 일(처음 켤 때 여럿이 한꺼번에 부른다)
 function load(kind) {
   if (!loading.has(kind)) loading.set(kind, sync(kind).finally(() => loading.delete(kind)));
@@ -117,7 +123,7 @@ async function sync(kind) {
   if (!names) return b;
   // 이름을 읽은 뒤에 막 저장된 것은 거기 없는 것이 당연하다
   for (const [id, r] of b) if ((!names.has(id + '.json') || !names.has(r.file)) && (r.createdAt || 0) < t0) b.delete(id);
-  const fresh = [...names].filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)).filter((id) => validId(id) && !b.has(id));
+  const fresh = [...names].filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)).filter((id) => validId(id) && !b.has(id) && !(lost.get(kind).has(id) && !names.has(lost.get(kind).get(id))));
   if (fresh.length) await readInto(b, kind, names, fresh);
   return b;
 }
@@ -132,14 +138,22 @@ async function save({ kind, ext, data, meta = {}, id, poster, sources = [] }) {
   const dir = paths.ensure(paths.outputsDir(kind));
   const rid = id || newId();
   const file = `${rid}.${e}`;
-  await fsp.writeFile(path.join(dir, file), data);
+  const wrote = [file]; // 다 쓰지 못하면 지운다(기록 없는 반쪽 그림이 폴더에 영영 남았다)
   const rec = { ...meta, id: rid, kind, file, ext: e, mime: MIME[e] || 'application/octet-stream', bytes: data.length, createdAt: Date.now() };
-  if (poster && poster.length) {
-    rec.poster = `${rid}.poster.jpg`;
-    await fsp.writeFile(path.join(dir, rec.poster), poster);
+  try {
+    await fsp.writeFile(path.join(dir, file), data);
+    if (poster && poster.length) {
+      const pf = `${rid}.poster.jpg`;
+      wrote.push(pf);
+      if (await fsp.writeFile(path.join(dir, pf), poster).then(() => true, () => false)) rec.poster = pf;
+      else await fsp.rm(path.join(dir, pf), { force: true }).catch(() => {});
+    }
+    if (sources.length) rec.sources = await keepSources(kind, sources).catch(() => []); // 곁다리를 못 남겨도 만든 결과는 남긴다
+    await writeFileAtomic(recFile(kind, rid), JSON.stringify(rec, null, 1));
+  } catch (err) {
+    for (const f of wrote) await fsp.rm(path.join(dir, f), { force: true }).catch(() => {});
+    throw err.code === 'ENOSPC' ? new Error('디스크가 가득 차 결과를 저장하지 못했습니다. 공간을 비운 뒤 다시 만드세요.') : err;
   }
-  if (sources.length) rec.sources = await keepSources(kind, sources);
-  await writeFileAtomic(recFile(kind, rid), JSON.stringify(rec, null, 1));
   books.get(kind).set(rid, rec);
   return withUrl(rec);
 }
@@ -150,7 +164,7 @@ async function keepSources(kind, sources) {
   for (const s of sources) {
     const file = crypto.createHash('sha256').update(s.data).digest('hex').slice(0, 32) + '.' + s.ext;
     const abs = path.join(dir, file);
-    if (!(await exists(abs))) await fsp.writeFile(abs, s.data);
+    if (!(await exists(abs))) await writeFileAtomic(abs, s.data); // 이름이 곧 내용이라, 있으면 다 쓰인 것으로 본다: 반쪽이 그 이름으로 남으면 안 된다
     out.push({ file, role: s.role });
   }
   return out;
@@ -199,7 +213,15 @@ async function list(kind, { offset = 0, limit = 60, ...want } = {}) {
 const ids = async (kind, want) => (validKind(kind) ? pick(await load(kind), want).map((r) => r.id) : []);
 
 // 대기열의 한 묶음에서 만든 것들(queue.js)
-const ofBatch = async (kind, batch) => [...(await load(kind)).values()].filter((r) => r.batch === batch && Number.isInteger(r.nth));
+//   결과의 id 는 묶음의 id 보다 뒤다(둘 다 newId): 그 뒤의 기록만 읽는다 — 앱을 켤 때 부르므로 수천 장을 다 읽으면 안 된다.
+//   만드는 사이에 PC 의 시계가 뒤로 갔으면 놓칠 수 있다(그러면 한 장을 두 번 만들 뿐이다)
+async function ofBatch(kind, batch) {
+  const b = books.get(kind);
+  const names = (await namesOf(kind)) || new Set();
+  const late = [...names].filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)).filter((id) => id >= batch && validId(id) && !b.has(id));
+  if (late.length) await readInto(b, kind, names, late);
+  return [...b.values()].filter((r) => r.batch === batch && Number.isInteger(r.nth));
+}
 
 // 이 결과의 지금 모습과, 보기 · 차례에서의 자리 · 앞뒤의 것(크게 보기에서 넘길 때).
 // 보는 사이에 새것이 쌓이거나 이 결과가 보기에서 빠졌어도(즐겨찾기를 풀었을 때 등) 자리는 이름 차례로 안다 → { item, n, total, prev, next }
@@ -221,14 +243,22 @@ async function get(kind, id) {
 }
 
 // ---------- 표시 · 지우기 ----------
+// 여럿에 같은 일을: 16개씩 함께 한다(하나씩 차례로 하면 수천 장에 1분이 넘게 걸린다)
+async function each(list, fn) {
+  const ids = [...new Set(list.map(String))];
+  let i = 0;
+  let bad = null;
+  await Promise.all(Array.from({ length: Math.min(16, ids.length) }, async () => { while (i < ids.length) await fn(ids[i++]).catch((e) => (bad = bad || e)); }));
+  if (bad) throw bad; // 하나가 안 되어도 나머지를 마친 뒤에 알린다
+}
 // patch: { favorite?, archived?, trashed? } (참/거짓) → 바꾼 수
 async function mark(kind, list, patch = {}) {
   if (!validKind(kind)) return 0;
   const b = await load(kind);
   let n = 0;
-  for (const id of list) {
-    const r = b.get(String(id));
-    if (!r) continue;
+  await each(list, async (id) => {
+    const r = b.get(id);
+    if (!r) return;
     const next = { ...r };
     for (const k of ['favorite', 'archived']) {
       if (typeof patch[k] !== 'boolean') continue;
@@ -240,7 +270,7 @@ async function mark(kind, list, patch = {}) {
     await writeFileAtomic(recFile(kind, r.id), JSON.stringify(next, null, 1));
     b.set(r.id, next);
     n++;
-  }
+  });
   return n;
 }
 
@@ -251,25 +281,44 @@ async function purge(kind, list) {
   const removed = [];
   const pics = new Set();
   let locked = 0;
-  for (const id of list) {
-    const r = b.get(String(id));
-    if (!r || !r.trashedAt) continue;
+  await each(list, async (id) => {
+    const r = b.get(id);
+    if (!r || !r.trashedAt) return;
     try {
       await fsp.rm(fileOf(r), { force: true });
     } catch {
       locked++; // 다른 프로그램이 열어 두었다: 기록을 남겨 다시 지울 수 있게 한다
-      continue;
+      return;
     }
     if (r.poster && /^[\w.-]+\.poster\.jpg$/.test(r.poster)) await fsp.rm(path.join(paths.outputsDir(kind), r.poster), { force: true }).catch(() => {});
     await fsp.rm(path.join(paths.thumbsDir(kind), r.id + '.jpg'), { force: true }).catch(() => {});
-    await fsp.rm(recFile(kind, r.id), { force: true });
+    await fsp.rm(recFile(kind, r.id), { force: true, maxRetries: 5, retryDelay: 200 }).catch(() => lost.get(kind).set(r.id, r.file)); // 끝내 못 지워도 그림은 없어졌다: 남은 기록은 다음에 켤 때 cleanup 이 치운다
     b.delete(r.id);
     removed.push(r.id);
     for (const s of r.sources || []) pics.add(s.file);
-  }
-  await dropUnused(kind, [...pics]);
-  if (removed.length) await fsp.rm(shelfFile(kind), { force: true }).catch(() => {}); // 지운 것의 글이 기록 모음에 남지 않게(다음에 켤 때 다시 모은다)
+  });
+  if (!(await unread(kind))) await dropUnused(kind, [...pics]);
+  await unshelve(kind);
   return { removed, locked };
+}
+
+// 지운 것의 글이 기록 모음에 남지 않게 뺀다(모음을 통째로 버리면 다음에 켤 때 기록 수천 개를 하나씩 연다)
+async function unshelve(kind) {
+  const text = await fsp.readFile(shelfFile(kind), 'utf8').catch(() => '');
+  const names = text && (await namesOf(kind));
+  if (!names) return;
+  const all = Object.entries(parse(text));
+  const left = all.filter(([id]) => names.has(id + '.json'));
+  if (left.length === all.length) return;
+  const shelf = Object.fromEntries(left);
+  await writeFileAtomic(shelfFile(kind), JSON.stringify(shelf)).catch(() => fsp.rm(shelfFile(kind), { force: true }).catch(() => {}));
+}
+
+// 지금 읽지 못하는 기록이 있는가(그 결과가 쓰는 그림을 셀 수 없다)
+async function unread(kind) {
+  const b = books.get(kind);
+  const names = await namesOf(kind);
+  return !names || [...names].some((n) => n.endsWith('.json') && validId(n.slice(0, -5)) && !b.has(n.slice(0, -5)) && !lost.get(kind).has(n.slice(0, -5)));
 }
 
 // 넣었던 그림 가운데 이제 어느 결과도 쓰지 않는 것을 지운다
@@ -286,16 +335,20 @@ async function cleanup() {
     const names = await namesOf(kind);
     if (!names) continue;
     const b = await load(kind);
-    let unread = false;
+    let missed = false;
     for (const n of names) {
       const id = n.slice(0, -5);
       if (!n.endsWith('.json') || !validId(id) || b.has(id)) continue;
       const r = await readRec(kind, id);
-      if (!r) unread = true;
-      else if (!names.has(r.file)) for (const f of [n, r.poster]) if (f && /^[\w.-]+$/.test(f)) await fsp.rm(path.join(paths.outputsDir(kind), f), { force: true }).catch(() => {});
+      if (!r) missed = true;
+      else if (names.has(r.file)) b.set(id, r); // 모을 때는 못 읽었는데 이제 읽혔다: 이 결과가 쓰는 그림도 세어야 한다
+      else for (const f of [n, r.poster]) if (f && /^[\w.-]+$/.test(f)) await fsp.rm(path.join(paths.outputsDir(kind), f), { force: true }).catch(() => {});
     }
-    if (unread) continue;
-    await dropUnused(kind, await fsp.readdir(paths.sourcesDir(kind)).catch(() => []));
+    await unshelve(kind);
+    if (missed) continue;
+    const pics = await fsp.readdir(paths.sourcesDir(kind)).catch(() => []);
+    for (const n of pics) if (n.endsWith('.tmp')) await fsp.rm(path.join(paths.sourcesDir(kind), n), { force: true }).catch(() => {}); // 쓰다가 앱이 죽은 것
+    await dropUnused(kind, pics);
     for (const n of await fsp.readdir(paths.thumbsDir(kind)).catch(() => [])) {
       if (!b.has(n.replace(/\.jpg$/, ''))) await fsp.rm(path.join(paths.thumbsDir(kind), n), { force: true }).catch(() => {});
     }
@@ -319,7 +372,7 @@ async function thumbOf(kind, id) {
     const data = await shrink(fileOf(r), THUMB_PX);
     if (!data || !data.length) return fileOf(r);
     paths.ensure(path.dirname(file));
-    await fsp.writeFile(file, data);
+    await writeFileAtomic(file, data); // 반쪽짜리가 그 이름으로 남으면 계속 그것이 보인다
     return file;
   });
   making = job.catch(() => {});

@@ -40,6 +40,12 @@ ok('docx: 문단 · 탭 · 줄바꿈 · 표 · 특수 문자', () => {
   assert.strictEqual(r.format, 'Word');
   assert.strictEqual(r.text, '제목 & <부제> 가\n앞\t뒤\n다음 줄\n이름\t비고 / 둘째\n사과\n상자');
 });
+ok('docx: 본문이 document2.xml 인 파일(Microsoft 365)도 읽고, 둘 다 있으면 document.xml 이 본문이다', () => {
+  const part = (t) => `<w:document><w:body><w:p><w:r><w:t>${t}</w:t></w:r></w:p></w:body></w:document>`;
+  assert.deepStrictEqual(read('a.docx', zip({ 'word/document2.xml': part('본문') })), { format: 'Word', text: '본문', total: 2 });
+  assert.strictEqual(textOf('a.docx', zip({ 'word/document2.xml': part('남은 것'), 'word/document.xml': part('본문') })), '본문');
+  assert.throws(() => read('a.zip', zip({ 'word/documents.xml': part('x') })), /압축 파일/);
+});
 ok('xlsx: 시트 순서 · 공유 문자열 · 빈 칸 · 날짜 · 참거짓 · 수식 값', () => {
   const b = zip({
     'xl/workbook.xml': '<workbook><sheets><sheet name="둘째" sheetId="2" r:id="rId2"/><sheet name="매출 &amp; 비용" sheetId="1" r:id="rId1"/></sheets></workbook>',

@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld('api', {
     unload: (name) => call('models:unload', name),
     pull: (name) => call('models:pull', name),
     cancelPull: (name) => call('models:cancelPull', name),
+    dropLeftover: (name) => call('models:dropLeftover', name),
     pulls: () => call('models:pulls'),
   },
   recs: {
@@ -130,6 +131,7 @@ contextBridge.exposeInMainWorld('api', {
     models: (kind) => call('media:models', kind),
     install: (item, quant) => call('media:install', item, quant),
     cancelInstall: (id) => call('media:cancelInstall', id),
+    dropLeftover: (id) => call('media:dropLeftover', id),
     installs: () => call('media:installs'),
     remove: (id) => call('media:remove', id),
     loras: () => call('media:loras'),

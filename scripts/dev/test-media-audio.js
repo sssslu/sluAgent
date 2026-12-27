@@ -11,6 +11,8 @@ const { fakeHF, runner } = require('./media-fakes');
 const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'media-audio-test-' + Date.now());
 fs.mkdirSync(path.join(tmp, 'user'), { recursive: true });
 process.env.SLUAGENT_HOME = path.join(tmp, 'home');
+process.env.OLLAMA_MODELS = path.join(tmp, 'none');
+process.env.SLUAGENT_HF_BASE = 'http://127.0.0.1:9'; // 모델 목록을 열면 앱이 새로 받으려 한다: 밖으로 나가지 않게
 for (const k of Object.keys(process.env)) if (/^(SLUAGENT_MEDIA_|FAKE_SD_|FAKE_AUDIO_)/.test(k)) delete process.env[k];
 process.env.SLUAGENT_MEDIA_EXE_AUDIO = process.execPath; // "엔진 실행 파일" = node
 process.env.SLUAGENT_MEDIA_PREARGS_AUDIO = JSON.stringify([path.join(__dirname, 'fake-audio.js')]);
@@ -28,6 +30,7 @@ const audio = require('../../src/main/media/audio');
 const sd = require('../../src/main/media/sd');
 const audiocatalog = require('../../src/main/media/audiocatalog');
 const audiojob = require('../../src/main/media/audiojob');
+const { request } = require('../../src/main/media/http');
 
 const T = runner('test-media-audio');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -51,7 +54,7 @@ const alive = (pid) => {
   }
 };
 
-async function finish(timeout = 20000) {
+async function finish(timeout = 60000) {
   const t0 = Date.now();
   for (;;) {
     const j = media.job();
@@ -59,6 +62,11 @@ async function finish(timeout = 20000) {
     if (Date.now() - t0 > timeout) throw new Error('작업이 끝나지 않는다: ' + JSON.stringify(j));
     await sleep(15);
   }
+}
+// 그렇게 될 때까지 기다린다(PC 가 바쁠 수 있어 넉넉히)
+async function until(fn, what, ms = 40000) {
+  for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(20)) if (await fn()) return;
+  throw new Error('기다려도 되지 않는다: ' + what);
 }
 const make = async (payload) => {
   await media.generate(payload);
@@ -150,6 +158,7 @@ async function addModel(itemId, quant = 'Q8_0') {
     const v = it.variants.find((x) => x.quant === 'Q8_0');
     const bytes = crypto.randomBytes(70000);
     const hf = await fakeHF({ [v.repo]: { files: { [v.path]: bytes } } });
+    const off = process.env.SLUAGENT_HF_BASE;
     process.env.SLUAGENT_HF_BASE = hf.base;
     try {
       const st = media.installModel('kokoro', 'Q8_0');
@@ -172,7 +181,7 @@ async function addModel(itemId, quant = 'Q8_0') {
       assert.strictEqual((await media.models('audio')).length, 1);
       assert.strictEqual((await media.models('image')).length, 0);
     } finally {
-      delete process.env.SLUAGENT_HF_BASE;
+      process.env.SLUAGENT_HF_BASE = off;
       await hf.close();
     }
   });
@@ -384,6 +393,19 @@ async function addModel(itemId, quant = 'Q8_0') {
     assert.deepStrictEqual(outputs.resolveUrl(j.outputs[0].url).mime, 'audio/wav');
   });
 
+  await T.test('큰 소리(답 하나에 4MB 가 넘는 것)도 만든 그대로 저장한다', async () => {
+    const SEC = 20;
+    const at = (hz, k) => Math.round(Math.sin((2 * Math.PI * hz * k) / 44100) * 9000); // 가짜 엔진이 만드는 소리의 k 번째 값
+    const j = await make({ model: SEP, mode: 'sep', audio: wavUrl(SEC, 44100, 2), audioName: 'long.wav' });
+    assert.strictEqual(j.status, 'done', j.error);
+    assert.deepStrictEqual(j.outputs.map((o) => [o.stem, o.bytes, Math.round(o.seconds)]), ['drums', 'bass', 'other', 'vocals'].map((s) => [s, 44 + SEC * 44100 * 4, SEC]));
+    j.outputs.forEach((o, i) => {
+      const wav = fs.readFileSync(outputs.fileOf(o));
+      assert.strictEqual(wav.length, o.bytes);
+      for (const k of [1000, 441001, SEC * 44100 - 1000]) assert.deepStrictEqual([wav.readInt16LE(44 + k * 4), wav.readInt16LE(46 + k * 4)], [at(110 * (i + 1), k), at(110 * (i + 1), k)], `${o.stem} ${k}`);
+    });
+  });
+
   await T.test('오류: 메모리 부족 · 요청 거절 · 엔진이 도중에 끝남', async () => {
     await audio.stop();
     process.env.FAKE_AUDIO_FAIL = 'oom';
@@ -418,28 +440,60 @@ async function addModel(itemId, quant = 'Q8_0') {
 
   await T.test('중지: 엔진 프로세스를 끝낸다(이 엔진에는 중지 요청이 없다) · 다음에는 다시 뜬다', async () => {
     await audio.stop();
-    process.env.FAKE_AUDIO_MS = '4000';
+    process.env.FAKE_AUDIO_MS = '20000';
     await media.generate({ model: KOKORO, mode: 'tts', text: 'long' });
-    const t0 = Date.now();
-    while (!lastRun() || lastRun().text !== 'long') {
-      if (Date.now() - t0 > 8000) throw new Error('요청이 엔진에 닿지 않는다');
-      await sleep(20);
-    }
+    await until(() => lastRun() && lastRun().text === 'long', '요청이 엔진에 닿는다');
     const [pid] = media.pids();
     assert.ok(media.busy());
     const st = media.job();
     assert.strictEqual(st.stage, 'working');
     assert.strictEqual(st.text, '읽는 중');
+    const t0 = Date.now();
     media.control('stop');
     const j = await finish();
     assert.strictEqual(j.status, 'cancelled');
-    assert.ok(Date.now() - t0 < 3500, '중지가 요청이 끝날 때까지 기다렸다');
+    assert.ok(Date.now() - t0 < 10000, '중지가 요청이 끝날 때까지 기다렸다');
     await sleep(150);
     assert.ok(!alive(pid), '엔진이 계속 계산하고 있다');
     assert.ok(!media.busy());
     process.env.FAKE_AUDIO_MS = '60';
     const k = await make({ model: KOKORO, mode: 'tts', text: 'after' });
     assert.strictEqual(k.status, 'done', k.error);
+  });
+
+  const lastStart = () => fakeLog().filter((l) => l.event === 'start').pop();
+  await T.test('대답 없이 연결이 끊긴 엔진은 끄고, 다음 것은 새로 띄운 엔진으로 만든다', async () => {
+    process.env.FAKE_AUDIO_FAIL = 'cut';
+    await audio.stop();
+    let j = await make({ model: KOKORO, mode: 'tts', text: 'x' });
+    delete process.env.FAKE_AUDIO_FAIL;
+    assert.strictEqual(j.status, 'error');
+    assert.match(j.error, /연결이 끊겼습니다/);
+    const { pid } = lastStart();
+    assert.deepStrictEqual([alive(pid), media.pids()], [false, []], '끊긴 엔진을 그대로 두었다');
+    j = await make({ model: KOKORO, mode: 'tts', text: 'x' });
+    assert.strictEqual(j.status, 'done', j.error);
+  });
+
+  await T.test('쉬면 엔진 프로세스를 끄고(접속 키가 없는 엔진이다), 다시 만들 때 새로 띄운다 · 만드는 동안에는 끄지 않는다', async () => {
+    media.applyConfig({ idleMinutes: 0.01 }); // 0.6초
+    process.env.FAKE_AUDIO_MS = '1000'; // 그보다 오래 걸린다
+    try {
+      await audio.stop();
+      for (const text of ['long', 'longer']) await media.generate({ model: KOKORO, mode: 'tts', text }); // 앞의 것이 끝나며 재기 시작한 시간이 뒤의 것을 끊으면 안 된다
+      let j = await finish();
+      assert.deepStrictEqual([j.status, media.queue().troubles], ['done', []], j.error);
+      const { pid, config } = lastStart();
+      process.env.FAKE_AUDIO_MS = '60';
+      await until(() => !alive(pid) && !media.pids().length, '쉬는 엔진이 꺼진다');
+      assert.strictEqual((await request({ port: config.port, path: '/health' })).status, 0);
+      j = await make({ model: KOKORO, mode: 'tts', text: 'again' });
+      assert.strictEqual(j.status, 'done', j.error);
+      assert.notStrictEqual(lastStart().pid, pid);
+    } finally {
+      process.env.FAKE_AUDIO_MS = '60';
+      media.applyConfig({ idleMinutes: 5 });
+    }
   });
 
   await T.test('GPU 교대: 대화 · 이미지 엔진과 번갈아 쓴다', async () => {

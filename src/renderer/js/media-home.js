@@ -1,7 +1,7 @@
 // 이미지 · 영상(· 소리) 홈: 엔진 설치 안내, 설치한 모델, 설치할 수 있는 모델 목록.
 // 대화 홈(home.js)과 같은 모양을 쓴다 — 위쪽의 종류 전환으로 오간다.
 import { api, h, clear, patch, icon, fmtBytes, fmtCount, timeAgo, toast, confirmDialog } from './util.js';
-import { store, navigate, refreshMediaStatus, refreshMediaModels, installMediaEngine, installMediaModel, dismissMediaPullError } from './app.js';
+import { store, navigate, refreshMediaStatus, refreshMediaModels, installMediaEngine, installMediaModel, dismissMediaPullError, leftoverNote } from './app.js';
 import { openAppSettings } from './appsettings.js';
 import { vramGB, ramGB, gpuShort, hwSummary } from './hw.js';
 import { kindTabs, kindOf, ENGINE_NAME, AUDIO_TASKS } from './kinds.js';
@@ -87,7 +87,8 @@ export function mountMediaHome(root, kind) {
   const engineBusy = () => M.engineProgress[engineId] || (engine() && engine().state === 'installing' ? engine() : null);
   const myModels = () => M.models.filter((m) => m.kind === kind);
   const items = () => ((M.catalog && M.catalog.items) || []).filter((i) => i.kind === kind);
-  const budget = () => (store.hw ? store.hw.budget : null);
+  const budget = () => (store.hw ? { ...store.hw.budget, vramBytes: store.hw.accel ? store.hw.accel.one : 0 } : null); // 이 엔진들은 그래픽카드를 한 장만 쓴다
+  const hwOne = () => (store.hw && store.hw.accel ? { ...store.hw, accel: { ...store.hw.accel, vramBytes: store.hw.accel.one, count: 1 } } : store.hw);
   const installedById = (id) => M.models.find((m) => m.id === id) || null;
 
   // ---------- 상단 상태 ----------
@@ -108,7 +109,7 @@ export function mountMediaHome(root, kind) {
     statusBox.appendChild(h('div', { class: 'chip status ' + cls, title: e && e.state === 'ready' ? `${e.label || ''} · 빌드 ${e.build || ''}` : '' }, h('span', { class: 'dot' }), text));
     const hw = store.hw;
     if (hw) {
-      const t = hw.accel ? `${gpuShort(hw.accel.name)} · ${vramGB(hw.accel.vramBytes)}GB` : `CPU로 실행 · RAM ${ramGB(hw.ramBytes)}GB`;
+      const t = hw.accel ? `${gpuShort(hw.accel.name)} · ${vramGB(hw.accel.one)}GB` : `CPU로 실행 · RAM ${ramGB(hw.ramBytes)}GB`;
       statusBox.appendChild(h('div', { class: 'chip', title: '모델을 올리는 장치입니다. 앱 설정에서 엔진 종류를 바꿀 수 있습니다.' }, icon('cpu', 14), t));
     }
   }
@@ -161,6 +162,7 @@ export function mountMediaHome(root, kind) {
       let text;
       if (st.waiting) text = '같은 파일을 받는 다른 설치를 기다리는 중…';
       else if (st.phase === 'verify') text = '무결성 확인 중…';
+      else if (st.phase === 'offline') text = `연결이 끊겨 기다리는 중… ${pct.toFixed(0)}%`;
       else if (st.phase === 'check') text = `가진 파일이 같은 것인지 확인하는 중… ${pct.toFixed(0)}%`;
       else if (st.phase === 'copy') text = `가진 파일을 복사하는 중… ${pct.toFixed(0)}%`;
       else if (st.phase === 'finalize') text = '마무리 중…';
@@ -223,6 +225,7 @@ export function mountMediaHome(root, kind) {
           h('div', { class: 'mc-top' }, h('div', { class: 'mc-name', title: id }, `${it.name} · ${quant}`), h('button', { class: 'icon-btn', title: '이 알림 닫기', onClick: () => dismissMediaPullError(id) }, icon('close', 14))),
           h('div', { class: 'mc-meta bad' }, '설치 실패'),
           h('div', { class: 'mc-error' }, M.pullErrors.get(id)),
+          leftoverNote('media', id),
           h('div', { class: 'actions' }, h('button', { class: 'btn', onClick: () => installMediaModel(it.id, quant) }, icon('download', 14), '다시 설치'))
         )
       );
@@ -281,7 +284,7 @@ export function mountMediaHome(root, kind) {
           'div',
           null,
           h('p', null, h('code', null, `${it.name} · ${v.quant}`), ` (받는 양 ${fmtBytes(row.download)}) 은(는) 이 PC의 메모리에 들어가지 않을 것으로 보입니다.`),
-          h('p', { class: 'muted' }, `${hwSummary(store.hw)}. 받아 둘 수는 있지만 만들다가 메모리 부족으로 실패할 가능성이 큽니다. (파일 크기로 셈한 어림입니다)`)
+          h('p', { class: 'muted' }, `${hwSummary(hwOne())}. 받아 둘 수는 있지만 만들다가 메모리 부족으로 실패할 가능성이 큽니다. (파일 크기로 셈한 어림입니다)`)
         ),
         confirmLabel: '그래도 받기',
       });
@@ -441,7 +444,7 @@ export function mountMediaHome(root, kind) {
     if (isAudio) notes.appendChild(h('div', { class: 'note info', 'data-note': 'audio-trial', style: { marginBottom: '12px' } }, '소리 기능은 시험 단계입니다. 엔진(audio.cpp)의 문서대로 만들었지만 실제 엔진으로는 아직 확인하지 못했습니다. 안 되는 것이 있으면 알려 주세요.'));
     if (isAudio) notes.appendChild(h('div', { class: 'note info', style: { marginBottom: '12px' } }, '소리 모델은 하는 일이 서로 달라 한 줄로 세운 성능 순위가 없습니다. 아래 순서는 순위가 아니라 하는 일별로 묶은 것입니다.'));
     else if (c && c.arena && c.arena.ok === false && c.arena.error) notes.appendChild(h('div', { class: 'note info', style: { marginBottom: '12px' } }, '순위 자료(LMArena)를 새로 받지 못해 지난번 점수로 줄을 세웠습니다. — ' + c.arena.error));
-    if (st.error && !st.loading) notes.appendChild(h('div', { class: 'note info', style: { marginBottom: '12px' } }, '목록을 새로 확인하지 못했습니다(인터넷 연결을 확인하세요). 예전에 받아 둔 목록을 보여 줍니다. — ' + st.error));
+    if (st.error) notes.appendChild(h('div', { class: 'note info', style: { marginBottom: '12px' } }, '목록을 새로 확인하지 못했습니다(인터넷 연결을 확인하세요). 예전에 받아 둔 목록을 보여 줍니다. — ' + st.error));
   }
 
   // 하는 일 칩 · 필터 단추 · 필터 판 · 고른 조건 요약
@@ -495,7 +498,7 @@ export function mountMediaHome(root, kind) {
           { class: 'facets' },
           groups.map((g) => {
             const picked = g.kind === 'one' ? (sel[g.key] ? [sel[g.key]] : []) : sel[g.key];
-            const tip = [g.key === 'pc' && store.hw ? hwSummary(store.hw) + ' 기준입니다.' : '', g.tip, KIND_HINT[g.kind]].filter(Boolean).join(' ');
+            const tip = [g.key === 'pc' && store.hw ? hwSummary(hwOne()) + ' 기준입니다.' : '', g.tip, KIND_HINT[g.kind]].filter(Boolean).join(' ');
             return h(
               'div',
               { class: 'facet' },

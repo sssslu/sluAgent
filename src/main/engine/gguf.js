@@ -114,6 +114,14 @@ class Reader {
     if (et === T.STR) {
       const out = [];
       for (let i = 0; i < count; i++) {
+        // 버리는 글자(어휘 수십만 개)는 버퍼 안에 있는 동안 기다리지 않고 건너뛴다
+        if (!keep && this.buf.length - this.off >= 8) {
+          const end = this.off + 8 + Number(this.buf.readBigUInt64LE(this.off));
+          if (end <= this.buf.length) {
+            this.off = end;
+            continue;
+          }
+        }
         const s = await this.str(keep);
         if (keep) out.push(s);
       }

@@ -8,7 +8,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const paths = require('./paths');
-const { writeFileAtomic } = require('../atomic');
+const { writeFileAtomic, readSteady } = require('../atomic');
 
 const safeId = (id) => String(id).replace(/[^\w.-]+/g, '__');
 const manifestFile = (id) => path.join(paths.manifestsDir(), safeId(id) + '.json');
@@ -18,20 +18,27 @@ function valid(m) {
   return m && typeof m === 'object' && typeof m.id === 'string' && ['sd', 'audio'].includes(m.engine) && ['image', 'video', 'audio'].includes(m.kind) && Array.isArray(m.files);
 }
 
-async function readAll() {
+const unsure = (e) => new Error(`모델의 기록을 읽지 못해 지우지 않았습니다. 잠시 뒤에 다시 해 주세요. (${e.code})`);
+//   sure: 하나라도 읽지 못하면 오류를 낸다. 파일을 지울지 정할 때 쓴다 — 읽지 못한 기록을 없는 것으로 치면, 그 모델이 같이 쓰는
+//         몇 GB 짜리 파일(글 인코더 · VAE)까지 지워 버린다
+async function readAll({ sure = false } = {}) {
   let names = [];
   try {
     names = await fsp.readdir(paths.manifestsDir());
-  } catch {
+  } catch (e) {
+    if (sure && e.code !== 'ENOENT') throw unsure(e);
     return [];
   }
   const out = [];
   for (const n of names) {
     if (!n.endsWith('.json')) continue;
     try {
-      const m = JSON.parse(await fsp.readFile(path.join(paths.manifestsDir(), n), 'utf8'));
+      const m = JSON.parse(await readSteady(path.join(paths.manifestsDir(), n)));
       if (valid(m)) out.push(m);
-    } catch {}
+    } catch (e) {
+      // 읽히지 않는 것만 멈춘다(내용이 깨진 기록은 어차피 쓸 수 없는 모델이다)
+      if (sure && e.code && e.code !== 'ENOENT') throw unsure(e);
+    }
   }
   return out;
 }
@@ -55,11 +62,12 @@ async function list(kind) {
   return out.sort((a, b) => (b.installedAt || 0) - (a.installedAt || 0));
 }
 
-async function get(id) {
+async function get(id, { sure = false } = {}) {
   try {
-    const m = JSON.parse(await fsp.readFile(manifestFile(id), 'utf8'));
+    const m = JSON.parse(await readSteady(manifestFile(id)));
     return valid(m) && m.id === id ? m : null;
-  } catch {
+  } catch (e) {
+    if (sure && e.code && e.code !== 'ENOENT') throw unsure(e);
     return null;
   }
 }
@@ -97,9 +105,9 @@ async function pruneEmpty(dir, stopAt) {
 // keep: 지우면 안 되는 파일(rel) — 아직 기록이 없는, 받는 중인 모델의 것
 // → { removed: 지운 파일 수, kept: 다른 모델이 써서 남긴 파일 수, freed: 비운 바이트 }
 async function remove(id, keep = []) {
-  const m = await get(id);
+  const m = await get(id, { sure: true });
   if (!m) return { removed: 0, kept: 0, freed: 0 };
-  const others = (await readAll()).filter((o) => o.id !== id && o.engine === m.engine);
+  const others = (await readAll({ sure: true })).filter((o) => o.id !== id && o.engine === m.engine);
   const used = new Set([...keep, ...others.flatMap((o) => o.files.map((f) => f.rel))]);
   let removed = 0;
   let kept = 0;
@@ -115,7 +123,7 @@ async function remove(id, keep = []) {
       const st = await fsp.stat(abs);
       await fsp.rm(abs, { force: true });
       removed++;
-      freed += st.size;
+      if (st.nlink < 2) freed += st.size; // 다른 프로그램의 파일과 이어 둔 것(하드링크)은 여기서 지워도 자리가 비지 않는다
       await pruneEmpty(path.dirname(abs), root);
     } catch (e) {
       if (e.code === 'ENOENT') continue; // 이미 없는 파일
@@ -129,7 +137,9 @@ async function remove(id, keep = []) {
 
 // 어느 모델의 기록에도 없는 파일을 지운다(취소한 설치가 이미 받아 둔 것). keep: 그래도 남길 것
 async function removeUnlisted(engine, rels, keep = []) {
-  const used = new Set([...keep, ...(await readAll()).filter((m) => m.engine === engine).flatMap((m) => m.files.map((f) => f.rel))]);
+  const all = await readAll({ sure: true }).catch(() => null);
+  if (!all) return; // 누가 쓰는지 알 수 없다: 지우지 않는다
+  const used = new Set([...keep, ...all.filter((m) => m.engine === engine).flatMap((m) => m.files.map((f) => f.rel))]);
   for (const rel of rels) {
     if (used.has(rel)) continue;
     const abs = absOf(engine, rel);

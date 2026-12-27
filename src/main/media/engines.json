@@ -11,17 +11,17 @@
       "cuda12": {
         "label": "NVIDIA (CUDA 12)",
         "files": [
-          { "name": "sd-master-c48ce01-bin-win-cuda12-x64.zip", "size": 443914317, "sha256": "67370b8a2b784de229973e43e4409afd08329ad57927781206512078ab3936b4" },
-          { "name": "cudart-sd-bin-win-cu12-x64.zip", "size": 563452046, "sha256": "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d", "shared": "sd-cu12" }
+          { "name": "sd-master-c48ce01-bin-win-cuda12-x64.zip", "size": 443914317, "unpacked": 599282828, "sha256": "67370b8a2b784de229973e43e4409afd08329ad57927781206512078ab3936b4" },
+          { "name": "cudart-sd-bin-win-cu12-x64.zip", "size": 563452046, "unpacked": 788957696, "sha256": "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d", "shared": "sd-cu12" }
         ]
       },
       "vulkan": {
         "label": "Vulkan (AMD · Intel · NVIDIA)",
-        "files": [{ "name": "sd-master-c48ce01-bin-win-vulkan-x64.zip", "size": 32690988, "sha256": "88d535146a09ba4a3126d1104654169f96c97f5b17bf9771c1979b6dde8bb3b6" }]
+        "files": [{ "name": "sd-master-c48ce01-bin-win-vulkan-x64.zip", "size": 32690988, "unpacked": 96482406, "sha256": "88d535146a09ba4a3126d1104654169f96c97f5b17bf9771c1979b6dde8bb3b6" }]
       },
       "cpu": {
         "label": "CPU 전용",
-        "files": [{ "name": "sd-master-c48ce01-bin-win-cpu-x64.zip", "size": 20657513, "sha256": "c9a7932dd6a893b05af6405b4f8636dcb3792c23a13f1c549eb46b7d4762b9a4" }]
+        "files": [{ "name": "sd-master-c48ce01-bin-win-cpu-x64.zip", "size": 20657513, "unpacked": 55234662, "sha256": "c9a7932dd6a893b05af6405b4f8636dcb3792c23a13f1c549eb46b7d4762b9a4" }]
       }
     }
   },
@@ -37,8 +37,8 @@
         "label": "NVIDIA (CUDA 12)",
         "backend": "cuda",
         "files": [
-          { "name": "audio-v0.9.8-mr3-acemusic-bin-windows-x64-cuda12.4.zip", "size": 476449968, "sha256": "acc93c4ababc973b9cca29839314dcabdb0b67e0780e013c00aa5ca4fd9b28dc" },
-          { "name": "audio-v0.9.8-mr3-acemusic-cudart-windows-x64-cuda12.4.zip", "size": 607273675, "sha256": "09ed0da309344dfbaafd5eb4729198ffa931a5a08f3579226f26dfc99e839405", "shared": "audio-cu12.4" }
+          { "name": "audio-v0.9.8-mr3-acemusic-bin-windows-x64-cuda12.4.zip", "size": 476449968, "unpacked": 1246000000, "sha256": "acc93c4ababc973b9cca29839314dcabdb0b67e0780e013c00aa5ca4fd9b28dc" },
+          { "name": "audio-v0.9.8-mr3-acemusic-cudart-windows-x64-cuda12.4.zip", "size": 607273675, "unpacked": 865923072, "sha256": "09ed0da309344dfbaafd5eb4729198ffa931a5a08f3579226f26dfc99e839405", "shared": "audio-cu12.4" }
         ]
       },
       "vulkan": {
@@ -49,7 +49,7 @@
       "cpu": {
         "label": "CPU 전용",
         "backend": "cpu",
-        "files": [{ "name": "audio-v0.9.8-mr3-acemusic-bin-windows-x64-cpu.zip", "size": 39354116, "sha256": "870a47a2aab40366185d53fa5b1863f956902b80aa8b25c3de1006a75fdd8888" }]
+        "files": [{ "name": "audio-v0.9.8-mr3-acemusic-bin-windows-x64-cpu.zip", "size": 39354116, "unpacked": 95000000, "sha256": "870a47a2aab40366185d53fa5b1863f956902b80aa8b25c3de1006a75fdd8888" }]
       }
     }
   }

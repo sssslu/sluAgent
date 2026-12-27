@@ -20,8 +20,8 @@
   // "VRAM ○GB 이하" 에 넣는 그래픽카드 크기
   const VRAM_SIZES = [4, 6, 8, 12, 16, 24, 32, 48];
   const FULL = ['gpu', 'tight']; // 전부 그래픽카드에 올라감
-  const FAST = ['gpu', 'tight', 'cpu'];
-  const SLOW = ['partial', 'heavy', 'cpuslow'];
+  const FAST = ['gpu', 'tight', 'cpu', 'moe']; // moe: Strata 엔진이 그래픽카드와 RAM 에 나눠 돌림
+  const SLOW = ['partial', 'heavy', 'cpuslow', 'ssd'];
   const ETC = '~etc'; // "만든 곳"에서 따로 적지 않은 나머지
 
   // 만든 곳 이름(Hugging Face 계정 이름 → 흔히 부르는 이름). 없는 것은 계정 이름 그대로 쓴다.
@@ -59,9 +59,9 @@
       label: '내 PC에서',
       kind: 'any',
       options: [
-        ['fast', '빠르게 돌아감', '모델 전체가 그래픽카드에 올라갑니다. 그래픽카드가 없는 PC에서는 CPU만으로도 쓸 만한 크기입니다.'],
-        ['slow', '느리게 돌아감', '일부 또는 대부분이 CPU와 RAM에서 돌아, 답이 느리게 나옵니다.'],
-        ['no', '못 돌림', '가장 작은 쓸 만한 파일도 이 PC의 메모리에 들어가지 않습니다.'],
+        ['fast', '빠르게 돌아감', '모델 전체가 그래픽카드에 올라가거나, Strata 엔진이 그래픽카드와 RAM에 나눠 빠르게 돌립니다. 그래픽카드가 없는 PC에서는 CPU만으로도 쓸 만한 크기입니다.'],
+        ['slow', '느리게 돌아감', '일부 또는 대부분이 CPU와 RAM(또는 SSD)에서 돌아, 답이 느리게 나옵니다.'],
+        ['no', '못 돌림', '가장 작은 쓸 만한 파일도 이 PC의 메모리에 들어가지 않거나, 지금 엔진이 모르는 구조입니다.'],
       ],
     },
     {
@@ -149,7 +149,7 @@
   function haystack(it) {
     let s = hayOf.get(it);
     if (s === undefined) {
-      s = [it.repo, it.name, it.original, it.maker, MAKER_NAMES[makerKey(it)]].filter(Boolean).map(squeeze).join('|');
+      s = [it.repo, it.name, it.original, it.maker, MAKER_NAMES[makerKey(it)], it.source === 'strata' && 'strata'].filter(Boolean).map(squeeze).join('|');
       hayOf.set(it, s);
     }
     return s;

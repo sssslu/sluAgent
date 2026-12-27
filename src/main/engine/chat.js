@@ -1,6 +1,6 @@
 // llama-server 의 OpenAI 호환 스트리밍(/v1/chat/completions) → 앱이 쓰는 모양으로 변환.
 //   onChunk({ content, thinking })   본문·생각 조각
-//   결과 { stats: { doneReason, totalMs, loadMs, promptTokens, evalTokens, tokensPerSec }, toolCalls: [{ name, args, badArgs? }] }
+//   결과 { stats: { doneReason, totalMs, loadMs, promptTokens, evalTokens, tokensPerSec }, toolCalls: [{ id(엔진이 붙인 것), name, args, badArgs? }] }
 // 응답 형식은 실제 엔진(b12774)에서 받아 둔 scripts/dev/fixtures/*.sse 를 기준으로 했다.
 const http = require('http');
 const crypto = require('crypto');
@@ -41,7 +41,8 @@ function toOpenAI(messages) {
 
 // 컨텍스트를 넘었다는 오류. pre: 보내기 전에 미리 세어 보고 낸 것(그대로 보내면 될 수도 있다)
 function contextError(promptTokens, ctx, pre = false) {
-  const e = new Error(`대화가 컨텍스트 길이를 넘었습니다 (보낼 내용 ${promptTokens} 토큰 / 한계 ${ctx} 토큰). 대화 설정에서 컨텍스트 길이를 늘리거나 새 대화를 시작하세요.`);
+  // 아직 넘지 않았어도 답을 쓸 자리가 모자라면 거절하는 엔진이 있다
+  const e = new Error(`${promptTokens > 0 && promptTokens < ctx ? '대화가 길어 답을 쓸 자리가 모자랍니다' : '대화가 컨텍스트 길이를 넘었습니다'} (보낼 내용 ${promptTokens} 토큰 / 한계 ${ctx} 토큰). 대화 설정에서 컨텍스트 길이를 늘리거나 새 대화를 시작하세요.`);
   e.code = 'context';
   e.promptTokens = promptTokens;
   e.ctx = ctx;
@@ -65,7 +66,8 @@ function explain(status, body) {
 }
 
 // SSE 줄을 받아 누적하는 해석기(네트워크와 분리해 두어 저장해 둔 응답으로 시험할 수 있다)
-function createParser(onChunk) {
+//   why(status, body): 오류를 읽을 말로 바꾸는 함수, onRead(0~100): 보낸 글을 얼마나 읽었는지(알려 주는 엔진만)
+function createParser(onChunk, { why = explain, onRead } = {}) {
   const calls = []; // index 별 { id, name, args(문자열) }
   let buf = '';
   let finish = '';
@@ -76,11 +78,13 @@ function createParser(onChunk) {
 
   function handle(json) {
     if (json.error) {
-      error = explain(json.error.code || 500, JSON.stringify({ error: json.error }));
+      error = why(json.error.code || 500, JSON.stringify({ error: json.error }));
       return;
     }
     if (json.timings) timings = json.timings;
     if (json.usage) usage = json.usage;
+    const p = json.prompt_progress;
+    if (p && onRead && p.total > p.cache) onRead(Math.min(100, Math.max(0, ((p.processed - p.cache) / (p.total - p.cache)) * 100)));
     const choice = (json.choices || [])[0];
     if (!choice) return;
     if (choice.finish_reason) finish = choice.finish_reason;
@@ -118,13 +122,14 @@ function createParser(onChunk) {
     result() {
       const toolCalls = calls.filter((c) => c && c.name).map((c) => {
         const raw = c.args.trim();
-        if (!raw) return { name: c.name, args: {} };
+        const call = { id: c.id, name: c.name, args: {} };
+        if (!raw) return call;
         try {
           const args = JSON.parse(raw);
-          if (args && typeof args === 'object' && !Array.isArray(args)) return { name: c.name, args };
+          if (args && typeof args === 'object' && !Array.isArray(args)) return { ...call, args };
         } catch {}
         // 깨진 인자는 빈 값으로 실행하지 않고, 호출한 쪽이 모델에게 오류로 돌려주게 한다
-        return { name: c.name, args: {}, badArgs: raw.slice(0, 300) };
+        return { ...call, badArgs: raw.slice(0, 300) };
       });
       const t = timings || {};
       const stats = timings || usage
@@ -143,8 +148,9 @@ function createParser(onChunk) {
 }
 
 // 글의 토큰 수(엔진의 /tokenize). server = { port, key }
-function countTokens(server, text) {
-  const data = Buffer.from(JSON.stringify({ content: wellFormed(String(text || '')) }));
+const countTokens = (server, text) => tokenize(server, { content: String(text || '') });
+function tokenize(server, body) {
+  const data = Buffer.from(cleanJson(body));
   return new Promise((resolve, reject) => {
     const req = http.request(
       { host: '127.0.0.1', port: server.port, method: 'POST', path: '/tokenize', headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Authorization: 'Bearer ' + server.key } },
@@ -168,10 +174,10 @@ function countTokens(server, text) {
   });
 }
 
-// 요청 한 번. server = { port, key }
+// 보낼 요청의 몸통
 //   reasoningBudget: 생각에 쓸 수 있는 토큰 수(다 쓰면 엔진이 생각을 닫는다. 0 = 생각 없이 바로 답). 없으면 제한 없음
 //   budgetMessage:   예산을 다 썼을 때 생각 끝에 엔진이 붙이는 말
-function chat(server, { messages, tools, think, thinkingToggle, sampling, reasoningBudget, budgetMessage }, onChunk, signal) {
+function bodyOf({ messages, tools, think, thinkingToggle, sampling, reasoningBudget, budgetMessage }) {
   const body = { messages: toOpenAI(messages), stream: true, cache_prompt: true };
   if (tools && tools.length) body.tools = tools;
   // 생각을 끌 수 있는 템플릿에만 보낸다(항상 생각하는 모델에는 의미가 없다)
@@ -181,12 +187,21 @@ function chat(server, { messages, tools, think, thinkingToggle, sampling, reason
     if (budgetMessage && reasoningBudget > 0) body.reasoning_budget_message = budgetMessage;
   }
   if (sampling) for (const [k, v] of Object.entries(sampling)) if (typeof v === 'number') body[k] = v;
+  return body;
+}
+
+// 요청 한 번. server = { port, key }, how: createParser 에 넘길 것
+const chat = (server, opts, onChunk, signal) => send(server, bodyOf(opts), onChunk, signal);
+function send(server, body, onChunk, signal, how = {}) {
+  const why = how.why || explain;
   const data = Buffer.from(JSON.stringify(body));
 
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) return reject(abortError());
-    const parser = createParser(onChunk || (() => {}));
+    const parser = createParser(onChunk || (() => {}), how);
     let settled = false;
+    let started = false; // 답이 오기 시작했는가
+    const gone = (text = '엔진과의 연결이 끊겼습니다. 엔진이 중간에 멈췄을 수 있습니다(메모리 부족 등).') => Object.assign(new Error(text), { code: 'engine-gone' });
     const finish = (fn, v) => {
       if (settled) return;
       settled = true;
@@ -196,22 +211,23 @@ function chat(server, { messages, tools, think, thinkingToggle, sampling, reason
     const req = http.request(
       { host: '127.0.0.1', port: server.port, method: 'POST', path: '/v1/chat/completions', headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Authorization: 'Bearer ' + server.key } },
       (res) => {
+        started = true;
         res.setEncoding('utf8');
         // 응답을 받는 도중에 엔진이 죽으면 'end' 가 오지 않는다. 어느 쪽이든 끝은 내야 한다(그대로 두면 화면이 영영 기다린다)
-        const cutOff = (e) => finish(reject, signal && signal.aborted ? abortError() : new Error('엔진과의 연결이 끊겼습니다' + (e && e.message ? ': ' + e.message : '. 엔진이 중간에 멈췄을 수 있습니다(메모리 부족 등).')));
+        const cutOff = () => finish(reject, signal && signal.aborted ? abortError() : gone());
         res.on('error', cutOff);
-        res.on('close', () => cutOff());
+        res.on('close', cutOff);
         if (res.statusCode !== 200) {
           let text = '';
           res.on('data', (d) => (text += d));
-          res.on('end', () => finish(reject, explain(res.statusCode, text)));
+          res.on('end', () => finish(reject, why(res.statusCode, text)));
           return;
         }
         res.on('data', (d) => parser.push(d));
         res.on('end', () => {
           const r = parser.result();
           if (r.error) return finish(reject, r.error);
-          if (!r.done && !r.finish) return finish(reject, new Error('엔진과의 연결이 중간에 끊겼습니다.'));
+          if (!r.done && !r.finish) return finish(reject, gone());
           finish(resolve, { stats: r.stats, toolCalls: r.toolCalls });
         });
       }
@@ -221,9 +237,9 @@ function chat(server, { messages, tools, think, thinkingToggle, sampling, reason
       finish(reject, abortError());
     };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    req.on('error', (e) => finish(reject, signal && signal.aborted ? abortError() : new Error('엔진에 연결하지 못했습니다: ' + e.message)));
+    req.on('error', (e) => finish(reject, signal && signal.aborted ? abortError() : started ? gone() : gone('엔진에 연결하지 못했습니다: ' + e.message)));
     req.end(data);
   });
 }
 
-module.exports = { chat, countTokens, toOpenAI, createParser, explain, contextError, shortId };
+module.exports = { chat, send, countTokens, tokenize, toOpenAI, createParser, explain, contextError, shortId };

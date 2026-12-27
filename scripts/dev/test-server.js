@@ -1,11 +1,12 @@
 // 확인: 엔진 프로세스 관리(src/main/engine/server.js) — 올리기, 메모리 부족 때 컨텍스트 낮추기, 올리는 중에 내리기,
-// 차례 기다리기와 중지, 엔진 바꾸기, 지난 실행이 남긴 프로세스 정리.
+// 차례 기다리기와 중지, 엔진 바꾸기, 답하는 중에 엔진이 죽었을 때(engine/chat.js · index.js), 지난 실행이 남긴 프로세스 정리.
 // 가짜 엔진(scripts/dev/fake-engine.js 를 node 로 띄움)으로 하므로 진짜 엔진 · 모델 · GPU 를 쓰지 않는다.
 //   node scripts/dev/test-server.js
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const assert = require('assert');
+const Module = require('module');
 const { spawn, execFileSync } = require('child_process');
 
 const MODE = ['--no-powershell', '--sweep'].includes(process.argv[2]) ? process.argv[2] : '';
@@ -13,10 +14,14 @@ const CHILD = !!MODE;
 const tmp = CHILD ? process.argv[3] : path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'server-test-' + Date.now());
 fs.mkdirSync(tmp, { recursive: true });
 process.env.SLUAGENT_HOME = path.join(tmp, MODE === '--sweep' ? 'home3' : CHILD ? 'home2' : 'home');
+process.env.OLLAMA_MODELS = path.join(tmp, 'none');
 process.env.SLUAGENT_ENGINE_EXE = process.execPath; // "엔진 실행 파일" = node. 가짜 엔진 스크립트는 preArgs 로 붙인다
 process.env.SLUAGENT_FAKE_HW = path.join(tmp, 'hw.json');
 if (!CHILD) fs.writeFileSync(process.env.SLUAGENT_FAKE_HW, JSON.stringify({ gpus: [{ name: 'Test GPU', vendor: 'nvidia', vramMB: 16384 }], ramMB: 32768, cpu: { name: 'Test CPU', cores: 8, threads: 16 } }));
-for (const k of Object.keys(process.env)) if (/^FAKE_(LOAD_MS|OOM_ABOVE|CTX|STARTS)$/.test(k)) delete process.env[k];
+for (const k of Object.keys(process.env)) if (/^(FAKE_|SLUAGENT_ENGINE_(PRE)?ARGS$)/.test(k)) delete process.env[k];
+// 앱 설정(settings.js)이 찾는 electron: 여기서는 키를 암호화하지 않는다
+const load = Module._load;
+Module._load = (id, ...rest) => (id === 'electron' ? { safeStorage: { isEncryptionAvailable: () => false } } : load(id, ...rest));
 
 if (MODE === '--no-powershell') {
   // PowerShell 이 없는(답하지 않는) 것처럼 꾸민다: 기록을 지우면 안 된다
@@ -127,6 +132,7 @@ function addModel(name) {
   store.invalidate();
 }
 
+process.exitCode = 1; // 풀리지 않은 약속이 있으면 node 는 조용히 끝난다: 그것도 실패로 친다
 (async () => {
   addModel(A);
   addModel(B);
@@ -211,6 +217,7 @@ function addModel(name) {
   const order = [];
   const pA = server.acquire(A).then((l) => (order.push('A'), l));
   await until(() => server.loaded()[0] && server.loaded()[0].state === 'loading', '올리는 중 상태');
+  process.env.FAKE_LOAD_MS = '300'; // 오래 걸려야 하는 것은 A 뿐이다. 빨리 올라가야, 차례를 어기고 올린 것도 아래에서 바로 드러난다
   const ctrl = new AbortController();
   const waitMsgs = [];
   const pB = server.acquire(B, { signal: ctrl.signal, onStatus: (t) => waitMsgs.push(t) }).then(
@@ -303,6 +310,65 @@ function addModel(name) {
   await server.shutdown();
   ok('종료 정리 뒤에 프로세스가 남지 않는다');
 
+  console.log('답하는 중에 엔진이 죽으면');
+  // 가짜 엔진에 "죽는 방법"을 더한다: 유언(last) 파일이 생기면 그 내용을 로그에 찍고 끝난다('~' 로 시작하면 찍기만 한다)
+  const last = path.join(tmp, 'last-words.txt');
+  const dying = path.join(tmp, 'dying-engine.js');
+  fs.writeFileSync(
+    dying,
+    `const fs = require('fs');
+const t = setInterval(() => {
+  if (!fs.existsSync(${JSON.stringify(last)})) return;
+  clearInterval(t);
+  const words = fs.readFileSync(${JSON.stringify(last)}, 'utf8');
+  console.error(words);
+  if (!words.startsWith('~')) process.exit(1);
+}, 20);
+require(${JSON.stringify(path.join(__dirname, 'fake-engine.js'))});`
+  );
+  const leave = (words) => {
+    fs.writeFileSync(last + '.tmp', words);
+    fs.renameSync(last + '.tmp', last);
+  };
+  const engine = require('../../src/main/engine');
+  await engine.init();
+  server.configure({ idleMs: 0, preArgs: [dying] });
+  const hears = (re) => engine.logTail(5).some((l) => re.test(l));
+  // 물어보고, 답이 나오기 시작하면 end 를 한다 → [오류 글(없으면 ''), 받은 답]
+  const talk = async (end) => {
+    fs.rmSync(last, { force: true });
+    process.env.FAKE_CHAT_MS = end ? '4000' : '10'; // 죽을 때까지 답이 끝나지 않게
+    let text = '';
+    const chat = engine.chat({ model: A, messages: [{ role: 'user', content: '안녕' }] }, { onChunk: (c) => (text += c.content) }).then(() => '', (e) => e.message);
+    if (end) {
+      await Promise.race([until(() => text, '답이 나오기 시작함', 60000), chat]);
+      await end();
+    }
+    return [await chat, text];
+  };
+  const OOM = 'ggml_backend_cuda_buffer_type_alloc_buffer: allocating 512.00 MiB on device 0: cudaMalloc failed: out of memory';
+  let [why, text] = await talk(() => leave(OOM));
+  assert.strictEqual(text, '그림 0장', '답이 나오던 중이어야 한다');
+  assert.match(why, /답하는 중에 멈췄습니다: 그래픽카드 메모리가 모자랍니다/);
+  assert.ok(hears(/out of memory/), '끝난 엔진의 로그를 볼 수 없다: ' + engine.logTail(5).join(' | '));
+  assert.deepStrictEqual([server.loaded(), server.inUse()], [[], false]);
+  ok('로그에서 까닭(메모리)을 찾아 알리고, 끝난 뒤에도 마지막 로그를 볼 수 있다');
+
+  [why] = await talk(() => leave('GGML_ASSERT(n_past >= 0) failed'));
+  assert.strictEqual(why, '엔진이 답하는 중에 멈췄습니다. 다시 보내면 모델을 새로 올립니다.');
+  assert.deepStrictEqual(await talk(), ['', '그림 0장과 글 2자를 받았습니다.'], '다시 보내면 새로 올려 답한다');
+  ok('메모리 때문이 아니면 그렇게 말하지 않고, 다시 보내면 된다');
+
+  // 앱이 스스로 끝낸 엔진(끄는 중 · 업데이트)이면 멈춘 까닭을 지어내지 않는다. 로그에 메모리 이야기가 남아 있어도 그렇다
+  await server.unload(A);
+  [why] = await talk(async () => {
+    leave('~ ' + OOM);
+    await until(() => hears(/out of memory/), '로그 한 줄', 60000);
+    await engine.shutdown();
+  });
+  assert.ok(why && !/모자랍니다|다시 보내면/.test(why), why);
+  ok('앱이 끝낸 엔진은 죽은 것으로 치지 않는다');
+
   console.log('지난 실행이 남긴 엔진');
   // 콘솔 코드 페이지가 949 인 조건에서 돌린다(위의 --sweep 준비 참고).
   // 예전에는 PowerShell 이 내놓은 경로를 UTF-8 로 읽어서, 949 로 나온 한글 경로가 깨졌고 남은 엔진을 끝내지 못했다.
@@ -322,6 +388,7 @@ function addModel(name) {
   ok('확인하지 못한 기록은 남겨 두고 다음에 다시 본다');
 
   console.log(`\n${n}개 통과`);
+  process.exitCode = 0;
 })()
   .catch((e) => {
     console.error('\n실패:', (e && e.stack) || e);
@@ -336,4 +403,5 @@ function addModel(name) {
     }
     await sleep(300);
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    process.exit(); // 끝난 엔진을 기다리던 타이머(5초)까지 기다리지 않는다
   });

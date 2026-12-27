@@ -1,5 +1,5 @@
 import { api, h, clear, patch, icon, fmtBytes, fmtCount, fmtCtx, timeAgo, toast, confirmDialog, modal, normName } from './util.js';
-import { store, navigate, refreshInstalled, installModel, cancelInstall, installEngine, dismissPullError } from './app.js';
+import { store, navigate, refreshInstalled, installModel, cancelInstall, installEngine, dismissPullError, leftoverNote } from './app.js';
 import { openAppSettings, openImportDialog } from './appsettings.js';
 import { vramGB, ramGB, gpuShort, hwSummary } from './hw.js';
 import { kindTabs } from './kinds.js';
@@ -17,6 +17,9 @@ const FIT = {
   heavy: { label: '대부분 CPU · 매우 느림', cls: 'bad', tip: 'VRAM보다 훨씬 커서 대부분이 CPU/RAM에서 돕니다. 돌아가기는 하지만 답이 아주 느리게 나옵니다.' },
   cpu: { label: 'CPU로 실행', cls: 'good', tip: '그래픽카드 없이 CPU와 RAM으로 돌립니다. 이 정도 크기는 CPU만으로도 쓸 만한 속도가 나옵니다.' },
   cpuslow: { label: 'CPU로 실행 · 매우 느림', cls: 'bad', tip: '그래픽카드 없이 돌리기에는 큰 모델입니다. 돌아가기는 하지만 답이 아주 느리게 나옵니다.' },
+  // Strata 엔진으로 돌리는 큰 모델(shared/fit.js 의 fitStrata 결과)
+  moe: { label: '그래픽카드 + RAM', cls: 'good', tip: 'VRAM보다 훨씬 큰 모델을 Strata 엔진이 그래픽카드와 RAM에 나눠 올려 돌립니다. 돌리는 동안 RAM을 많이 쓰므로, 다른 프로그램을 많이 켜 두면 느려집니다.' },
+  ssd: { label: 'SSD까지 사용 · 느림', cls: 'bad', tip: 'Strata 엔진이 그래픽카드와 RAM을 채우고도 모자라 일부를 SSD에서 읽습니다. 돌아가지만 답이 느리게 나옵니다.' },
   no: { label: '못 돌림 · 메모리 부족', cls: 'no', tip: '' },
 };
 // 성능 점수의 근거(recommend.js 의 scoreParts.basis)
@@ -29,7 +32,8 @@ const BASIS = {
 const CAPS = { tools: '도구 호출', vision: '이미지', thinking: '추론', audio: '오디오', video: '비디오' };
 // 이 PC 의 사양을 아직 모를 때(앱을 켠 직후 1~2초): 크기 제한 없이 고른다
 const NO_LIMIT = { mode: 'gpu', vramBytes: 4096 * GiB, ramBytes: 4096 * GiB };
-const pullNameOf = (it, quant) => `hf.co/${it.repo}:${quant}`;
+const isStrata = (it) => it.source === 'strata'; // Strata 엔진이 맡는 모델(main/strata)
+const pullNameOf = (it, quant) => (isStrata(it) ? `strata/${it.name}:${quant}` : `hf.co/${it.repo}:${quant}`);
 // 필터 묶음 이름 옆에 붙는 설명의 끝말(묶음 안에서 겹치는 방식)
 const KIND_HINT = { any: '여러 개를 고르면 그 가운데 하나라도 맞는 모델을 봅니다.', all: '여러 개를 고르면 모두 갖춘 모델만 봅니다.', one: '하나만 고릅니다. 다시 누르면 풀립니다.' };
 
@@ -83,14 +87,16 @@ export function mountHome(root) {
   root.appendChild(view);
 
   // ---------- 상단 상태 ----------
+  const hasStrata = () => store.installed.some((m) => m.name.startsWith('strata/'));
   function renderStatus() {
     clear(statusBox);
     const b = store.backend;
     // 엔진 파일이 있는지가 상태다(모델을 쓸 때만 엔진 프로세스가 뜬다)
     const e = b.engine || {};
     const p = store.engineProgress || (e.state === 'installing' ? e : null);
-    const cls = !b.checked || p ? 'idle' : b.canChat ? 'good' : 'bad';
-    const text = !b.checked ? '엔진 확인 중…' : p ? `엔진 내려받는 중 ${Math.round(p.percent || 0)}%` : b.canChat ? `엔진 · llama.cpp ${e.build || ''}` : e.state === 'error' ? '엔진 설치 실패' : '엔진 설치 필요';
+    const big = hasStrata(); // llama.cpp 가 없어도 쓸 수 있는 모델이 있다
+    const cls = !b.checked || p ? 'idle' : b.canChat ? 'good' : big ? 'idle' : 'bad';
+    const text = !b.checked ? '엔진 확인 중…' : p ? (p.phase === 'waiting' ? '새 엔진으로 바꾸기를 기다리는 중' : `엔진 내려받는 중 ${Math.round(p.percent || 0)}%`) : b.canChat ? `엔진 · llama.cpp ${e.build || ''}` : e.state === 'error' ? '엔진 설치 실패' : big ? '엔진 · Strata' : '엔진 설치 필요';
     statusBox.appendChild(h('div', { class: 'chip status ' + cls }, h('span', { class: 'dot' }), text));
     // 모델을 올리는 곳: 그래픽카드가 있으면 그것, 없으면 CPU 와 RAM
     const hw = store.hw;
@@ -109,14 +115,15 @@ export function mountHome(root) {
     clear(banner);
     if (!b.checked) return;
     if (!b.canChat) {
+      const other = hasStrata() && e.state !== 'error'; // 이미 쓸 수 있는 모델이 있다
       banner.appendChild(
         h(
           'div',
-          { class: 'banner ' + (e.state === 'error' ? 'bad' : 'warn') },
+          { class: 'banner ' + (e.state === 'error' ? 'bad' : other ? 'info' : 'warn') },
           h(
             'div',
             null,
-            h('strong', null, e.state === 'error' ? '엔진 설치에 실패했습니다. ' : '모델을 실행할 엔진이 아직 없습니다. '),
+            h('strong', null, e.state === 'error' ? '엔진 설치에 실패했습니다. ' : other ? 'Strata 표시가 없는 모델을 쓰려면 엔진이 하나 더 필요합니다. ' : '모델을 실행할 엔진이 아직 없습니다. '),
             e.state === 'error' ? String(e.error || '') + ' ' : '',
             `llama.cpp 엔진(${e.label || ''}, 약 ${fmtBytes(e.downloadBytes || 0, 0)})을 한 번 내려받으면 됩니다. 받다가 끊겨도 이어서 받습니다.`
           ),
@@ -163,6 +170,7 @@ export function mountHome(root) {
   // 달라졌을 때만 다시 그린다(창을 다시 누를 때마다 불리는데, 그때마다 안내 줄의 버튼을 새로 만들면 그 클릭이 먹히지 않는다)
   let importKey = '';
   function refreshImportable() {
+    if (localStorage.getItem('importHintDismissed') === '1') return; // 이 목록은 안내 줄에만 쓴다
     api.imports
       .scan()
       .then((list) => {
@@ -176,9 +184,9 @@ export function mountHome(root) {
       .catch(() => {});
   }
 
-  // 순위표 항목(Hugging Face 의 GGUF 저장소 하나 = 모델 하나, 양자화 파일 여러 개)
+  // 순위표 항목(Hugging Face 의 GGUF 저장소 하나 = 모델 하나, 양자화 파일 여러 개. Strata 로 돌리는 모델도 같은 모양이다)
   function viewItems(list) {
-    return (list || []).filter((it) => it.source === 'hf' && it.repo && Array.isArray(it.variants) && it.variants.length);
+    return (list || []).filter((it) => (it.source === 'hf' || isStrata(it)) && it.repo && Array.isArray(it.variants) && it.variants.length);
   }
 
   // ---------- 이 PC 에서 돌아가는가 ----------
@@ -194,26 +202,47 @@ export function mountHome(root) {
 
   // 한 줄에 보여 줄 것: 어느 양자화 파일을 받을지와, 그것이 메모리에 어떻게 들어가는지
   function rowOf(it, view = viewBudget()) {
-    const mine = myBudget();
+    const big = isStrata(it);
+    const mine = big ? Fit.strataBudget(store.hw) : myBudget();
+    const other = view && view.other ? view.other : 0; // 다른 크기의 그래픽카드를 기준으로 보는 중이면 그 GB
+    if (big && !other) view = mine;
+    const fitOf = big ? (v, b) => Fit.fitStrata(v.moe, b) : (v, b) => Fit.fitOf(v.sizeBytes, b);
     const bpwOf = (v) => (it.paramsB > 0 ? Math.round(((v.sizeBytes * 8) / (it.paramsB * 1e9)) * 100) / 100 : 0);
     // 이미 설치했거나 받는 중인 양자화가 있으면 그것을 보여 준다
     const have = it.variants.find((v) => store.isInstalled(pullNameOf(it, v.quant)) || store.pulls.has(pullNameOf(it, v.quant)));
-    const v = have ? { ...have, bpw: bpwOf(have), fit: Fit.fitOf(have.sizeBytes, view || NO_LIMIT) } : Fit.pickVariant(it.variants, it.paramsB, view || NO_LIMIT);
+    // VRAM 크기로 거르는 중이면 그 크기에 전부 올라가는 것을 고른다(Strata 는 보통 RAM 까지 쓰는 더 큰 것을 고른다)
+    const whole = big && other ? it.variants.filter((x) => Fit.fitStrata(x.moe, view) === 'gpu') : [];
+    const v = have ? { ...have, bpw: bpwOf(have), fit: fitOf(have, view || NO_LIMIT) } : (big ? Fit.pickStrata : Fit.pickVariant)(whole.length ? whole : it.variants, it.paramsB, view || NO_LIMIT);
     const pullName = pullNameOf(it, v.quant);
     return {
       it,
       v,
       pullName,
       fit: view ? v.fit : null, // 표시 기준에서의 결과
-      fitMine: mine ? Fit.fitOf(v.sizeBytes, mine) : null, // 이 PC 에서의 결과
-      other: view && view.other ? view.other : 0, // 다른 크기의 그래픽카드를 기준으로 보는 중이면 그 GB
+      fitMine: it.noArch ? 'no' : mine ? fitOf(v, mine) : null, // 이 PC 에서의 결과
+      other,
       installed: store.isInstalled(pullName),
     };
   }
 
+  // 이 PC 에서 Strata 를 쓸 수 없는 까닭 { tag, why }. 쓸 수 있거나 아직 모르면 null
+  const noStrata = (row) => (isStrata(row.it) && store.hw && store.hw.strata && store.hw.strata.ok === false ? store.hw.strata : null);
   // 이 PC 에서 못 돌릴 모델을 받으려 하면 한 번 묻는다(수십 GB 를 받고 나서야 알게 되지 않게)
   async function installRow(row) {
-    if (row.fitMine === 'no') {
+    if (noStrata(row)) return void toast(noStrata(row).why, 'error', 8000);
+    if (row.it.noArch) {
+      const ok = await confirmDialog({
+        title: '지금 엔진으로는 돌리지 못합니다',
+        message: h(
+          'div',
+          null,
+          h('p', null, h('code', null, row.it.name), ' 은(는) 지금 깔린 엔진보다 나중에 나온 구조의 모델입니다. 받아도 올라가지 않습니다.'),
+          h('p', { class: 'muted' }, '앱 설정의 "엔진 업데이트"에서 엔진을 새 버전으로 올리면 될 수 있습니다.')
+        ),
+        confirmLabel: '그래도 받기',
+      });
+      if (!ok) return;
+    } else if (row.fitMine === 'no') {
       const ok = await confirmDialog({
         title: '이 PC에서는 돌리기 어렵습니다',
         message: h(
@@ -265,9 +294,12 @@ export function mountHome(root) {
     const update = (st) => {
       const pct = Math.max(0, Math.min(100, st.percent || 0));
       bar.style.width = pct + '%';
-      // 단계(phase)는 백엔드가 알려 준다: prepare → download → verify → finalize
+      // 단계(phase)는 백엔드가 알려 준다: prepare → download(끊겨서 기다리면 offline) → verify → finalize
       let text;
       if (st.phase === 'verify') text = '무결성 확인 중…';
+      else if (st.phase === 'extract') text = 'Strata 엔진 압축 푸는 중…';
+      else if (st.phase === 'check') text = 'Strata 엔진 확인 중…';
+      else if (st.phase === 'offline') text = `연결이 끊겨 기다리는 중… ${pct.toFixed(0)}%`;
       else if (st.phase === 'finalize') text = '마무리 중…';
       else if (st.total > 0 && pct < 100) text = `${pct.toFixed(pct < 10 ? 1 : 0)}% · ${fmtBytes(st.completed)} / ${fmtBytes(st.total)}`;
       else if (st.total > 0) text = '마무리 중…';
@@ -312,7 +344,7 @@ export function mountHome(root) {
         'div',
         { class: 'sec-head' },
         h('h2', null, '내 모델'),
-        h('span', { class: 'sec-sub' }, store.backend.ready ? `${list.length}개 설치됨${list.length ? ' · 디스크 ' + fmtBytes(total) : ''}` : '')
+        h('span', { class: 'sec-sub' }, store.installedLoaded ? `${list.length}개 설치됨${list.length ? ' · 디스크 ' + fmtBytes(total) : ''}` : '')
       )
     );
     // 설치 중인데 아직 목록에 없는 모델
@@ -324,9 +356,7 @@ export function mountHome(root) {
         h(
           'div',
           { class: 'empty' },
-          !store.backend.ready
-            ? '불러오는 중…'
-            : store.installedLoaded
+          store.installedLoaded
             ? '아직 설치된 모델이 없습니다. 아래 순위표에서 [설치]를 눌러 시작하세요.'
             : '불러오는 중…'
         )
@@ -348,6 +378,7 @@ export function mountHome(root) {
           h('div', { class: 'mc-top' }, h('div', { class: 'mc-name', title: name }, name), h('button', { class: 'icon-btn', title: '이 알림 닫기', onClick: () => dismissPullError(name) }, icon('close', 14))),
           h('div', { class: 'mc-meta bad' }, '설치 실패'),
           h('div', { class: 'mc-error' }, store.pullErrors.get(name)),
+          leftoverNote('models', name),
           actions(name)
         )
       );
@@ -428,6 +459,7 @@ export function mountHome(root) {
           null,
           h('li', null, '모델마다 양자화 파일이 여러 개 있습니다. 메모리에 들어가는 것 가운데 품질 손실이 가장 적은 파일을 골라 보여 줍니다(양자화 표기에 마우스를 올리면 전부 보입니다)'),
           h('li', null, '가장 작은 쓸 만한 파일도 VRAM과 RAM을 합친 것보다 크면 "못 돌림"으로 표시합니다'),
+          h('li', null, h('strong', null, 'Strata'), ' 표시가 있는 모델은 다른 엔진(Strata)으로 돌립니다. 그때그때 일부만 쓰는 큰 모델을 그래픽카드 · RAM · SSD에 나눠 두는 엔진이라, VRAM보다 훨씬 큰 모델도 돌아갑니다. 엔진은 그 모델을 처음 설치할 때 함께 받습니다(NVIDIA 그래픽카드 필요)'),
           h('li', null, '기준은 16GB 그래픽카드 한 대에서 실제로 잰 값을 다른 크기에 맞춰 늘이고 줄인 추정입니다. 경계 근처에서는 실제와 다를 수 있습니다')
         ),
         h('p', null, h('strong', null, '미검열 모델'), ' 탭은 거부 응답을 제거한 개조판(abliterated·uncensored·heretic)만 모읍니다. 개조판은 따로 평가받지 않으므로 원본 모델의 점수를 빌려 와 조금 깎아서 씁니다(≈ 원본 기준). 개조 과정에서 원본보다 품질이 떨어질 수 있습니다.'),
@@ -575,7 +607,9 @@ export function mountHome(root) {
             .filter(([, v]) => !v.ok)
             .map(([k, v]) => (({ hf: 'Hugging Face', arena: 'LMArena', uncensored: '미검열 목록' })[k] || k) + (v.usedPrevious ? (k === 'arena' ? '(지난번 점수 사용)' : '(지난번 목록 사용)') : ''))
         : [];
-    const note = st.error
+    const note = st.error && st.auto && r
+      ? ['warn', `순위를 아직 새로 받지 못했습니다(${st.error}). 잠시 뒤 저절로 다시 받습니다 — 지금 보이는 것은 지난번 순위입니다.`]
+      : st.error
       ? ['bad', '순위를 갱신하지 못했습니다: ' + st.error + (r ? ' (이전 목록을 표시합니다)' : '')]
       : failed.length
       ? ['warn', '일부 소스를 불러오지 못했습니다: ' + failed.join(', ')]
@@ -759,18 +793,24 @@ export function mountHome(root) {
     const out = [];
     const hw = store.hw;
     if (!row.fit) return out; // 아직 이 PC 의 사양을 모른다
+    if (row.it.noArch) return [h('span', { class: 'tag no', title: '지금 깔린 엔진보다 나중에 나온 구조라 받아도 올라가지 않습니다. 앱 설정의 "엔진 업데이트"에서 새 버전으로 올리면 될 수 있습니다.' }, '못 돌림 · 엔진이 모르는 구조')];
+    const no = !row.other && noStrata(row);
+    if (no) return [h('span', { class: 'tag no', title: no.why }, '못 돌림 · ' + no.tag)];
     const smallest = `받을 수 있는 가장 작은 쓸 만한 파일(${row.v.quant}, ${fmtBytes(row.v.sizeBytes)})`;
     if (row.other) {
       const f = FIT[row.fit] || FIT.gpu;
       out.push(h('span', { class: 'tag ' + f.cls, title: `VRAM ${row.other}GB 그래픽카드 기준 — ${f.tip}` }, f.label));
-      if (row.fitMine === 'no') out.push(h('span', { class: 'tag no', title: `이 파일(${row.v.quant}, ${fmtBytes(row.v.sizeBytes)})은 이 PC의 메모리에 들어가지 않습니다 — ${hwSummary(hw)}.` }, '이 PC에서는 못 돌림'));
+      const why = noStrata(row);
+      if (row.fitMine === 'no') out.push(h('span', { class: 'tag no', title: why ? why.why : `이 파일(${row.v.quant}, ${fmtBytes(row.v.sizeBytes)})은 이 PC의 메모리에 들어가지 않습니다 — ${hwSummary(hw)}.` }, '이 PC에서는 못 돌림'));
     } else if (row.fit === 'no') {
       out.push(h('span', { class: 'tag no', title: `${smallest}도 이 PC의 메모리에 들어가지 않습니다 — ${hwSummary(hw)}.` }, FIT.no.label));
     } else {
       const f = FIT[row.fit] || FIT.gpu;
       out.push(h('span', { class: 'tag ' + f.cls, title: f.tip }, f.label));
     }
-    if (row.v.bpw > 0 && row.v.bpw < Fit.LOW_BPW && row.fit !== 'no') {
+    if (row.v.keeps && row.v.keeps < 99 && row.fit !== 'no') {
+      out.push(h('span', { class: 'tag', title: `메모리에 맞추려고 많이 압축한 파일입니다. 만든 곳에서 잰 성능은 원본의 ${row.v.keeps}%입니다.` }, `원본의 ${Math.round(row.v.keeps)}%`));
+    } else if (!row.v.keeps && row.v.bpw > 0 && row.v.bpw < Fit.LOW_BPW && row.fit !== 'no') {
       out.push(h('span', { class: 'tag', title: '메모리에 맞추려고 원본보다 많이 압축한 파일을 골랐습니다. 순위는 원본 모델 기준이므로, 이 파일의 품질은 그보다 눈에 띄게 떨어질 수 있습니다.' }, '낮은 양자화'));
     }
     return out;
@@ -861,6 +901,7 @@ export function mountHome(root) {
         h('span', null, fmtBytes(v.sizeBytes)),
         it.ctx ? h('span', null, `컨텍스트 ${fmtCtx(it.ctx)}`) : null,
         it.downloads ? h('span', { title: 'Hugging Face에서 받아 간 횟수' }, `↓ ${fmtCount(it.downloads)}`) : null,
+        it.license ? h('button', { class: 'link', title: `${it.license.name} — 사용 조건 보기`, onClick: () => api.openExternal(it.license.url) }, '라이선스') : null,
         released
           ? h(
               'span',
@@ -885,6 +926,7 @@ export function mountHome(root) {
               { class: 'rec-title' },
               h('button', { class: 'rec-name link', title: row.pullName + ' — 모델 페이지 열기', onClick: () => api.openExternal(it.url) }, it.name),
               it.uncensored ? h('span', { class: 'tag warn', title: it.original ? `원본: ${it.original}` : '검열 해제 개조판' }, '미검열') : null,
+              isStrata(it) ? h('span', { class: 'tag', title: '이 모델은 Strata 엔진으로 돌립니다. 이런 모델을 처음 설치할 때 엔진(0.6~0.9GB)을 함께 받습니다.' }, 'Strata') : null,
               fitTags(row),
               row.installed ? h('span', { class: 'tag accent' }, icon('check', 12), '설치됨') : null
             ),
@@ -940,11 +982,13 @@ export function mountHome(root) {
       renderRecControls();
       renderRecList();
     } else if (what === 'installed') {
+      renderStatus();
+      renderBanner();
       renderRecControls();
       renderRecList();
       refreshImportable();
     }
-    else if (what === 'sessions') renderRecList();
+    else if (what === 'sessions') renderInstalled();
     else if (what === 'pulls') onPulls();
     else if (what === 'recs') {
       renderRecHead();

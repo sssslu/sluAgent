@@ -1,22 +1,23 @@
 {
   "tag": "b12774",
-  "about": "llama.cpp v1.1.0 (2026-11-26). 파일 크기와 sha256 은 GitHub 릴리스가 공개한 값이다.",
+  "about": "llama.cpp v1.1.0 (2026-11-26). 파일 크기와 sha256 은 GitHub 릴리스가 공개한 값이다. lacks: 순위표에 오른 적이 있는데 이 빌드가 모르는 구조 · 토크나이저(llama.dll 에서 확인) — 엔진을 받기 전에도 순위표에 적으려고 둔다. 빌드를 올리면 다시 확인할 것.",
   "base": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/",
+  "lacks": ["nemochonk", "dory2", "dory", "qwen4", "minicpm5_moe", "bailingmoe3_loop", "raon1nano"],
   "variants": {
     "cuda12": {
       "label": "NVIDIA (CUDA 12.4)",
       "files": [
-        { "name": "llama-b12774-bin-win-cuda-12.4-x64.zip", "size": 357985904, "sha256": "7c2f8e99f7ffe244e5cba92e6c2b65f1d04fbabe8d4eb304d3fa200778ccf8f3" },
-        { "name": "cudart-llama-bin-win-cuda-12.4-x64.zip", "size": 391443627, "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6", "shared": "12.4" }
+        { "name": "llama-b12774-bin-win-cuda-12.4-x64.zip", "size": 357985904, "unpacked": 834932509, "sha256": "7c2f8e99f7ffe244e5cba92e6c2b65f1d04fbabe8d4eb304d3fa200778ccf8f3" },
+        { "name": "cudart-llama-bin-win-cuda-12.4-x64.zip", "size": 391443627, "unpacked": 574138880, "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6", "shared": "12.4" }
       ]
     },
     "vulkan": {
       "label": "Vulkan (AMD · Intel · NVIDIA)",
-      "files": [{ "name": "llama-b12774-bin-win-vulkan-x64.zip", "size": 39160850, "sha256": "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22" }]
+      "files": [{ "name": "llama-b12774-bin-win-vulkan-x64.zip", "size": 39160850, "unpacked": 111327517, "sha256": "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22" }]
     },
     "cpu": {
       "label": "CPU 전용",
-      "files": [{ "name": "llama-b12774-bin-win-cpu-x64.zip", "size": 25288075, "sha256": "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836" }]
+      "files": [{ "name": "llama-b12774-bin-win-cpu-x64.zip", "size": 25288075, "unpacked": 66366237, "sha256": "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836" }]
     }
   }
 }

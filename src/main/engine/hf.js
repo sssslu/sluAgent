@@ -1,9 +1,7 @@
 // Hugging Face 저장소에서 받을 GGUF 파일 고르기.
 //   이름 형식: hf.co/<소유자>/<저장소>:<양자화>   (추천 목록의 pullName 과 같다)
 // 리비전(커밋)을 먼저 고정해서, 파일 목록과 실제로 받는 파일이 같은 시점의 것이 되게 한다.
-const { netWhy } = require('./fetchfile');
-const { abortError } = require('../abort');
-const { UA } = require('../useragent');
+const request = require('../request');
 
 // 시험할 때는 가짜 서버 주소로 바꾼다
 const base = () => (process.env.SLUAGENT_HF_BASE || 'https://huggingface.co').replace(/\/+$/, '');
@@ -26,22 +24,16 @@ function parseName(name) {
 
 // 오류의 transient: 저장소의 잘못이 아니라 잠깐의 일이다(연결 끊김 · 요청 제한 · 서버 오류) — 조금 뒤에는 될 수 있다
 async function getJson(url, what, signal) {
-  const later = (text) => Object.assign(new Error(text), { transient: true });
-  const broken = (e) => (signal && signal.aborted ? abortError('취소됨') : later(`Hugging Face 에 연결하지 못했습니다: ${netWhy(e)}`));
-  const limit = AbortSignal.timeout(30000);
-  let res;
   try {
-    res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: signal ? AbortSignal.any([limit, signal]) : limit });
+    return await request.getJson(url, { signal, timeout: 30000 });
   } catch (e) {
-    throw broken(e);
+    if (e.name === 'AbortError') throw e;
+    // 없는 저장소를 물으면 Hugging Face 는 404 가 아니라 401 을 준다(약관 동의가 필요한 저장소는 여기서는 200 이고, 파일을 받을 때 막힌다)
+    if (e.status === 401 || e.status === 404) throw new Error(`저장소를 찾을 수 없습니다 (${what}). 지워졌거나 이름이 바뀌었거나 비공개로 바뀌었습니다.`);
+    if (e.status === 403) throw new Error(`접근이 제한된 저장소입니다 (${what}). Hugging Face 에 로그인해 약관에 동의해야 받을 수 있는 모델은 아직 지원하지 않습니다.`);
+    const text = e.status === 429 ? `Hugging Face 가 요청을 잠시 막았습니다(요청이 너무 많음). ${e.wait ? request.span(e.wait) : '조금'} 뒤에 다시 시도하세요.` : e.status ? `Hugging Face 응답 오류 (HTTP ${e.status})` : `Hugging Face 에 연결하지 못했습니다: ${e.message}`;
+    throw Object.assign(new Error(text), { transient: true });
   }
-  if (res.status === 401 || res.status === 403) throw new Error(`접근이 제한된 저장소입니다 (${what}). Hugging Face 에 로그인해 약관에 동의해야 받을 수 있는 모델은 아직 지원하지 않습니다.`);
-  if (res.status === 404) throw new Error(`저장소를 찾을 수 없습니다 (${what}). 지워졌거나 이름이 바뀌었습니다.`);
-  if (res.status === 429) throw later('Hugging Face 가 요청을 잠시 막았습니다(요청이 너무 많음). 조금 뒤에 다시 시도하세요.');
-  if (!res.ok) throw later(`Hugging Face 응답 오류 (HTTP ${res.status})`);
-  return res.json().catch((e) => {
-    throw broken(e);
-  });
 }
 
 // 저장소의 지금 판과 그 안의 파일 전부 → { revision, files: [{ path, size, sha256 }] }

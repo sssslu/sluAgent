@@ -13,7 +13,7 @@ const paths = require('./paths');
 const runtime = require('./runtime');
 const proc = require('./proc');
 const store = require('./store');
-const { request } = require('./http');
+const { request, bytesOf } = require('./http');
 
 const cfg = { idleSeconds: 300 };
 const CONFIG_NAME = 'audio-server.json';
@@ -21,9 +21,12 @@ const RUN_TIMEOUT = 3 * 3600 * 1000; // 긴 음악 · 긴 받아쓰기도 끊지
 let srv = null; // { s, port, sig }
 let starting = null;
 let active = 0;
+// 이 엔진에는 접속 키가 없어서, 쓰지 않는데 떠 있으면 이 PC 의 다른 프로그램이 쓸 수 있다
+const idle = proc.idler({ busy: () => active > 0, seconds: () => cfg.idleSeconds, stop: () => stop().catch(() => {}) });
 
 function configure(next) {
   Object.assign(cfg, next);
+  idle.arm();
 }
 
 // 서버 설정에 적는 항목 이름: 모델 id 와 하는 일
@@ -141,12 +144,13 @@ function explainFail(res, log) {
   return `소리 엔진 오류 (${res.status}): ${msg.slice(0, 280)}`;
 }
 
-const wavOf = (b64) => (typeof b64 === 'string' && b64 ? Buffer.from(b64.replace(/^data:[^,]*,/, ''), 'base64') : null);
+const wavOf = (v) => (v && (typeof v === 'string' || Buffer.isBuffer(v)) ? bytesOf(v) : null);
 
 // 하나를 돌린다. req = /v1/tasks/run 의 request(글 · 소리 · 옵션).
 // → { text, language, audio: Buffer|null, sampleRate, channels, named: [{ id, audio: Buffer, sampleRate, channels }], timing }
 async function run(m, mode, req, { signal } = {}) {
   active++;
+  idle.off();
   try {
     if (signal && signal.aborted) throw abortError();
     const s = await ensure(signal);
@@ -158,6 +162,7 @@ async function run(m, mode, req, { signal } = {}) {
       if (e && e.name === 'AbortError') await stop();
       throw e;
     }
+    if (!res.status) await stop(); // 대답이 없거나 끊겼다: 다음 작업은 새로 띄운 엔진에서 한다
     const j = res.json();
     if (res.status !== 200 || !j) throw new Error(explainFail(res, s.s.log));
     const named = (Array.isArray(j.named_audio_outputs) ? j.named_audio_outputs : [])
@@ -176,6 +181,7 @@ async function run(m, mode, req, { signal } = {}) {
     };
   } finally {
     active--;
+    idle.arm();
   }
 }
 

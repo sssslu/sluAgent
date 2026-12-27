@@ -170,13 +170,14 @@ export function createMonitor({ model: first }) {
       // 어디에 올라가 있는지. 엔진이 VRAM/RAM 을 따로 알려 주므로 그대로 보여 주고, 층 단위로 CPU 에 넘어간 것이 있을 때만 "일부 CPU"라고 한다.
       let place;
       if (m.state === 'loading') place = ['올리는 중…'];
+      else if (m.state === 'stopping') place = ['내리는 중…'];
       else {
         place = [
           m.sizeVram ? `VRAM ${fmtMem(m.sizeVram)} + RAM ${fmtMem(m.sizeHost || 0)}` : `RAM ${fmtMem(m.size)}`,
-          !m.sizeVram ? 'CPU로 실행' : m.partial && m.gpuLayers ? `일부 CPU (${m.gpuLayers.cpu}/${m.gpuLayers.total}층)` : m.gpuLayers ? 'GPU에 전부' : null,
+          m.place ? (m.place.ssd ? `SSD ${fmtMem(m.place.ssd)} · Strata` : 'Strata') : !m.sizeVram ? 'CPU로 실행' : m.partial && m.gpuLayers ? `일부 CPU (${m.gpuLayers.cpu}/${m.gpuLayers.total}층)` : m.gpuLayers ? 'GPU에 전부' : null,
         ];
       }
-      const text = [...place, m.contextLength ? `ctx ${fmtCtx(m.contextLength)}` : null, m.busy ? '사용 중' : expiresText(m.expiresAt)].filter(Boolean).join(' · ');
+      const text = m.state === 'stopping' ? place[0] : [...place, m.contextLength ? `ctx ${fmtCtx(m.contextLength)}` : null, m.busy ? '사용 중' : expiresText(m.expiresAt)].filter(Boolean).join(' · ');
       if (r.sub.textContent !== text) r.sub.textContent = text;
     }
   }
@@ -220,7 +221,7 @@ export function createMonitor({ model: first }) {
       // 일부가 CPU 로 넘어갔을 때만 센다 — 전부 GPU 에 올라가도 임베딩 표는 RAM 에 남는다
       const spill = d.loaded.reduce((s, m) => s + (m.partial ? m.sizeHost || 0 : 0), 0);
       if (spill > 64 * 1048576) vramRows.append(row('CPU/RAM으로 넘어간 양', fmtMem(spill), 'warn'));
-    } else {
+    } else if (store.hw) {
       vramRows.append(h('div', { class: 'mon-empty' }, '그래픽카드 없이 CPU와 RAM으로 돌립니다'));
     }
 
@@ -237,6 +238,25 @@ export function createMonitor({ model: first }) {
 
     renderLoaded(d.loaded || []);
     renderDisk();
+  }
+
+  // 창을 내려 두었거나 가려 두었으면 재지 않는다(보는 사람이 없는데 PowerShell 과 nvidia-smi 를 계속 돌렸다 — 메모리 100MB 남짓)
+  let hideTimer = null;
+  function measure() {
+    if (off) return;
+    off = api.on('monitor:data', onData);
+    api.monitor.start().catch(() => {});
+  }
+  function pause() {
+    if (!off) return;
+    off();
+    off = null;
+    api.monitor.stop().catch(() => {});
+  }
+  function onShown() {
+    clearTimeout(hideTimer);
+    if (document.hidden) hideTimer = setTimeout(pause, 30000);
+    else measure();
   }
 
   renderSpeed();
@@ -256,15 +276,15 @@ export function createMonitor({ model: first }) {
     start() {
       if (running) return;
       running = true;
-      off = api.on('monitor:data', onData);
-      api.monitor.start().catch(() => {});
+      document.addEventListener('visibilitychange', onShown);
+      measure();
     },
     stop() {
       if (!running) return;
       running = false;
-      if (off) off();
-      off = null;
-      api.monitor.stop().catch(() => {});
+      document.removeEventListener('visibilitychange', onShown);
+      clearTimeout(hideTimer);
+      pause();
     },
     setLastStats(s) {
       lastStats = s;

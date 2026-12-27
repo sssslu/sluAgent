@@ -14,7 +14,7 @@ const store = require('./store');
 const hardware = require('../hardware');
 const Fit = require('../../shared/fit');
 const { abortError } = require('../abort');
-const { freePort, killTree, pidLog } = require('../processes');
+const { freePort, killTree, stillThere, pidLog } = require('../processes');
 
 const POLL_MS = 250;
 const LOAD_TIMEOUT_MS = 10 * 60 * 1000;
@@ -35,6 +35,7 @@ const cfg = {
 };
 
 let cur = null; // 올라가 있거나 올리는 중인 서버
+let last = null; // 마지막으로 끝난 서버(로그를 볼 때 쓴다)
 let queue = Promise.resolve(); // 올리기·바꾸기는 한 번에 하나씩
 let active = 0; // 차례를 기다리거나 모델을 올리는 중인 요청 수
 let idleTimer = null;
@@ -198,42 +199,71 @@ function explainExit(log) {
 const running = pidLog({ file: () => path.join(paths.engineDir(), 'running.json'), pids: () => pids() });
 
 // ---------- 올리기 · 내리기 ----------
-async function stop(s) {
-  if (!s || s.state === 'stopped') return;
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// 엔진이 따로 띄운 프로세스가 정말 사라질(쥐고 있던 메모리를 다 돌려줄) 때까지 기다린다. 버티면 끝낸다.
+// 수십 GB 를 쥔 채 남아 있으면 다음 모델이 그만큼 모자란 줄 알고 SSD 에서 읽거나 아예 올라가지 못한다
+async function gone(s, until) {
+  const kids = s.kids();
+  for (let i = 0; Date.now() < until; i++) {
+    const left = await stillThere(kids);
+    if (!left.length) return;
+    if (i % 10 === 0) for (const k of left) await killTree(k.pid);
+    await pause(100);
+  }
+}
+
+// 내리기. 끝나면(메모리까지 돌려주면) 풀린다. 부르는 쪽은 올라가 있는 것이 없어도(s 가 null) 기다려야 한다:
+// 엔진의 껍데기(Strata 의 서버)가 본체보다 먼저 끝나면, cur 는 비었는데 메모리는 아직 차 있다
+let ending = Promise.resolve();
+function stop(s) {
+  if (s && s.state !== 'stopped' && !s.ending) {
+    const after = () => {
+      if (!s.exited) s.ending = null; // 끝내지 못했다: 다음에 내릴 때 다시 해 본다
+    };
+    ending = s.ending = end(s).then(after, after); // 오류로 끝나도 기다리던 쪽은 풀어 준다
+  }
+  return (s && s.ending) || ending;
+}
+async function end(s) {
+  const ready = s.state === 'ready' && !s.exited && !s.retired;
   s.state = 'stopping';
   s.killed = true; // 일부러 끝낸 것이다(올리다 실패한 것과 구별한다)
-  if (s.exited) return;
-  await killTree(s.proc.pid);
-  await Promise.race([s.exitPromise, new Promise((r) => setTimeout(r, 5000))]);
+  const until = Date.now() + s.stopMs;
+  // 다 올라간 서버에 입력을 이어 두었으면(Strata) 그것만 끊는다: 서버가 본체를 끝내고, 본체가 정말 사라진 뒤에 스스로 끝난다.
+  // 올리는 중이거나, 멈춘 질문의 그림을 아직 읽고 있으면(그동안은 끝내라는 말도 듣지 않는다) 바로 끝낸다
+  if (ready && s.proc.stdin && /"busy":\s*false/.test((await get(s.port, s.key, '/status', { timeout: 1500 })).text)) {
+    s.proc.stdin.end();
+    await Promise.race([s.exitPromise, pause(s.stopMs * 0.7)]);
+  }
+  // taskkill 을 쓸 수 없으면(막혀 있거나 메모리가 바닥남) 직접 끝낸다. Strata 의 본체는 서버가 끝나면 Windows 가 함께 끝낸다
+  if (!s.exited && !(await killTree(s.proc.pid))) s.proc.kill();
+  await Promise.race([s.exitPromise, pause(Math.max(1000, until - Date.now()))]);
+  await gone(s, until);
 }
 
 const unloaded = () => Object.assign(new Error('모델을 올리는 중에 내렸습니다.'), { kind: 'unloaded' });
 
-//   run: { exe, gpu(GPU 빌드인가), fitTarget(MiB), devices(쓸 장치 이름들 또는 null) }
-async function launch(name, m, ctx, run, opts) {
-  const { exe } = run;
-  const port = await freePort();
-  const key = crypto.randomBytes(24).toString('hex');
-  const kv = KV_BYTES[cfg.kvType] ? cfg.kvType : 'f16';
-  const args = ['-m', path.basename(m.file), '--host', '127.0.0.1', '--port', String(port), '--no-webui', '-np', '1', '-c', String(ctx), '-ngl', 'auto', '--fit', 'on', '-ctk', kv, '-ctv', kv, '--cache-ram', '2048', '-lv', '4'];
-  // GPU 빌드: 여유 메모리를 넉넉히 두고, 파일을 메모리 맵으로 읽지 않는다.
-  // 일부가 CPU 로 넘어가는 모델은 -lm none 일 때 훨씬 빨랐고(37 → 62 tok/s), 전부 GPU 에 올라가는 모델은 속도가 같고 더 빨리 올라갔다.
-  if (run.gpu) args.push('-fitt', String(run.fitTarget), '-lm', 'none');
-  if (run.gpu && run.devices) args.push('--device', run.devices.join(','));
-  // 그림을 읽는 파일. 메모리를 1GB 쯤 더 쓰므로 그림이 있는 대화에서만 올린다. 엔진이 이 몫까지 넣어 GPU 에 올릴 양을 정한다
-  if (run.visionFile) args.push('--mmproj', path.relative(path.dirname(m.file), run.visionFile) || run.visionFile);
-  args.push(...cfg.extraArgs);
+// 엔진 프로세스를 띄워 지금 서버(cur)로 삼고, 로그와 종료를 맡는다. 준비됐는지는 awaitReady 로 기다린다.
+//   { name, m(모델), ctx, exe, args, cwd, env, port, key, vision }
+//   shown:   로그 첫머리에 적을 명령(없으면 exe 와 args)
+//   onLine(s, line): 올리는 동안 로그가 한 줄 들어올 때마다
+//   explain(log, 종료 코드): 스스로 끝났을 때 까닭을 찾는다 → { kind, message }
+//   kids():  엔진이 따로 띄운 프로세스들 [{ pid, exe }](엔진 본체가 손자 프로세스일 때). stopMs: 끝내고 나서 사라지기를 기다리는 시간
+//   stdin:   'pipe' 면 입력을 이어 둔다(이 앱이 사라지거나 입력을 끊으면 엔진이 알아채고 스스로 끝난다)
+//   more:    서버 기록에 더할 것(api · tail 등)
+function hatch({ name, m, ctx, exe, args, cwd, env, port, key, vision = false, shown, onLine, explain = explainExit, kids = () => [], stopMs = 5000, stdin = 'ignore', more }) {
   const logFile = path.join(paths.ensure(paths.logsDir()), 'server-last.log');
   let logStream = null;
   try {
     logStream = fs.createWriteStream(logFile, { flags: 'w' });
     logStream.on('error', () => {});
-    logStream.write(`# ${new Date().toISOString()} ${name}\n# ${path.basename(exe)} ${args.join(' ')}\n`);
+    logStream.write(`# ${new Date().toISOString()} ${name}\n# ${shown || path.basename(exe) + ' ' + args.join(' ')}\n`);
   } catch {}
-  // 작업 폴더를 모델 폴더로 두고 파일 이름만 넘긴다(인자에 한글 경로가 들어가지 않게)
-  const proc = spawn(exe, [...cfg.preArgs, ...args], { cwd: path.dirname(m.file), env: cleanEnv(key), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(exe, args, { cwd, env, windowsHide: true, stdio: [stdin, 'pipe', 'pipe'] });
+  if (proc.stdin) proc.stdin.on('error', () => {});
   // launchCtx: 엔진에 넘긴 컨텍스트 길이, askedCtx: 요청이 바란 길이(메모리가 모자라 낮춰 올렸으면 launchCtx 보다 크다)
-  const s = { name, file: m.file, fileSize: m.size, proc, port, key, ctx, launchCtx: ctx, askedCtx: ctx, state: 'loading', exited: false, killed: false, log: [], leases: 0, expiresAt: 0, memGpu: 0, memHost: 0, gpuLayers: null, toolsSupported: null, vision: !!run.visionFile };
+  const s = { name, file: m.file, fileSize: m.size, proc, port, key, ctx, launchCtx: ctx, askedCtx: ctx, state: 'loading', exited: false, killed: false, log: [], leases: 0, expiresAt: 0, memGpu: 0, memHost: 0, gpuLayers: null, toolsSupported: null, vision, explain, kids, stopMs, ...more };
   let partial = '';
   let logBytes = 0;
   const onData = (d) => {
@@ -248,7 +278,7 @@ async function launch(name, m, ctx, run, opts) {
     for (const l of lines) {
       if (!l) continue;
       s.log.push(l);
-      if (s.state === 'loading') readPlacement(s, l);
+      if (s.state === 'loading' && onLine) onLine(s, l);
     }
     if (s.log.length > LOG_LINES) s.log.splice(0, s.log.length - LOG_LINES);
   };
@@ -258,6 +288,8 @@ async function launch(name, m, ctx, run, opts) {
     const onExit = (code) => {
       if (s.exited) return;
       s.exited = true;
+      s.code = code;
+      last = s;
       s.state = 'stopped';
       if (proc.pid) running.forget(proc.pid);
       if (logStream) {
@@ -285,47 +317,82 @@ async function launch(name, m, ctx, run, opts) {
   if (proc.pid) running.record(proc.pid, exe);
   cur = s;
   notify();
+  return s;
+}
 
-  // 준비될 때까지 /health 를 본다
+// 준비될 때까지 /health 를 본다. 스스로 끝났으면 그 까닭(kind)으로, 그만두라고 하면(signal) 끝내고 나서 오류를 낸다
+//   limitMs: 이만큼 지나도 준비되지 않으면 그만둔다, say(초): 기다리는 동안 보일 말, ready(s): 준비됐는지 보는 다른 방법
+async function awaitReady(s, { signal, onStatus }, { limitMs = LOAD_TIMEOUT_MS, say = (sec) => (sec < 3 ? '모델을 올리는 중…' : `모델을 올리는 중… (${sec}초)`), ready = async () => (await get(s.port, null, '/health', { timeout: 2000 })).status === 200 } = {}) {
   const t0 = Date.now();
   let lastTold = 0;
   for (;;) {
-    if (opts.signal && opts.signal.aborted) {
+    if (signal && signal.aborted) {
       await stop(s);
       throw abortError();
     }
     if (s.exited) {
       // 올리는 중에 사용자가 내렸다(내리기 · 모델 제거). 예전에는 이것도 "모델을 올리지 못했습니다: (로그의 아무 줄)"로 알렸다
       if (s.killed) throw unloaded();
-      const why = explainExit(s.log);
+      const why = s.explain(s.log, s.code);
       const e = new Error(why.message);
       e.kind = why.kind;
       throw e;
     }
-    if (Date.now() - t0 > LOAD_TIMEOUT_MS) {
+    if (Date.now() - t0 > limitMs) {
       await stop(s);
       throw new Error('모델을 올리는 데 너무 오래 걸려 중단했습니다.');
     }
-    const h = await get(port, null, '/health', { timeout: 2000 });
-    if (h.status === 200) break;
+    if (await ready(s)) break;
     const sec = Math.floor((Date.now() - t0) / 1000);
-    if (opts.onStatus && sec !== lastTold) {
+    if (onStatus && sec !== lastTold) {
       lastTold = sec;
-      opts.onStatus(sec < 3 ? '모델을 올리는 중…' : `모델을 올리는 중… (${sec}초)`);
+      onStatus(say(sec));
     }
     await new Promise((r) => setTimeout(r, POLL_MS));
   }
   s.loadMs = Date.now() - t0;
+}
 
-  // 실제 컨텍스트, 템플릿 기능, 메모리 사용량
+// 실제 컨텍스트와 템플릿 기능(엔진의 /props)
+async function readProps(s) {
   try {
-    const props = JSON.parse((await get(port, key, '/props')).text);
+    const props = JSON.parse((await get(s.port, s.key, '/props')).text);
     const n = props.default_generation_settings && props.default_generation_settings.n_ctx;
     if (n > 0) s.ctx = n;
     const caps = props.chat_template_caps || {};
     s.toolsSupported = caps.supports_tools === undefined ? null : !!(caps.supports_tools || caps.supports_tool_calls);
     s.sees = props.modalities ? !!props.modalities.vision : s.vision; // 엔진이 그림을 받는다고 하는가
   } catch {}
+}
+
+function markReady(s) {
+  // 묻는 사이(길면 몇 초)에 내렸으면 준비된 것으로 치지 않는다
+  if (s.killed || s.exited) throw unloaded();
+  s.state = 'ready';
+  notify();
+  return s;
+}
+
+// ---------- llama.cpp ----------
+//   run: { exe, gpu(GPU 빌드인가), fitTarget(MiB), devices(쓸 장치 이름들 또는 null) }
+async function launch(name, m, ctx, run, opts) {
+  const { exe } = run;
+  const port = await freePort();
+  const key = crypto.randomBytes(24).toString('hex');
+  const kv = KV_BYTES[cfg.kvType] ? cfg.kvType : 'f16';
+  const args = ['-m', path.basename(m.file), '--host', '127.0.0.1', '--port', String(port), '--no-webui', '-np', '1', '-c', String(ctx), '-ngl', 'auto', '--fit', 'on', '-ctk', kv, '-ctv', kv, '--cache-ram', '2048', '-lv', '4'];
+  // GPU 빌드: 여유 메모리를 넉넉히 두고, 파일을 메모리 맵으로 읽지 않는다.
+  // 일부가 CPU 로 넘어가는 모델은 -lm none 일 때 훨씬 빨랐고(37 → 62 tok/s), 전부 GPU 에 올라가는 모델은 속도가 같고 더 빨리 올라갔다.
+  if (run.gpu) args.push('-fitt', String(run.fitTarget), '-lm', 'none');
+  if (run.gpu && run.devices) args.push('--device', run.devices.join(','));
+  // 그림을 읽는 파일. 메모리를 1GB 쯤 더 쓰므로 그림이 있는 대화에서만 올린다. 엔진이 이 몫까지 넣어 GPU 에 올릴 양을 정한다
+  if (run.visionFile) args.push('--mmproj', path.relative(path.dirname(m.file), run.visionFile) || run.visionFile);
+  args.push(...cfg.extraArgs);
+  // 작업 폴더를 모델 폴더로 두고 파일 이름만 넘긴다(인자에 한글 경로가 들어가지 않게)
+  const s = hatch({ name, m, ctx, exe, args: [...cfg.preArgs, ...args], cwd: path.dirname(m.file), env: cleanEnv(key), port, key, vision: !!run.visionFile, shown: `${path.basename(exe)} ${args.join(' ')}`, onLine: readPlacement });
+  await awaitReady(s, opts);
+  await readProps(s);
+  // 메모리 사용량
   try {
     const ev = (await get(port, key, '/models/sse', { timeout: 2500, firstEvent: true })).text;
     const line = ev.split(/\r?\n/).find((l) => l.startsWith('data:'));
@@ -336,11 +403,7 @@ async function launch(name, m, ctx, run, opts) {
       else s.memGpu += bytes;
     }
   } catch {}
-  // 위에서 묻는 사이(길면 몇 초)에 내렸으면 준비된 것으로 치지 않는다
-  if (s.killed || s.exited) throw unloaded();
-  s.state = 'ready';
-  notify();
-  return s;
+  return markReady(s);
 }
 
 // 올리기. 포트 충돌은 다른 포트로. 메모리가 모자라면 GPU 여유를 더 두고 한 번, 그래도 안 되면 컨텍스트를 한 단계씩 낮춰 다시 해 본다
@@ -386,6 +449,18 @@ async function start(name, m, pick, opts) {
   }
 }
 
+// 모델을 올리는 방법은 엔진마다 다르다. 차례 · 붙잡기 · 유휴 · 종료는 여기서 함께 한다(한 번에 한 모델만 올린다).
+//   pick(m, opts) → { ctx, explicit }: 이 요청에 필요한 컨텍스트 길이
+//   start(name, m, pick, opts) → 준비된 서버(hatch 로 띄우고 markReady 로 끝낸다)
+const drivers = {
+  llama: { pick: (m, opts) => pickCtx(m.meta, m.size + (opts.vision ? ((m.vision && m.vision.size) || 0) * 1.5 : 0), opts.numCtx), start },
+};
+let find = (name) => store.get(name); // 이름 → 모델. engine 이 있으면 그 엔진으로 올린다
+function use(kind, driver, resolver) {
+  drivers[kind] = driver;
+  if (resolver) find = resolver;
+}
+
 function armIdle() {
   clearTimeout(idleTimer);
   if (!cur || cur.state !== 'ready') return;
@@ -413,6 +488,16 @@ function leaseOf(s, loadMs) {
     loadMs,
     toolsSupported: s.toolsSupported,
     sees: !!s.sees,
+    family: s.family || '', // Strata: 모델 계열(strata/chat.js)
+    place: s.place || null,
+    eyes: s.eyes || '', // Strata: 그림을 어디에서 읽는가('gpu' | 'cpu')
+    api: s.api,
+    // 답하던 중에 스스로 끝났으면 그 까닭, 아니면 null
+    died: () => Promise.race([s.exitPromise, new Promise((r) => setTimeout(r, 2500))]).then(() => (s.exited && !s.killed ? s.explain(s.log, s.code) : null)),
+    // 이 서버를 더 쓰지 않는다: 다음 요청은 새로 올린다(엔진 본체가 멈췄는데 껍데기만 남은 때) → 그렇게 알린 것이 처음인가
+    retire: () => !s.retired && (s.retired = true),
+    dropped: () => s.killed, // 이 앱이 내린 것인가(사용자가 [내리기]를 누름 등)
+    alone: () => s.leases === 1, // 지금 이 서버를 쓰는 요청이 나뿐인가
     release() {
       if (released) return;
       released = true;
@@ -425,9 +510,10 @@ function leaseOf(s, loadMs) {
 
 // 지금 올라가 있는 서버를 이 요청이 그대로 쓸 수 있는가
 //   vision: 그림이 든 요청. 그림을 읽는 파일 없이 올린 것이면 다시 올려야 한다(반대로 글만 든 요청은 어느 쪽이든 된다)
-function usable(name, pick, vision) {
-  if (!cur || cur.state !== 'ready' || cur.exited || cur.name !== name) return false;
-  if (vision && !cur.vision) return false;
+//   onCpu:  그림을 CPU 로 읽어야 하는 요청(그래픽카드로 읽다가 실패했다 — Strata)
+function usable(name, pick, { vision, onCpu }) {
+  if (!cur || cur.state !== 'ready' || cur.exited || cur.retired || cur.name !== name) return false;
+  if (vision && (!cur.vision || (onCpu && cur.eyes === 'gpu'))) return false;
   if (cur.ctx >= pick.ctx) return true;
   // 엔진이 넘겨준 값보다 짧게 잡았다: 다시 올려도 같다
   if (cur.launchCtx >= pick.ctx) return true;
@@ -474,13 +560,13 @@ const bump = (map, name, by) => {
 const heldBusy = (name) => (holds.get(name) || 0) > (queued.get(name) || 0);
 
 // 요청 하나가 쓸 서버를 얻는다. 필요하면 올리거나, 다른 모델을 내리고 바꾼다.
-//   opts: { numCtx, vision(그림이 들었는가), onStatus(text), signal, held(이 요청을 위해 hold 로 붙잡아 두었는가) }
+//   opts: { numCtx, vision(그림이 들었는가), onCpu(usable), onStatus(text), signal, held(이 요청을 위해 hold 로 붙잡아 두었는가) }
 async function acquire(name, opts = {}) {
-  const m = await store.get(name);
+  const m = await find(name);
+  const { pick: pickFor, start: begin } = drivers[m.engine || 'llama'];
   if (opts.vision && !m.visionFile) throw Object.assign(new Error('이 모델이 그림을 보려면 추가 파일이 필요합니다. 입력창 위의 [받기]를 눌러 주세요.'), { code: 'no-vision' });
-  const size = m.size + (opts.vision ? ((m.vision && m.vision.size) || 0) * 1.5 : 0);
-  let pick = pickCtx(m.meta, size, opts.numCtx);
-  if (usable(name, pick, opts.vision)) return leaseOf(cur, 0);
+  let pick = pickFor(m, opts);
+  if (usable(name, pick, opts)) return leaseOf(cur, 0);
 
   if (active > 0 && opts.onStatus) opts.onStatus('앞선 요청이 모델을 올리는 중이라 기다립니다…');
   const { turn, done } = enqueue();
@@ -496,18 +582,20 @@ async function acquire(name, opts = {}) {
       if (opts.held) bump(queued, name, -1);
     }
     if (opts.signal && opts.signal.aborted) throw abortError();
-    pick = pickCtx(m.meta, size, opts.numCtx); // 기다리는 사이에 설정이나 엔진 종류가 바뀌었을 수 있다
-    if (usable(name, pick, opts.vision)) return leaseOf(cur, 0);
+    pick = pickFor(m, opts); // 기다리는 사이에 설정이나 엔진 종류가 바뀌었을 수 있다
+    if (usable(name, pick, opts)) return leaseOf(cur, 0);
     // 지금 올라가 있는 것을 쓰는 요청이 끝나기를 기다린다. 다른 모델이면 그 모델을 붙잡은 에이전트 실행도 기다린다.
     while (cur && !cur.exited && (cur.leases > 0 || (cur.name !== name && heldBusy(cur.name)))) {
-      if (opts.onStatus) opts.onStatus(cur.name === name ? (opts.vision && !cur.vision ? '진행 중인 응답이 끝나면 그림을 볼 수 있게 다시 올립니다…' : '진행 중인 응답이 끝나면 더 큰 컨텍스트로 다시 올립니다…') : `다른 대화(${cur.name})가 끝나기를 기다리는 중…`);
+      const change = cur.retired || (opts.onCpu && cur.eyes === 'gpu') ? '모델을 새로 올립니다' : opts.vision && !cur.vision ? '그림을 볼 수 있게 다시 올립니다' : '더 큰 컨텍스트로 다시 올립니다';
+      if (opts.onStatus) opts.onStatus(cur.name === name ? `진행 중인 응답이 끝나면 ${change}…` : `다른 대화(${cur.name})가 끝나기를 기다리는 중…`);
       await waitChange(opts.signal);
     }
     const again = !!cur && !cur.exited && cur.name === name && opts.vision && !cur.vision;
-    if (cur) await stop(cur);
+    if (cur && opts.onStatus) opts.onStatus('쓰던 모델을 내리는 중…');
+    await waitTurn(stop(cur), opts.signal); // 중지하면 바로 그만둔다. 다음 요청은 그래도 다 내려갈 때까지 기다린다
     if (opts.onStatus) opts.onStatus(again ? '그림을 볼 수 있게 모델을 다시 올리는 중…' : '모델을 올리는 중…');
     const t0 = Date.now();
-    const s = await start(name, m, pick, opts);
+    const s = await begin(name, m, pick, opts);
     return leaseOf(s, Date.now() - t0);
   } finally {
     active--;
@@ -527,7 +615,7 @@ async function exclusive(fn) {
     await turn;
     if (holds.size > 0 || (cur && !cur.exited && cur.leases > 0)) throw Object.assign(new Error('모델을 쓰는 중입니다.'), { code: 'busy' });
     clearTimeout(idleTimer);
-    if (cur) await stop(cur);
+    await stop(cur);
     return await fn();
   } finally {
     done();
@@ -558,7 +646,7 @@ function loaded() {
   return [
     {
       name: cur.name,
-      state: cur.state === 'ready' ? 'loaded' : 'loading',
+      state: { ready: 'loaded', stopping: 'stopping' }[cur.state] || 'loading',
       size: total || cur.fileSize,
       sizeVram: cur.memGpu,
       sizeHost: cur.memHost,
@@ -566,13 +654,15 @@ function loaded() {
       expiresAt: cur.expiresAt ? new Date(cur.expiresAt).toISOString() : null,
       gpuLayers: g && g.total ? { gpu: g.gpu || 0, total: g.total, cpu: cpuLayers } : null,
       partial: cpuLayers > 0,
+      place: cur.place || null, // Strata: { gpu, ram, ssd } 바이트
       busy: cur.leases > 0,
     },
   ];
 }
 
+const released = () => ending; // 내리는 중이던 것이 메모리를 다 돌려줬다
 async function unload(name) {
-  if (!cur || cur.name !== name) return true;
+  if (!cur || cur.name !== name) return released().then(() => true);
   if (cur.leases > 0) throw new Error('응답을 만드는 중에는 모델을 내릴 수 없습니다. 먼저 생성을 중지하세요.');
   await stop(cur);
   return true;
@@ -588,14 +678,19 @@ async function shutdown() {
     s.killed = true;
     killTree(s.proc.pid, true);
     await Promise.race([s.exitPromise, new Promise((r) => setTimeout(r, 3000))]);
+    await gone(s, Date.now() + 5000);
   }
   // 기다리는 사이에 새로 올라간 서버가 있으면 그 기록은 지우지 않는다(지우면 그 엔진이 관리 밖에서 계속 돈다)
   if (cur === s) cur = null;
 }
 
 function pids() {
-  return cur && !cur.exited && cur.proc.pid ? [cur.proc.pid] : [];
+  return cur && !cur.exited && cur.proc.pid ? [cur.proc.pid, ...cur.kids().map((k) => k.pid)] : [];
 }
-const logTail = (n = 40) => (cur ? cur.log.slice(-n) : []);
+// tail: 엔진 본체가 로그를 따로 적으면(Strata) 그 끝부분도 붙인다
+function logTail(n = 40) {
+  const s = cur || last;
+  return s ? [...s.log, ...(s.tail ? s.tail().split(/\r?\n/) : [])].slice(-n) : [];
+}
 
-module.exports = { configure, acquire, hold, loaded, unload, shutdown, exclusive, inUse, sweepOrphans: running.sweep, pids, logTail, pickCtx, chooseDevices, explainExit, cfg };
+module.exports = { use, hatch, awaitReady, readProps, markReady, get, configure, acquire, hold, loaded, unload, released, shutdown, exclusive, inUse, sweepOrphans: running.sweep, pids, logTail, pickCtx, chooseDevices, explainExit, cfg };

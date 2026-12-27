@@ -16,8 +16,12 @@ let gpuProc = null;
 let accel = undefined; // 모델을 올리는 그래픽카드. undefined = 미확인, null = 없음(CPU 로 실행), { name, vendor, vramMB }
 
 let procSample = { at: 0, procs: new Map() }; // pid -> {name, cpuMs, mem}
-let engineStats = { cpu: 0, mem: 0, count: 0, procs: [] };
+const NONE = { cpu: 0, mem: 0, count: 0, procs: [] };
+let engineStats = NONE;
 let gpuStats = null;
+let gpuAgain = null; // 그래픽카드 감시를 다시 띄우기로 한 것(하나만)
+const RETRY = 30000; // 감시 프로세스가 저절로 끝났을 때 다시 띄우기까지(막아 둔 PC 에서 2초마다 다시 띄우지 않게)
+let psRest = 0; // 이때까지는 다시 띄우지 않는다
 
 function lineReader(stream, onLine) {
   let buf = '';
@@ -36,7 +40,7 @@ function lineReader(stream, onLine) {
 // PowerShell 루프 하나로 엔진 프로세스의 누적 CPU 시간과 메모리를 주기적으로 출력.
 // 엔진이 띄운 프로세스만 센다(이름으로 찾은 뒤 엔진이 알려 주는 PID 로 한 번 더 거른다 — 같은 이름의 남의 프로세스를 빼기 위해).
 function startProcWatcher() {
-  if (psProc || process.platform !== 'win32') return;
+  if (psProc || process.platform !== 'win32' || Date.now() < psRest) return;
   const names = (engine.procFilter().names || [])
     .filter((n) => /^[\w.*-]+$/.test(n))
     .map((n) => `'${n}'`)
@@ -55,6 +59,7 @@ function startProcWatcher() {
     });
   } catch {
     psProc = null;
+    psRest = Date.now() + RETRY; // 막아 둔 PC 에서는 띄우는 그 자리에서 오류가 난다
     return;
   }
   const mine = psProc;
@@ -85,12 +90,28 @@ function startProcWatcher() {
     procSample = { at: now, procs: next };
     engineStats = { cpu, mem, count: next.size, procs };
   });
-  mine.on('exit', () => {
-    if (psProc === mine) psProc = null;
-  });
-  mine.on('error', () => {
-    if (psProc === mine) psProc = null;
-  });
+  const gone = () => {
+    if (psProc !== mine) return;
+    psProc = null;
+    engineStats = NONE; // 마지막 값을 계속 내보내지 않는다
+    psRest = Date.now() + RETRY;
+  };
+  mine.on('exit', gone);
+  mine.on('error', gone);
+}
+
+// 엔진이 떠 있을 때만 PowerShell 을 돌린다(없으면 잴 것이 없는데 100MB 쯤을 차지한다)
+function syncProcWatcher() {
+  if (engine.procFilter().pids().length) return startProcWatcher();
+  const p = psProc;
+  psProc = null;
+  if (p) {
+    try {
+      p.kill();
+    } catch {}
+  }
+  engineStats = NONE;
+  procSample = { at: 0, procs: new Map() };
 }
 
 // 모델을 올리는 그래픽카드(엔진 종류에 따라 정해진다). 없으면 null — CPU 와 RAM 으로 돌린다.
@@ -155,9 +176,7 @@ function startNvidiaWatcher() {
     });
     gpuStats = combineNvidia(cards);
   });
-  mine.on('exit', () => {
-    if (gpuProc === mine) gpuProc = null;
-  });
+  mine.on('exit', () => gpuGone(mine));
   mine.on('error', () => {
     // nvidia-smi 가 없는 PC(드라이버만 깔린 경우 등): Windows 성능 카운터로 대신한다
     if (gpuProc === mine) {
@@ -165,6 +184,15 @@ function startNvidiaWatcher() {
       if (timer) startCounterWatcher();
     }
   });
+}
+
+// 그래픽카드 감시가 저절로 끝났다: 마지막 값을 계속 내보내지 않고, 30초 뒤에 다시 띄운다
+function gpuGone(mine) {
+  if (gpuProc !== mine) return;
+  gpuProc = null;
+  gpuStats = null;
+  clearTimeout(gpuAgain);
+  gpuAgain = setTimeout(() => timer && startGpuWatcher(), RETRY);
 }
 
 // 그 밖의 그래픽카드(AMD · Intel): Windows 가 재는 전용 메모리 사용량만 읽는다.
@@ -183,8 +211,7 @@ function startCounterWatcher() {
   try {
     gpuProc = spawn(POWERSHELL, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
-    gpuProc = null;
-    return;
+    return void gpuGone(null);
   }
   const mine = gpuProc;
   const total = accel.vramMB;
@@ -194,11 +221,8 @@ function startCounterWatcher() {
     if (!isFinite(used)) return;
     gpuStats = { util: null, memUsedMB: Math.round(used / 1048576), memTotalMB: total, temp: null, powerW: null };
   });
-  const gone = () => {
-    if (gpuProc === mine) gpuProc = null;
-  };
-  mine.on('exit', gone);
-  mine.on('error', gone);
+  mine.on('exit', () => gpuGone(mine));
+  mine.on('error', () => gpuGone(mine));
 }
 
 function startGpuWatcher() {
@@ -239,6 +263,8 @@ function appStats() {
 }
 
 async function sample() {
+  if (!timer) return; // 켜자마자 닫았다: 여기서 감시 프로세스를 띄우면 끌 사람이 없다
+  syncProcWatcher();
   let loaded = [];
   try {
     loaded = await engine.loaded();
@@ -266,7 +292,7 @@ async function sample() {
 function subscribe(fn) {
   listeners.add(fn);
   if (!timer) {
-    startProcWatcher();
+    syncProcWatcher();
     watchGpu();
     try {
       app.getAppMetrics(); // 첫 호출은 0을 반환하므로 미리 한 번
@@ -295,6 +321,8 @@ function stop() {
   psProc = null;
   gpuProc = null;
   procSample = { at: 0, procs: new Map() };
+  engineStats = NONE;
+  gpuStats = null;
 }
 
 function dispose() {

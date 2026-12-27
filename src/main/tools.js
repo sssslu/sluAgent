@@ -135,13 +135,17 @@ function inside(root, target) {
 async function resolveIn(root, p) {
   const rootReal = await fsp.realpath(root);
   const raw = String(p == null || p === '' ? '.' : p).trim();
-  const abs = path.resolve(rootReal, raw);
+  // 고른 폴더가 정션 · 네트워크 드라이브면 실제 위치와 이름이 다르다. 모델은 안내에 적힌(고른) 이름으로 전체 경로를 쓴다
+  const given = path.resolve(root);
+  const abs = path.isAbsolute(raw) && inside(given, path.resolve(raw)) ? path.join(rootReal, path.relative(given, path.resolve(raw))) : path.resolve(rootReal, raw);
   if (!inside(rootReal, abs)) throw new Error(`작업 폴더 밖의 경로는 사용할 수 없습니다: ${raw}`);
   // 존재하는 가장 가까운 상위 경로의 실제 위치를 확인
   let probe = abs;
+  let place = rootReal; // 링크를 따라간 실제 자리
   for (;;) {
     try {
       const real = await fsp.realpath(probe);
+      place = path.join(real, path.relative(probe, abs));
       if (!inside(rootReal, real)) throw new Error(`작업 폴더 밖을 가리키는 링크입니다: ${raw}`);
       break;
     } catch (e) {
@@ -153,15 +157,17 @@ async function resolveIn(root, p) {
       probe = parent;
     }
   }
-  return { abs, rel: path.relative(rootReal, abs).replace(/\\/g, '/') || '.', root: rootReal };
+  return { abs, rel: path.relative(rootReal, abs).replace(/\\/g, '/') || '.', root: rootReal, place: path.relative(rootReal, place).replace(/\\/g, '/') };
 }
 
+// 파일 이름만 견준다: "src/**/*.ts" → "*.ts". "*.{ts,tsx}" 와 "*.ts, *.tsx" 는 여러 개 중 하나라는 뜻이다
 function wildcard(pattern) {
-  const esc = String(pattern || '*')
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*/g, '.*')
-    .replace(/\?/g, '.');
-  return new RegExp('^' + esc + '$', 'i');
+  const whole = String(pattern || '*');
+  const base = (p) => p.trim().split(/[\\/]/).pop() || '*';
+  const star = (p) => p.replace(/\*/g, '.*').replace(/\?(?!:)/g, '.');
+  const any = whole.split(/,(?![^{]*\})/).filter((p) => p.trim()).map((p) => star(base(p).replace(/[.+^$()|[\]\\]/g, '\\$&').replace(/\{([^{}]*)\}/g, (m, x) => '(?:' + x.split(',').join('|') + ')')));
+  any.push(star(base(whole).replace(/[.+^${}()|[\]\\]/g, '\\$&'))); // 이름에 쉼표나 중괄호가 든 파일도 있다("보고서, 최종.docx")
+  return new RegExp('^(?:' + any.join('|') + ')$', 'i');
 }
 
 function fmtSize(n) {
@@ -215,9 +221,10 @@ async function* lineBatches(file, size) {
   }
 }
 
+const isDir = (p) => fsp.stat(p).then((s) => s.isDirectory(), () => false);
 // skipped: 들어가지 않고 건너뛴 폴더 이름을 여기에 모은다
 async function* walk(dir, skipped, depth = 0) {
-  if (depth > 12) return;
+  if (depth > 40) return;
   let entries;
   try {
     entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -227,7 +234,10 @@ async function* walk(dir, skipped, depth = 0) {
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const e of entries) {
     const full = path.join(dir, e.name);
-    if (e.isSymbolicLink()) continue; // 링크는 따라가지 않는다
+    if (e.isSymbolicLink()) {
+      if (await isDir(full)) skipped.add(e.name + '(링크)'); // 따라가지 않는다: 작업 폴더 밖으로 나가거나 끝없이 돌 수 있다
+      continue;
+    }
     if (e.isDirectory()) {
       if (SKIP_DIRS.has(e.name)) {
         skipped.add(e.name);
@@ -255,6 +265,27 @@ function matcher(re) {
 }
 
 // ---------- 도구 구현 ----------
+// 오래된 호출에 든 긴 글을 줄여 보낼 때 남기는 표시(messages.js). 모델이 이것을 파일 내용으로 베껴 쓰면 멀쩡한 파일을 덮어쓴다
+const omitted = (n) => `[omitted from the history: ${n} characters]`;
+const OMITTED = /^\[omitted from the history: \d+ characters\]$/;
+const full = (v, name) => {
+  if (OMITTED.test(v.trim())) throw new Error(`${name} 에 내용 대신 생략 표시가 들어 있습니다. 실제 내용을 모두 쓰세요.`);
+};
+
+// 이 자리에 파일을 쓸 수 있는가(승인을 묻기 전에 본다). 안 되면 오류
+async function canWrite(abs, root) {
+  const at = (p) => path.relative(root, p).replace(/\\/g, '/') || '.';
+  for (let p = abs; ; p = path.dirname(p)) {
+    const st = await fsp.stat(p).catch(() => null);
+    if (!st && path.dirname(p) === p) return ''; // 드라이브가 사라졌다: 쓸 때 알린다
+    if (!st) continue; // 아직 없다: 위의 폴더를 본다
+    if (p === abs && st.isDirectory()) throw new Error(`${at(p)} 은(는) 폴더입니다.`);
+    if (p !== abs && !st.isDirectory()) throw new Error(`${at(p)} 은(는) 폴더가 아니라 파일이어서 그 안에 만들 수 없습니다.`);
+    if (p === abs) await fsp.access(p, fs.constants.W_OK).catch(() => Promise.reject(new Error(`${at(p)} 은(는) 읽기 전용 파일이라 쓸 수 없습니다.`)));
+    return '';
+  }
+}
+
 const impl = {
   async list_dir(root, a) {
     const { abs, rel } = await resolveIn(root, a.path);
@@ -263,6 +294,7 @@ const impl = {
     const lines = [];
     for (const e of entries.slice(0, 300)) {
       if (e.isDirectory()) lines.push(`[dir]  ${e.name}/`);
+      else if (e.isSymbolicLink() && (await isDir(path.join(abs, e.name)))) lines.push(`[dir]  ${e.name}/  (링크)`);
       else {
         let size = '';
         try {
@@ -302,7 +334,7 @@ const impl = {
 
   async find_files(root, a, signal) {
     const { abs, root: rr } = await resolveIn(root, a.path);
-    const re = wildcard(path.basename(String(a.pattern || '*')));
+    const re = wildcard(a.pattern);
     const found = [];
     const skipped = new Set();
     for await (const f of walk(abs, skipped)) {
@@ -317,11 +349,14 @@ const impl = {
   async search_text(root, a, signal) {
     if (!a.query) throw new Error('query 가 필요합니다.');
     const { abs, root: rr } = await resolveIn(root, a.path);
+    // 글자 그대로도 함께 찾는다: arr[0] · foo(1, 2) · $name 은 올바른 정규식이지만 자기 자신과는 결코 맞지 않는다
+    const plain = String(a.query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     let re;
     try {
-      re = new RegExp(a.query, 'i');
+      if (/\|\||^\||\|$/.test(a.query) && new RegExp(a.query).test('')) throw new Error('모든 줄에 맞는 식'); // a || b 의 || 처럼: 글자 그대로만 찾는다
+      re = new RegExp(`(?:${a.query})|(?:${plain})`, 'i');
     } catch {
-      re = new RegExp(String(a.query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      re = new RegExp(plain, 'i');
     }
     const nameRe = a.file_pattern ? wildcard(a.file_pattern) : null;
     const st = await fsp.stat(abs);
@@ -419,10 +454,13 @@ const impl = {
     return `${hits.length}건${hits.length >= MAX_SEARCH_HITS ? ` (처음 ${MAX_SEARCH_HITS}건)` : ''}:\n` + hits.join('\n') + tail;
   },
 
-  async write_file(root, a) {
+  // dry: 되는지만 보고 쓰지 않는다(승인을 묻기 전)
+  async write_file(root, a, signal, { dry = false } = {}) {
     if (!a.path) throw new Error('path 가 필요합니다.');
     if (typeof a.content !== 'string') throw new Error('content 는 문자열이어야 합니다.');
-    const { abs, rel } = await resolveIn(root, a.path);
+    full(a.content, 'content');
+    const { abs, rel, root: rr } = await resolveIn(root, a.path);
+    if (dry) return canWrite(abs, rr);
     let existed = false;
     let keep = null; // 있던 파일이 보통의 UTF-8 이 아니면 그 인코딩(BOM 포함)을 지킨다
     let content = a.content;
@@ -453,11 +491,12 @@ const impl = {
     return `${rel} ${existed ? '덮어씀' : '새로 만듦'} (${a.content.split('\n').length}줄, ${fmtSize(data.length)}${encNote})`;
   },
 
-  async edit_file(root, a) {
+  async edit_file(root, a, signal, { dry = false } = {}) {
     if (!a.path) throw new Error('path 가 필요합니다.');
     if (typeof a.old_text !== 'string' || !a.old_text) throw new Error('old_text 가 필요합니다.');
     if (typeof a.new_text !== 'string') throw new Error('new_text 는 문자열이어야 합니다.');
-    const { abs, rel } = await resolveIn(root, a.path);
+    full(a.new_text, 'new_text');
+    const { abs, rel, root: rr } = await resolveIn(root, a.path);
     const doc = await readDoc(abs);
     // 정확히 읽지 못한 파일을 다시 쓰면 읽지 못한 글자가 모두 깨진 채로 저장된다
     if (!textfile.writable(doc)) throw new Error('이 파일은 인코딩을 알 수 없어(UTF-8 · UTF-16 · CP949 가 아님) 고치면 글자가 깨집니다. 고치지 않았습니다.');
@@ -478,6 +517,7 @@ const impl = {
       if (e && e.code === 'EENCODE') throw new Error(`이 파일은 ${textfile.label(doc)} 인코딩인데, 넣으려는 글자 "${e.char}" 는 그 인코딩으로 쓸 수 없습니다. 고치지 않았습니다.`);
       throw e;
     }
+    if (dry) return canWrite(abs, rr);
     await fsp.writeFile(abs, data);
     return `${rel} 수정함 (${a.replace_all ? count : 1}군데${textfile.plain(doc) ? '' : `, ${textfile.label(doc)} 유지`})`;
   },
@@ -487,11 +527,13 @@ const impl = {
     if (!command) return Promise.reject(new Error('command 가 필요합니다.'));
     const timeoutSec = Math.min(300, Math.max(1, parseInt(a.timeout_sec, 10) || 60));
     return new Promise((resolve) => {
-      // 한글 출력이 깨지지 않도록 콘솔 인코딩을 UTF-8 로 맞춘 뒤 실행
-      const script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; " + command;
+      // 한글 출력이 깨지지 않도록 콘솔 인코딩을 UTF-8 로 맞춘 뒤 실행.
+      // 작업 폴더로 한 번 더 옮긴다: 이름에 [ ] 가 든 폴더에서는 PowerShell 이 시작 폴더를 찾지 못하고 자기 폴더(System32)에서 시작한다
+      const script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; Set-Location -LiteralPath ([Environment]::CurrentDirectory); " + command;
       // 전체 경로로 부른다: 이름만 주면 작업 폴더에 있는 powershell.exe 가 먼저 실행된다(sysbin.js)
       const child = spawn(POWERSHELL, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
         cwd: root,
+        env: { ...process.env, PYTHONIOENCODING: process.env.PYTHONIOENCODING || 'utf-8' }, // Python 은 파이프에 ANSI(한국어 Windows 는 CP949)로 써서 한글이 깨진다
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -613,11 +655,27 @@ async function execute(name, args, root, signal, extra) {
   }
 }
 
+// 해 봐야 안 되는 쓰기인가(고칠 글을 찾지 못함, 폴더 밖 등) → 그 까닭, 되면 ''. 승인을 묻기 전에 본다
+async function doomed(name, args, root) {
+  if (name !== 'write_file' && name !== 'edit_file') return '';
+  try {
+    await impl[name](root, args || {}, null, { dry: true });
+    return '';
+  } catch (e) {
+    return '오류: ' + (e && e.code === 'ENOENT' ? '파일이나 폴더가 없습니다: ' + (args?.path || '') : String((e && e.message) || e));
+  }
+}
+
 // 승인 창에 보여 줄 미리보기 (실행 전)
 async function preview(name, args, root) {
   const a = args || {};
   try {
-    if (name === 'run_command') return { title: 'PowerShell 명령 실행', detail: String(a.command || ''), lang: 'powershell' };
+    if (name === 'run_command') {
+      // 빈 줄을 잔뜩 넣어 뒷부분을 승인 창 아래로 밀어내지 못하게 줄이고, 몇 줄인지도 알린다
+      const detail = String(a.command || '').replace(/(?:[ \t]*\r?\n){4,}/g, (m) => `\n\n… (빈 줄 ${m.split('\n').length - 2}개)\n\n`);
+      const lines = detail.split('\n').length;
+      return { title: 'PowerShell 명령 실행', note: lines > 8 ? `${lines}줄 — 끝까지 확인하세요` : '', detail, lang: 'powershell' };
+    }
     if (name === 'web_fetch') return { title: '웹 페이지 열기', note: '검색 결과나 내 메시지에 없던 주소', detail: String(a.url || '') };
     if (name === 'write_file') {
       const { abs, rel } = await resolveIn(root, a.path);
@@ -658,4 +716,8 @@ async function preview(name, args, root) {
   return { title: name, detail: JSON.stringify(a, null, 2) };
 }
 
-module.exports = { KIND, schema, names, execute, preview };
+// 다른 프로그램(git, 편집기)이 저절로 실행하는 설정이 든 폴더인가
+const RUNS_LATER = /(^|\/)\.(git|husky|vscode|idea)(\/|$|:)/i;
+const runsLater = (root, p) => resolveIn(root, p).then((r) => RUNS_LATER.test(r.place) || RUNS_LATER.test(r.rel), () => false);
+
+module.exports = { KIND, schema, names, execute, preview, runsLater, doomed, omitted };

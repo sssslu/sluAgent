@@ -12,6 +12,9 @@ const [, , role, home] = process.argv; // 'crash' | 'quit': 껐다 켜기 시험
 const tmp = role ? path.dirname(home) : path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'media-queue-test-' + Date.now());
 fs.mkdirSync(path.join(tmp, 'user'), { recursive: true });
 process.env.SLUAGENT_HOME = home || path.join(tmp, 'home');
+process.env.OLLAMA_MODELS = path.join(tmp, 'none');
+process.env.SLUAGENT_HF_BASE = 'http://127.0.0.1:9'; // 어쩌다 부르더라도 밖으로 나가지 않게
+process.env.SLUAGENT_ENGINE_VARIANT = 'cpu'; // 이 PC 의 그래픽카드를 알아보지 않는다
 for (const k of Object.keys(process.env)) if (/^(SLUAGENT_MEDIA_|FAKE_SD_)/.test(k)) delete process.env[k];
 process.env.SLUAGENT_MEDIA_EXE_SD = process.execPath;
 process.env.SLUAGENT_MEDIA_PREARGS_SD = JSON.stringify([path.join(__dirname, 'fake-sd.js')]);
@@ -35,7 +38,7 @@ const submits = () =>
   fs.existsSync(process.env.FAKE_SD_LOG)
     ? fs.readFileSync(process.env.FAKE_SD_LOG, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.event === 'submit')
     : [];
-async function until(fn, what, ms = 15000) {
+async function until(fn, what, ms = 40000) {
   for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(5)) if (await fn()) return;
   throw new Error('기다려도 되지 않는다: ' + what + ' · ' + JSON.stringify(media.queue()));
 }
@@ -123,11 +126,16 @@ async function start() {
 
   await T.test('만드는 중에 넣은 것은 넣은 차례대로 만든다 · 종류가 섞여도 된다', async () => {
     const before = submits().length;
-    const a = await make('첫째', { count: 2, seed: 10 });
-    const b = await media.generate({ model: VID, prompt: '둘째 영상', steps: 2, seed: 20 });
-    const c = await make('셋째', { seed: 30 });
-    assert.deepStrictEqual([a.ahead, b.ahead, c.ahead], [0, 2, 3]);
-    assert.deepStrictEqual(media.queue().batches.map((x) => [x.kind, x.title]), [['image', '첫째'], ['video', '둘째 영상'], ['image', '셋째']]);
+    chat.busyNow = true; // 셋을 다 넣기 전에 첫 장이 끝나 버리지 않게(대화가 끝나기를 기다린다)
+    try {
+      const a = await make('첫째', { count: 2, seed: 10 });
+      const b = await media.generate({ model: VID, prompt: '둘째 영상', steps: 2, seed: 20 });
+      const c = await make('셋째', { seed: 30 });
+      assert.deepStrictEqual([a.ahead, b.ahead, c.ahead], [0, 2, 3]);
+      assert.deepStrictEqual(media.queue().batches.map((x) => [x.kind, x.title]), [['image', '첫째'], ['video', '둘째 영상'], ['image', '셋째']]);
+    } finally {
+      chat.busyNow = false;
+    }
     await idle();
     assert.deepStrictEqual(submits().slice(before).map((s) => s.body.seed), [10, 11, 20, 30]);
   });
@@ -217,6 +225,26 @@ async function start() {
     await idle();
     assert.deepStrictEqual((await list('실패')).map((o) => o.seed), [1, 2, 3, 4, 5, 6], '실패했던 것부터 다시 만들어야 한다');
     assert.deepStrictEqual([media.job().status, media.job().batch.done, media.job().batch.failed], ['done', 6, 0]);
+  });
+
+  await T.test('통째로는 메모리에 들어가지 않는 모델도 한 장도 잃지 않고 끝까지 만든다(첫 장만 두 번 한다)', async () => {
+    process.env.FAKE_SD_FAIL = 'tight';
+    await sd.stop();
+    sd.configure({ lowVram: async () => false }); // 앞에서 메모리가 모자랐던 모델이라는 것을 잊게 한다
+    try {
+      const before = submits().length;
+      await make('빠듯', { count: 5, seed: 1, steps: 4 });
+      await idle();
+      const q = media.queue();
+      assert.deepStrictEqual([q.paused, q.waiting, q.troubles, media.job().status, media.job().batch.done], [false, 0, [], 'done', 5], q.reason);
+      assert.deepStrictEqual((await list('빠듯')).map((o) => o.seed), [1, 2, 3, 4, 5]);
+      assert.deepStrictEqual(submits().slice(before).map((s) => s.body.seed), [1, 1, 2, 3, 4, 5]);
+    } finally {
+      delete process.env.FAKE_SD_FAIL;
+      await media.control('stop');
+      await idle();
+      await sd.stop();
+    }
   });
 
   await T.test('가운데 것이 실패해도 다음 것은 만들고, 무엇이 왜 안 됐는지 남긴다', async () => {

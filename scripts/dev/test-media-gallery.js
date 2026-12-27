@@ -10,6 +10,7 @@ const { runner } = require('./media-fakes');
 
 const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'media-gallery-test-' + Date.now());
 process.env.SLUAGENT_HOME = path.join(tmp, 'home');
+process.env.OLLAMA_MODELS = path.join(tmp, 'none');
 fs.mkdirSync(tmp, { recursive: true });
 
 const outputs = require('../../src/main/media/outputs');
@@ -19,6 +20,7 @@ const { copyFiles } = require('../../src/main/clipfiles');
 const { POWERSHELL, TAR } = require('../../src/main/sysbin');
 
 const T = runner('test-media-gallery');
+const fsp = fs.promises;
 const pic = (role, text, ext = 'png') => ({ role, ext, data: Buffer.from(text) });
 const ids = (r) => r.items.map((o) => o.id);
 const srcFiles = () => fs.readdirSync(paths.sourcesDir('image')).sort();
@@ -156,7 +158,6 @@ const srcFiles = () => fs.readdirSync(paths.sourcesDir('image')).sort();
     assert.strictEqual(srcFiles().length, 2);
     fs.rmSync(path.join(paths.outputsDir('image'), '20261226-130000-0000.json'));
     // 폴더를 잠깐 읽지 못한 것을 "모두 지워졌다"로 보지 않는다
-    const fsp = require('fs').promises;
     const real = fsp.readdir;
     const before = (await outputs.list('image')).total;
     fsp.readdir = async () => {
@@ -214,6 +215,164 @@ const srcFiles = () => fs.readdirSync(paths.sourcesDir('image')).sort();
     assert.deepStrictEqual([all, fav], [3000, [some]], again.stderr);
     console.log('  (3천 장: 찾기 ' + warm + 'ms · 다시 켰을 때 첫 목록 ' + ms + 'ms)');
     assert.ok(ms < 3000, `다시 켰을 때 ${ms}ms`);
+  });
+
+  await T.test('저장하다 디스크가 가득 차면 반쪽 그림도 반쪽 원본도 남기지 않고 까닭을 알린다 · 넣었던 그림만 남기지 못했으면 결과는 남긴다', async () => {
+    const real = fsp.writeFile;
+    const here = () => fs.readdirSync(paths.outputsDir('image'), { recursive: true }).sort();
+    const photo = crypto.randomBytes(5000);
+    const one = () => save(40, {}, { data: crypto.randomBytes(2000), sources: [{ role: 'ref', ext: 'png', data: photo }] });
+    let left = 0; // 디스크에 남은 바이트: 들어가는 만큼만 쓰이고 오류가 난다
+    fsp.writeFile = async (f, data, ...a) => {
+      if (!String(f).startsWith(paths.outputsRoot())) return real(f, data, ...a);
+      const buf = Buffer.from(data);
+      const fit = buf.subarray(0, left);
+      left -= fit.length;
+      await real(f, fit, ...a);
+      if (fit.length < buf.length) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    };
+    try {
+      const before = here();
+      // 그림을 쓰다가 · 넣었던 그림을 쓰다가
+      for (const n of [500, 3000]) {
+        left = n;
+        const e = await one().then(() => null, (x) => x);
+        assert.deepStrictEqual(here(), before, `${n}바이트가 남았을 때 쓰다 만 것이 남았다`);
+        assert.match(String(e), /^Error: 디스크가 가득 차 결과를 저장하지 못했습니다/);
+      }
+      left = Infinity; // 자리를 비웠다: 같은 그림을 다시 넣으면 온전한 것이 남는다
+      const r = await one();
+      assert.ok(fs.readFileSync(path.join(paths.sourcesDir('image'), r.sources[0].file)).equals(photo), '반쪽짜리를 다 쓰인 것으로 알았다');
+      fsp.writeFile = async (f, ...a) => (String(f).startsWith(paths.sourcesDir('image')) ? Promise.reject(Object.assign(new Error('EPERM'), { code: 'EPERM' })) : real(f, ...a));
+      const lone = await save(41, {}, { sources: [pic('ref', 'blocked')] });
+      assert.deepStrictEqual([lone.sources, fs.existsSync(outputs.fileOf(lone))], [[], true]);
+    } finally {
+      fsp.writeFile = real;
+    }
+  });
+
+  // ---------- 기록 모음(media\index) · 여럿을 한꺼번에 ----------
+  const OUT = require.resolve('../../src/main/media/outputs');
+  const anew = () => (delete require.cache[OUT], require(OUT)); // 앱을 다시 켠 것처럼: 읽어 둔 것이 없다
+  const sounds = paths.outputsDir('audio');
+  const shelfFile = path.join(paths.root(), 'index', 'audio.json');
+  const shelf = () => Object.keys(JSON.parse(fs.readFileSync(shelfFile, 'utf8')));
+  // 그날 0시부터 1초에 하나씩 만든 소리 n 개를 놓아둔다 → id 들
+  const put = (day, n, more = () => ({})) => {
+    fs.mkdirSync(sounds, { recursive: true });
+    return Array.from({ length: n }, (_, i) => {
+      const id = `${day}-00${String(Math.floor(i / 60)).padStart(2, '0')}${String(i % 60).padStart(2, '0')}-0000`;
+      fs.writeFileSync(path.join(sounds, id + '.wav'), 'v');
+      fs.writeFileSync(path.join(sounds, id + '.json'), JSON.stringify({ id, kind: 'audio', file: id + '.wav', ext: 'wav', bytes: 1, createdAt: 1767225600000 + i, text: `말 ${day} ${i}.`, ...more(i) }));
+      return id;
+    });
+  };
+  // 그동안 기록 파일을 연 수
+  const opened = async (fn) => {
+    const real = fsp.readFile;
+    let n = 0;
+    fsp.readFile = (f, ...a) => (path.dirname(String(f)) === sounds && n++, real(f, ...a));
+    try {
+      await fn();
+    } finally {
+      fsp.readFile = real;
+    }
+    return n;
+  };
+
+  await T.test('기록 모음: 몇 개를 영구 삭제해도 모음은 남고 지운 것의 글만 빠진다(다시 켰을 때 기록을 하나씩 열지 않는다)', async () => {
+    const all = put('20260201', 260);
+    const gone = [all[3], all[100], all[259]];
+    let o = anew();
+    assert.strictEqual(await opened(() => o.list('audio')), 260);
+    await o.mark('audio', gone, { trashed: true });
+    assert.strictEqual((await o.purge('audio', gone)).removed.length, 3);
+    assert.ok(fs.existsSync(shelfFile), '모음을 통째로 버렸다');
+    assert.deepStrictEqual([shelf().length, shelf().filter((id) => gone.includes(id)), /말 20260201 (3|100|259)\./.test(fs.readFileSync(shelfFile, 'utf8'))], [257, [], false]);
+    o = anew();
+    let r;
+    assert.deepStrictEqual([await opened(async () => (r = await o.list('audio'))), r.total], [0, 257]);
+  });
+
+  await T.test('결과 파일만 없어진 기록은 부를 때마다 다시 읽지 않는다 · 모음에 든 다른 기록을 잃지 않는다 · 파일이 돌아오면 다시 보인다', async () => {
+    const o = anew();
+    const total = async () => (await o.list('audio')).total;
+    assert.strictEqual(await total(), 257);
+    const today = put('20260202', 150);
+    assert.strictEqual(await total(), 407);
+    today.push(...put('20260203', 150));
+    assert.strictEqual(await total(), 557); // 조금씩 늘어난 것은 아직 모음에 없다
+    for (const id of today) fs.renameSync(path.join(sounds, id + '.wav'), path.join(tmp, id + '.wav')); // 탐색기에서 다른 폴더로 옮겼다
+    assert.strictEqual(await total(), 257);
+    assert.strictEqual(await opened(total), 0, '부를 때마다 모두 다시 읽는다');
+    assert.strictEqual(shelf().length, 257, '모음에 있던 것이 사라졌다');
+    fs.renameSync(path.join(tmp, today[0] + '.wav'), path.join(sounds, today[0] + '.wav'));
+    assert.deepStrictEqual([await total(), !!(await o.ids('audio')).find((id) => id === today[0])], [258, true]);
+    for (const id of today) for (const e of ['.wav', '.json']) fs.rmSync(path.join(sounds, id + e), { force: true });
+  });
+
+  await T.test('남은 대기열이 만든 것 찾기(앱을 켤 때): 그 묶음보다 앞의 기록은 열지 않고, 많으면 기록 모음을 쓴다', async () => {
+    const batch = '20260301-000000-0000';
+    put('20260302', 5, (i) => ({ batch, nth: i }));
+    put('20260303', 3, (i) => ({ batch: '20260301-000000-0001', nth: i }));
+    fs.rmSync(shelfFile);
+    let o = anew();
+    let got;
+    const find = async () => (got = (await o.ofBatch('audio', batch)).map((r) => r.nth).sort((a, b) => a - b));
+    assert.deepStrictEqual([await opened(find), got], [8, [0, 1, 2, 3, 4]]);
+    assert.strictEqual((await o.list('audio')).total, 257 + 8, '묶음을 찾은 뒤에도 갤러리는 모두 보여야 한다');
+    put('20260304', 230, (i) => ({ batch, nth: 5 + i }));
+    await anew().list('audio'); // 모음을 다시 만든다
+    o = anew();
+    assert.deepStrictEqual([await opened(find), got.length, got[234]], [0, 235, 234]);
+  });
+
+  await T.test('여럿을 한꺼번에 표시 · 영구 삭제: 여러 개씩 함께 하고, 잠긴 것이 끼어 있어도 나머지는 끝까지 한다', async () => {
+    // 다른 프로그램이 잡고 있는 것처럼 연다: 닫을 때까지 아무도 이 파일을 열거나 지우지 못한다(libuv 의 UV_FS_O_EXLOCK — 공유 없이 열기)
+    const grab = (name) => fs.openSync(path.join(sounds, name), fs.constants.O_RDWR | 0x10000000);
+    // 그 일을 한 번에 몇 개까지 함께 하는가
+    const widest = async (name, fn) => {
+      const real = fsp[name];
+      let [now, most] = [0, 0];
+      fsp[name] = async (...a) => {
+        most = Math.max(most, ++now);
+        try {
+          return await real(...a);
+        } finally {
+          now--;
+        }
+      };
+      try {
+        await fn();
+      } finally {
+        fsp[name] = real;
+      }
+      return most;
+    };
+    const all = put('20260501', 60);
+    const o = anew();
+    await o.list('audio');
+    let fds = [grab(all[7] + '.json')];
+    try {
+      const n = await widest('writeFile', () => assert.rejects(() => o.mark('audio', all, { trashed: true }), /EBUSY|EPERM/));
+      fs.closeSync(fds.pop());
+      const missed = all.filter((id) => !JSON.parse(fs.readFileSync(path.join(sounds, id + '.json'), 'utf8')).trashedAt);
+      assert.deepStrictEqual([missed, n > 4], [[all[7]], true], `한 번에 ${n}개씩`);
+      assert.strictEqual(await o.mark('audio', [all[7], all[7]], { trashed: true }), 1, '같은 것을 두 번 셌다');
+      const here = () => fs.readdirSync(sounds).filter((f) => f.startsWith('20260501'));
+      fds = [grab(all[3] + '.wav'), grab(all[40] + '.json')]; // 결과 파일 하나와, 다른 것의 기록 하나
+      let r;
+      const m = await widest('rm', async () => (r = await o.purge('audio', all)));
+      while (fds.length) fs.closeSync(fds.pop());
+      assert.deepStrictEqual([r.removed.includes(all[3]), r.locked > 0, m > 4], [false, true, true], `한 번에 ${m}개씩`);
+      assert.deepStrictEqual(here(), [all[3] + '.json', all[3] + '.wav', all[40] + '.json']);
+      assert.deepStrictEqual(await o.ids('audio', { view: 'trash' }), [all[3]]);
+      assert.deepStrictEqual((await o.purge('audio', [all[3]])).removed, [all[3]], '놓은 뒤에는 지워져야 한다');
+      await anew().cleanup(); // 다음에 켤 때 남은 기록까지 치운다
+      assert.deepStrictEqual(here(), []);
+    } finally {
+      for (const fd of fds) fs.closeSync(fd);
+    }
   });
 
   // ---------- ZIP ----------

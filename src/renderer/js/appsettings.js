@@ -158,13 +158,14 @@ async function showAppSettings() {
 
   // 엔진 업데이트: 확인 → (새 버전이 있으면) 받기. 받는 진행은 홈 화면 위쪽에 나온다.
   const updBox = h('div', { class: 'form-row' });
-  const updNote = h('span', { class: 'hint upd-note' }, est.updated ? `업데이트로 받은 버전을 쓰는 중입니다. 앱과 함께 시험한 버전은 ${est.pinnedBuild} 입니다.` : '');
+  const updNote = h('span', { class: 'hint upd-note' + (est.updateError ? ' bad' : '') }, est.updateError ? `지난번 엔진 업데이트가 끝나지 않았습니다: ${est.updateError}` : est.updated ? `업데이트로 받은 버전을 쓰는 중입니다. 앱과 함께 시험한 버전은 ${est.pinnedBuild} 입니다.` : '');
   const checkBtn = h('button', { class: 'btn small', type: 'button' }, '업데이트 확인');
   const revertBtn = h('button', { class: 'btn small', type: 'button', hidden: !est.updated }, `시험한 버전(${est.pinnedBuild})으로 되돌리기`);
   updBox.append(checkBtn, revertBtn);
   let goBtn = null; // [업데이트] 단추. 확인을 여러 번 눌러도 하나만 둔다(예전에는 누를 때마다 하나씩 늘었다)
   checkBtn.addEventListener('click', async () => {
     checkBtn.disabled = true;
+    updNote.classList.remove('bad');
     updNote.textContent = '확인하는 중…';
     if (goBtn) goBtn.remove();
     goBtn = null;
@@ -182,7 +183,7 @@ async function showAppSettings() {
           try {
             await api.engine.update();
             closeDialog();
-            toast('새 엔진을 내려받습니다. 진행 상태는 모델 목록 화면 위쪽에 나옵니다.', 'ok', 6000);
+            toast('새 엔진을 내려받습니다. 받는 동안에도 대화할 수 있고, 진행 상태는 모델 목록 화면 위쪽에 나옵니다.', 'ok', 6000);
           } catch (e) {
             toast('업데이트를 시작하지 못했습니다: ' + e.message, 'error', 7000);
             btn.disabled = false;
@@ -241,6 +242,7 @@ async function showAppSettings() {
     return [
       h('div', { class: 'form-row', 'data-media-engine': e.id }, h('span', null, `${WHAT[e.id] || e.what || ''} — ${e.name} ${custom ? '' : e.build + ' · '}${e.label} · ${STATE[e.state] || e.state}`), act, log),
       e.state === 'error' && e.error ? h('span', { class: 'hint bad' }, String(e.error)) : null,
+      e.updateError ? h('span', { class: 'hint bad' }, `지난번 다시 설치가 끝나지 않았습니다: ${e.updateError}`) : null,
       e.gpuMissing ? h('span', { class: 'hint bad' }, '이 엔진이 그래픽카드를 찾지 못해 CPU로만 돌아갑니다. 그래픽 드라이버를 최신으로 올려 보세요.') : null,
     ];
   });
@@ -270,16 +272,16 @@ async function showAppSettings() {
       checking: '확인하는 중…',
       none: `최신 버전을 쓰고 있습니다${u.latest ? ' (' + u.latest + ')' : ''}.`,
       downloading: `새 버전 ${u.latest} 받는 중… ${Math.floor(u.percent || 0)}%`,
-      ready: `새 버전 ${u.latest} 을 받아 두었습니다. 설치하면 앱이 꺼졌다가 새 버전으로 다시 켜집니다.`,
-      installing: '설치를 시작합니다. 앱이 곧 꺼졌다가 다시 켜집니다…',
+      ready: u.error || (u.installAt ? `새 버전 ${u.latest} 을 받아 두었습니다. 곧 앱을 껐다가 새 버전으로 다시 켭니다(위쪽 알림에서 미룰 수 있습니다).` : `새 버전 ${u.latest} 을 받아 두었습니다. 설치하면 앱이 꺼졌다가 새 버전으로 다시 켜집니다.`),
+      installing: '설치를 시작합니다. 앱이 꺼졌다가 저절로 다시 켜집니다(보통 1분 안)…',
       available: `새 버전 ${u.latest} 이 있습니다.${u.supported ? '' : ' ' + (u.error || u.why || '')}`,
       manual: u.error || '',
       error: u.error || '',
     };
     appNote.textContent = texts[u.state] !== undefined ? texts[u.state] : u.supported === false && u.why ? u.why + ' 새 버전이 있는지는 확인할 수 있습니다.' : '';
-    appNote.classList.toggle('bad', u.state === 'error' || u.state === 'manual');
+    appNote.classList.toggle('bad', u.state === 'error' || u.state === 'manual' || (u.state === 'ready' && !!u.error));
     appCheck.disabled = ['checking', 'downloading', 'installing'].includes(u.state);
-    const go = u.state === 'ready' ? '다시 시작해 설치' : u.state === 'available' && u.supported ? '받아서 설치' : u.state === 'manual' || (u.state === 'available' && !u.supported) ? '릴리스 페이지 열기' : '';
+    const go = u.state === 'ready' ? '다시 시작해 설치' : u.state === 'available' && u.supported ? '받아서 설치' : u.state === 'error' && u.latest && u.latest !== u.current ? '지금 다시 받기' : u.state === 'manual' && u.retry ? '다시 해 보기' : u.state === 'manual' || (u.state === 'available' && !u.supported) ? '릴리스 페이지 열기' : '';
     appGo.hidden = !go;
     appGo.textContent = go;
   };
@@ -288,7 +290,7 @@ async function showAppSettings() {
   appCheck.addEventListener('click', () => api.update.check().catch((e) => toast(e.message, 'error', 6000)));
   appGo.addEventListener('click', () => {
     const u = store.update || {};
-    const run = u.state === 'ready' ? api.update.install() : u.state === 'available' && u.supported ? api.update.download() : api.update.openPage();
+    const run = u.state === 'ready' ? api.update.install() : (u.state === 'available' && u.supported) || u.state === 'error' || (u.state === 'manual' && u.retry) ? api.update.download() : api.update.openPage();
     run.catch((e) => toast(e.message, 'error', 7000));
   });
   autoBox.addEventListener('change', () => api.update.setAuto(autoBox.checked).catch((e) => toast(e.message, 'error', 6000)));
@@ -307,6 +309,15 @@ async function showAppSettings() {
     est.gpuMissing ? h('span', { class: 'hint bad' }, '이 엔진이 그래픽카드를 찾지 못해 CPU로만 돌아갑니다. 그래픽 드라이버를 최신으로 올리거나 아래에서 엔진 종류를 바꿔 보세요.') : null,
     updBox,
     updNote,
+    hw && hw.strata
+      ? h(
+          'div',
+          { class: 'form-row', 'data-sec': 'strata' },
+          h('span', null, `큰 모델 — Strata ${hw.strata.version} · ${hw.strata.ok === false ? '이 PC에서는 못 씀(' + hw.strata.tag + ')' : hw.strata.ready ? '설치됨' : '설치 안 됨'}`),
+          h('button', { class: 'link', type: 'button', onClick: () => api.openExternal('https://github.com/Niko1221/Strata') }, '만든 곳')
+        )
+      : null,
+    hw && hw.strata ? h('span', { class: 'hint' }, 'VRAM보다 훨씬 큰 모델을 그래픽카드와 RAM에 나눠 돌리는 엔진입니다. 순위표에서 "Strata" 표시가 있는 모델을 설치할 때 함께 받고, 그런 모델을 모두 제거하면 같이 지웁니다.') : null,
     variants.length
       ? h(
           'label',

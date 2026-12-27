@@ -1,4 +1,4 @@
-import { api, h, clear, patch, icon, toast, modal, normName, fmtNum, fmtLeft } from './util.js';
+import { api, h, clear, patch, icon, toast, modal, normName, fmtNum, fmtLeft, fmtBytes } from './util.js';
 import { mountHome } from './home.js';
 import { mountWorkspace } from './workspace.js';
 import { mountMediaHome } from './media-home.js';
@@ -15,6 +15,7 @@ export const store = {
   installedLoaded: false,
   pulls: new Map(), // name -> 진행 상태
   pullErrors: new Map(), // name -> 마지막 설치가 실패한 이유. 다시 설치하거나 알림을 닫을 때까지 화면에 남긴다
+  pullLeft: new Map(), // name -> 실패한 설치가 남긴 바이트(다시 설치하면 이어받는다)
   recs: null,
   recsStatus: { loading: false, message: '', error: null },
   engineProgress: null, // 내장 엔진을 내려받는 중일 때의 진행 상태
@@ -31,8 +32,9 @@ export const store = {
     catalogStatus: { loading: false, message: '', error: null },
     pulls: new Map(), // 모델 id -> 받는 중인 상태
     pullErrors: new Map(), // 모델 id -> 마지막 설치가 실패한 이유
+    pullLeft: new Map(), // 모델 id -> 실패한 설치가 남긴 바이트
     job: null, // 지금(또는 마지막으로) 만든 작업
-    queue: { active: false, running: false, paused: false, reason: '', waiting: 0, batches: [], more: 0, etaAt: null }, // 만들기 대기열(main 의 media/queue.js)
+    queue: { active: false, running: false, paused: false, reason: '', waiting: 0, batches: [], more: 0, etaAt: null, troubles: [] }, // 만들기 대기열(main 의 media/queue.js)
     loras: null, // 가져온 LoRA 파일들(아직 안 읽었으면 null)
   },
   listeners: new Set(),
@@ -60,7 +62,7 @@ export const store = {
 };
 
 // 화면에 영향을 주는 값만 뽑아 비교한다(같으면 다시 그리지 않는다)
-const backendKey = (b) => JSON.stringify([b.ready, b.canChat, b.action, b.version, b.engine && b.engine.state, b.engine && b.engine.build, b.engine && b.engine.variant, b.engine && !!b.engine.gpuMissing, b.engine && Math.round(b.engine.percent || 0), b.checked]);
+const backendKey = (b) => JSON.stringify([b.ready, b.canChat, b.action, b.version, b.engine && b.engine.state, b.engine && b.engine.build, b.engine && b.engine.variant, b.engine && !!b.engine.gpuMissing, b.checked]);
 
 export async function refreshBackend() {
   try {
@@ -81,15 +83,13 @@ export async function refreshBackend() {
 //  다른 창에 있다가 앱의 버튼을 바로 누른 첫 클릭이 먹히지 않는다.)
 let installedKey = null;
 export async function refreshInstalled() {
-  let list = [];
-  if (store.backend.ready) {
-    try {
-      list = await api.models.list();
-    } catch {
-      return;
-    }
-    list.sort((a, b) => Date.parse(b.modifiedAt || 0) - Date.parse(a.modifiedAt || 0));
+  let list;
+  try {
+    list = await api.models.list(); // 엔진 확인을 기다리지 않는다(그래픽카드를 알아내느라 몇 초씩 걸린다)
+  } catch {
+    return;
   }
+  list.sort((a, b) => Date.parse(b.modifiedAt || 0) - Date.parse(a.modifiedAt || 0));
   const key = JSON.stringify(list);
   if (store.installedLoaded && key === installedKey) return;
   installedKey = key;
@@ -199,6 +199,27 @@ export async function installModel(name) {
   }
 }
 
+// 실패한 설치가 남긴 파일: 얼마나 남았는지와 [지우기]. 없으면 null
+//   of: 'models'(대화) 또는 'media'(이미지 · 영상 · 소리), key: 모델 이름 또는 id
+export function leftoverNote(of, key) {
+  const m = of === 'media' ? store.media : store;
+  const bytes = m.pullLeft.get(key);
+  if (!bytes) return null;
+  const drop = async (e) => {
+    e.target.disabled = true;
+    try {
+      await api[of].dropLeftover(key);
+      m.pullLeft.delete(key);
+      (of === 'media' ? dismissMediaPullError : dismissPullError)(key);
+      toast('받던 파일을 지웠습니다.', 'ok');
+    } catch (err) {
+      e.target.disabled = false;
+      toast('지우지 못했습니다: ' + err.message, 'error', 6000);
+    }
+  };
+  return h('div', { class: 'mc-sub' }, `받던 파일 ${fmtBytes(bytes)}가 남아 있습니다. 다시 설치하면 이어받습니다. `, h('button', { class: 'link', type: 'button', 'data-act': 'drop-left', onClick: drop }, '지우기'));
+}
+
 // 설치 실패 알림 닫기
 export function dismissPullError(name) {
   if (store.pullErrors.delete(name)) store.emit('pulls');
@@ -262,6 +283,8 @@ function renderQueueChip() {
 }
 
 // ---------- 이벤트 연결 ----------
+// 받기를 멈췄을 때 알릴 말. [취소]를 누르면 받던 것을 지우고, 앱을 끄느라 멈춘 것은 남겨서 다음에 이어받는다
+const stopped = (what, kept) => (kept ? `${what}를 멈췄습니다. 받던 파일은 남아 있어 다음에 이어받습니다.` : `${what}를 취소했습니다. 받던 파일은 지웠습니다.`);
 api.on('backend:changed', () => refreshBackend());
 // 엔진 종류를 바꾸면 모델을 올리는 장치(그래픽카드 ↔ CPU)가 달라진다
 api.on('hw:changed', (hw) => {
@@ -272,8 +295,8 @@ api.on('engine:progress', (p) => {
   if (p.phase === 'done' || p.phase === 'error') {
     store.engineProgress = null;
     if (p.phase === 'done') toast(p.text || '엔진을 설치했습니다', 'ok');
-    else if (p.cancelled) toast('엔진 내려받기를 취소했습니다. 받던 파일은 지웠습니다.');
-    else toast('엔진 설치 실패: ' + p.error, 'error', 8000);
+    else if (p.cancelled) toast(stopped('엔진 내려받기'));
+    else toast(`${p.what || '엔진 설치'} 실패: ${p.error}`, 'error', 12000);
     refreshBackend();
   } else {
     store.engineProgress = p;
@@ -291,6 +314,8 @@ api.on('pull:done', (r) => {
   // 돌아와 보면 설치가 왜 없어졌는지 알 수 없었다.
   if (!r.ok && !r.cancelled) store.pullErrors.set(r.name, String(r.error || '알 수 없는 오류'));
   else store.pullErrors.delete(r.name);
+  if (r.left > 0) store.pullLeft.set(r.name, r.left);
+  else store.pullLeft.delete(r.name);
   store.emit('pulls');
   if (r.ok) {
     toast(`${r.name} 설치 완료`, 'ok');
@@ -298,11 +323,12 @@ api.on('pull:done', (r) => {
   } else if (!r.cancelled) {
     toast(`${r.name} 설치 실패: ${r.error}`, 'error', 7000);
   } else {
-    toast(`${r.name} 설치를 취소했습니다. 받던 파일은 지웠습니다.`);
+    toast(stopped(`${r.name} 설치`, r.kept));
   }
 });
 api.on('recs:status', (st) => {
-  store.recsStatus = { loading: !!st.loading, message: st.message || '', error: st.error || null };
+  // 저절로 다시 받아 보는 동안에는 알림 줄을 그대로 둔다(사라졌다 다시 나오면 아래의 단추들이 위아래로 움직인다)
+  store.recsStatus = { loading: !!st.loading, message: st.message || '', auto: !!st.auto, error: st.error || (st.loading && st.auto ? store.recsStatus.error : null) };
   store.emit('recsStatus');
 });
 api.on('recs:data', (data) => {
@@ -315,8 +341,8 @@ api.on('media:engine', (p) => {
   const m = store.media;
   if (p.phase === 'done' || p.phase === 'error') {
     if (p.phase === 'done') toast('엔진을 설치했습니다', 'ok');
-    else if (p.cancelled) toast('엔진 내려받기를 취소했습니다. 받던 파일은 지웠습니다.');
-    else toast('엔진 설치 실패: ' + p.error, 'error', 8000);
+    else if (p.cancelled) toast(stopped('엔진 내려받기', p.kept));
+    else toast('엔진 설치 실패: ' + p.error, 'error', 12000);
     // 새 상태를 읽은 뒤에 진행 표시를 지운다(먼저 지우면 옛 상태가 잠깐 보여 띠가 깜박인다)
     refreshMediaStatus().finally(() => {
       delete m.engineProgress[p.id];
@@ -334,8 +360,10 @@ api.on('media:pull', (st) => {
     m.pulls.delete(st.id);
     if (!st.ok && !st.cancelled) m.pullErrors.set(st.id, String(st.error || '알 수 없는 오류'));
     else m.pullErrors.delete(st.id);
+    if (st.left > 0) m.pullLeft.set(st.id, st.left);
+    else m.pullLeft.delete(st.id);
     if (st.ok) toast(`${st.name} 설치 완료`, 'ok');
-    else if (st.cancelled) toast(`${st.name} 설치를 취소했습니다. 받던 파일은 지웠습니다.`);
+    else if (st.cancelled) toast(stopped(`${st.name} 설치`, st.kept));
     else toast(`${st.name} 설치 실패: ${st.error}`, 'error', 7000);
     refreshMediaModels();
   } else {
@@ -382,13 +410,15 @@ api.on('media:changed', (c) => {
 });
 api.on('media:catalog', (st) => {
   const m = store.media;
-  m.catalogStatus = { loading: !!st.loading, message: st.message || '', error: st.error || null };
+  // 저절로 다시 해 보는 동안에는 지난번 까닭을 그대로 둔다(안내 줄이 사라졌다 나타나며 목록이 출렁이지 않게)
+  m.catalogStatus = { loading: !!st.loading, message: st.message || '', error: st.error || (st.loading && st.auto ? m.catalogStatus.error : null) };
   if (st.data) m.catalog = st.data;
   store.emit(st.data ? 'media:catalog' : 'media:catalogStatus');
 });
 
 // ---------- 앱 업데이트 알림(화면 맨 위의 띠) ----------
-// 받는 중 · 설치 준비됨 · 직접 받아야 함 을 알린다. 확인 중이거나 새 버전이 없을 때는 보이지 않는다.
+// 받는 중 · 설치 준비됨 · 받지 못함 · 직접 받아야 함 을 알린다. 확인 중이거나 새 버전이 없을 때는 보이지 않는다.
+// (예전에는 받다가 실패하면 띠가 아무 말 없이 사라졌다)
 const updBar = h('div', { id: 'update-bar', hidden: true });
 document.body.insertBefore(updBar, root);
 let updHidden = ''; // [닫기]를 누른 알림(같은 상태 · 버전이면 다시 띄우지 않는다)
@@ -396,8 +426,8 @@ let updTick = null;
 function renderUpdate() {
   const u = store.update;
   clearTimeout(updTick);
-  const key = u ? u.state + ':' + u.latest : '';
-  const show = !!u && ['downloading', 'ready', 'installing', 'available', 'manual'].includes(u.state) && updHidden !== key;
+  const key = u ? u.state + ':' + u.latest + (u.state === 'ready' && u.error ? ':!' : '') : ''; // 닫아 둔 뒤에 설치가 안 되면 다시 보인다
+  const show = !!u && (['downloading', 'ready', 'installing', 'available', 'manual'].includes(u.state) || (u.state === 'error' && !!u.latest && u.latest !== u.current)) && updHidden !== key;
   updBar.hidden = !show;
   document.body.classList.toggle('has-update', show);
   if (!show) return;
@@ -429,23 +459,28 @@ function renderUpdate() {
   let text = '';
   let acts = [];
   if (u.state === 'downloading') {
-    text = `새 버전 ${u.latest} 받는 중… ${Math.floor(u.percent || 0)}%`;
+    text = `새 버전 ${u.latest} 받는 중… ${Math.floor(u.percent || 0)}%${u.offline ? ' — 연결이 끊겨 기다리고 있습니다' : ''}`;
     acts = [btn('나중에', () => api.update.later(), 'ghost')];
   } else if (u.state === 'ready') {
     const left = u.installAt ? Math.max(0, Math.ceil((u.installAt - Date.now()) / 1000)) : 0;
-    text = u.installAt ? `새 버전 ${u.latest} 준비됨 — ${left}초 뒤에 앱을 껐다가 새 버전으로 다시 켭니다` : `새 버전 ${u.latest} 을 받아 두었습니다. 설치하면 앱이 꺼졌다가 새 버전으로 다시 켜집니다`;
+    const stuck = u.unfinished === u.latest;
+    const again = stuck ? `지난번 설치가 끝나지 않아${u.held ? `(${u.held})` : ''} 다시 합니다 — ` : '';
+    text = u.error || (u.installAt ? `${again || `새 버전 ${u.latest} 준비됨 — `}${left}초 뒤에 앱을 껐다가 새 버전${again ? ' ' + u.latest : ''}으로 다시 켭니다` : stuck ? `새 버전 ${u.latest} 설치가 끝나지 않았습니다${u.held ? `(${u.held})` : ''}. 조금 뒤에 다시 설치해 주세요` : `새 버전 ${u.latest} 을 받아 두었습니다. 설치하면 앱이 꺼졌다가 새 버전으로 다시 켜집니다`);
     acts = [btn(u.installAt ? '지금 설치' : '다시 시작해 설치', () => api.update.install(), 'primary'), u.installAt ? btn('나중에', () => api.update.later(), 'ghost') : hide];
     if (u.installAt) updTick = setTimeout(renderUpdate, 500);
   } else if (u.state === 'installing') {
-    text = `새 버전 ${u.latest} 설치를 시작합니다. 앱이 곧 꺼졌다가 다시 켜집니다…`;
+    text = `새 버전 ${u.latest} 설치를 시작합니다. 앱이 꺼졌다가 저절로 다시 켜집니다(보통 1분 안) — 그동안 기다려 주세요…`;
   } else if (u.state === 'available') {
     text = `새 버전 ${u.latest} 이 있습니다` + (u.supported ? '' : u.error ? ' — ' + u.error : '');
     acts = [u.supported ? btn('받아서 설치', () => api.update.download(), 'primary') : page, hide];
+  } else if (u.state === 'error') {
+    text = u.error;
+    acts = [btn('지금 다시 받기', () => api.update.download(), 'primary'), hide];
   } else {
     text = u.error || `새 버전 ${u.latest} 이 있습니다. 릴리스 페이지에서 직접 받아 주세요.`;
-    acts = [page, hide];
+    acts = [u.retry ? btn('다시 해 보기', () => api.update.download(), 'primary') : null, page, hide];
   }
-  patch(updBar, h('span', { class: 'upd-text', 'data-state': u.state }, text), u.state === 'downloading' ? h('span', { class: 'upd-meter' }, h('span', { style: { width: Math.floor(u.percent || 0) + '%' } })) : null, h('span', { class: 'upd-acts' }, acts));
+  patch(updBar, h('span', { class: 'upd-text', 'data-state': u.state, title: text }, text), u.state === 'downloading' ? h('span', { class: 'upd-meter' }, h('span', { style: { width: Math.floor(u.percent || 0) + '%' } })) : null, h('span', { class: 'upd-acts' }, acts));
 }
 api.on('update:state', (s) => {
   store.update = s;
@@ -464,6 +499,7 @@ function boot() {
       if (s && s.updatedFrom) toast(`sluAgent ${s.current} 로 업데이트했습니다.`, 'ok', 7000);
     })
     .catch(() => {});
+  refreshInstalled();
   // 엔진 상태를 기다리지 않고 나머지(순위·사양·받는 중인 모델)도 함께 묻는다. 예전에는 엔진 상태가 올 때까지
   // 저장해 둔 순위조차 요청하지 않아서, 앱을 켜면 한동안 "순위를 불러오는 중"만 보였다.
   refreshBackend();
@@ -508,6 +544,7 @@ function boot() {
   api.notices()
     .then((list) => {
       for (const n of list || []) {
+        if (n.kind === 'unreadable') toast(`대화 파일 ${n.count}개를 읽지 못해 목록에 보이지 않습니다. 파일은 지우지 않았습니다(${n.dir}).`, 'error', 15000);
         if (n.kind !== 'migrated') continue;
         if (n.sessions) toast(`예전 OllamaCover 의 대화 ${n.sessions}개를 가져왔습니다. 모델을 가져오면 이어서 쓸 수 있습니다.`, 'ok', 9000);
         if (n.failed) toast(`대화 ${n.failed}개는 복사하지 못했습니다. 다음에 앱을 열 때 다시 시도합니다.`, 'error', 9000);

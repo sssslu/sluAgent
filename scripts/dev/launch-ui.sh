@@ -2,6 +2,7 @@
 # 화면 시험용으로 앱을 띄운다(실제 앱 데이터 · 실제 프로필과 섞이지 않는다).
 #   bash scripts/dev/launch-ui.sh <cdp 포트> <fake|real> <이름표>
 #   데이터는 $LOCALAPPDATA/sluAgent-dev/ui/home-<이름표>, 프로필은 profile-<이름표>. 이름표를 바꾸면 빈 상태에서 시작한다.
+#     UI_HOME=<폴더> 를 주면 데이터는 거기 것을 쓴다(받아 둔 진짜 모델로 시험할 때)
 #   fake: 이미지 · 영상 · 소리 엔진을 모두 가짜(node 스크립트)로, 마이크도 가짜 장치로.
 #   real: 진짜 CPU 엔진(가짜 릴리스 서버 11994 에서 받는다 — media-mock.js --sd-zip).
 # 창을 띄우지 않는다(--hidden): 화면은 메모리 안에서만 그려지고 CDP 로 보고 누른다. PC 를 쓰는 사람을 방해하지 않게.
@@ -19,7 +20,7 @@ mkdir -p "$DEV/ui"
 NODEW=$(cygpath -w "$(which node)")
 FAKE=$(cygpath -w "$(pwd)/scripts/dev/fake-sd.js")
 FAKEA=$(cygpath -w "$(pwd)/scripts/dev/fake-audio.js")
-export SLUAGENT_HOME="$(cygpath -w "$DEV/ui/home-$TAG")"
+export SLUAGENT_HOME="$(cygpath -w "${UI_HOME:-$DEV/ui/home-$TAG}")"
 PROFW="$(cygpath -w "$DEV/ui/profile-$TAG")"
 export SLUAGENT_HF_BASE="${SLUAGENT_HF_BASE:-http://127.0.0.1:11995}"
 # 앱 업데이트 시험(SLUAGENT_UPDATE_API 를 줬을 때): 설치 프로그램을 실제로 띄우지 않는다

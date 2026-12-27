@@ -285,6 +285,12 @@ export function mountStudio(root, { kind, model }) {
         onChange: () => onDone && onDone(true),
       });
 
+    // Ctrl + Enter: 글 칸 어디에서나 만들기 시작
+    const goByKey = (e) => {
+      if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      if (!e.repeat && !goBtn.disabled) go();
+    };
     // 무엇을 만들지
     const prompt = h('textarea', {
       class: 'input prompt',
@@ -297,12 +303,7 @@ export function mountStudio(root, { kind, model }) {
         syncGo();
         syncLang();
       },
-      onKeydown: (e) => {
-        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-          e.preventDefault();
-          if (!e.repeat && !goBtn.disabled) go();
-        }
-      },
+      onKeydown: goByKey,
     });
     prompt.value = form.prompt;
     // 한글을 모르는 모델에 한글로 적으면 엉뚱한 그림이 나온다 — 모델이 나쁜 것으로 오해하기 쉬워서 그 자리에서 알린다
@@ -318,6 +319,7 @@ export function mountStudio(root, { kind, model }) {
         form.negative = e.target.value;
         saveForm();
       },
+      onKeydown: goByKey,
     });
     negative.value = form.negative;
     const negHint = h('span', { class: 'fld-hint' });

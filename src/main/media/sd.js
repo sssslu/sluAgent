@@ -10,14 +10,25 @@ const { abortError } = require('../abort');
 const paths = require('./paths');
 const runtime = require('./runtime');
 const proc = require('./proc');
-const { request } = require('./http');
+const { request, bytesOf } = require('./http');
 
 // pollMs: 작업 상태를 읽는 간격(시험에서 줄인다)
-// lowVram(m): 이 모델이 그래픽카드 메모리에 한꺼번에 다 들어가지 않는가 — 그러면 엔진을 메모리를 아끼는 방식으로 띄운다
+// lowVram(m, p): 이 모델로 부탁한 크기를 만들 때 그래픽카드 메모리에 한꺼번에 다 들어가지 않는가 — 그러면 엔진을 메모리를 아끼는 방식으로 띄운다
 const cfg = { idleSeconds: 300, pollMs: 400, lowVram: null };
 let srv = null; // { s, port, key, sig, offload, formats }
 let starting = null;
 let active = 0; // 만드는 중인 작업 수
+// 통째로 올렸다가 메모리가 모자랐던 모델 -> 언제까지 처음부터 아끼는 방식으로 돌릴지(또는 엔진이 쉬다 꺼질 때까지): 30분, 헛수고가 길었으면 그 10배
+const tight = new Map();
+const TIGHT_MS = 30 * 60000;
+const idle = proc.idler({
+  busy: () => active > 0,
+  seconds: () => cfg.idleSeconds,
+  stop: () => {
+    tight.clear();
+    stop().catch(() => {});
+  },
+});
 
 const STAGE = {
   queued: '차례를 기다리는 중',
@@ -36,6 +47,8 @@ const STAGE = {
 
 function configure(next) {
   Object.assign(cfg, next);
+  if (next.lowVram) tight.clear(); // 셈하는 법이 바뀌었다
+  idle.arm();
 }
 
 // 엔진이 끝나며 남긴 로그에서 까닭을 찾는다
@@ -232,79 +245,101 @@ function percentOf(pr) {
 
 // 하나를 만든다. onProgress({ stage, text, step, steps, unit, percent, preview?(base64 PNG) })
 // → 이미지: { image: Buffer, format: 'png' }   영상: { video: Buffer, format, fps, frames }
-async function generate(m, p, { onProgress, signal } = {}) {
+async function generate(m, p, opts = {}) {
   active++;
+  idle.off();
   try {
-    if (signal && signal.aborted) throw abortError();
-    let offload = false;
-    if (cfg.lowVram) {
+    const t0 = Date.now();
+    let offload = t0 < (tight.get(m.id) || 0);
+    if (!offload && cfg.lowVram) {
       try {
-        offload = !!(await cfg.lowVram(m));
+        offload = !!(await cfg.lowVram(m, p));
       } catch {
         offload = true; // 알 수 없으면 아끼는 쪽으로
       }
     }
-    const s = await ensure(signal, { offload });
-    const format = p.kind === 'video' ? pickFormat(m, p, s.formats) : '';
-    // 서버가 뜬 뒤에 설치한 파일도 보이게 한다
-    await api(s, 'POST', '/sdcpp/v1/models/refresh', {}, 60000);
-    if (signal && signal.aborted) throw abortError();
-    // 제출은 중지 신호로 끊지 않는다: 끊으면 엔진은 이미 받은 작업을 아무도 기다리지 않는 채로 끝까지 만든다.
-    // 중지는 작업 번호를 받은 뒤에 아래에서 엔진에 알린다.
-    const sub = await api(s, 'POST', p.kind === 'video' ? '/sdcpp/v1/vid_gen' : '/sdcpp/v1/img_gen', buildBody(m, p, { format, tiling: offload && p.kind === 'video' && !!p.canTile }), 120000);
-    const sj = sub.json();
-    if ((sub.status !== 202 && sub.status !== 200) || !sj || !sj.id) throw new Error(explainSubmit(sub));
-    const jobPath = '/sdcpp/v1/jobs/' + encodeURIComponent(sj.id);
-    let lastPreview = '';
-    let cancelSent = 0;
-    let misses = 0;
-    for (;;) {
-      if (signal && signal.aborted) {
-        if (!cancelSent) {
-          cancelSent = Date.now();
-          await api(s, 'POST', jobPath + '/cancel', {}, 10000).catch(() => {});
-        } else if (Date.now() - cancelSent > 15000) {
-          await stop(); // 엔진이 멈추지 않는다: 프로세스를 끝낸다
-          throw abortError();
-        }
-      }
-      if (s.s.exited) throw new Error(explainExit(s.s.log) || explainFail('엔진이 도중에 끝났습니다.', s.s.log));
-      const res = await api(s, 'GET', jobPath, undefined, 30000);
-      const j = res.json();
-      if (res.status !== 200 || !j) {
-        if (++misses > 20) throw new Error('엔진이 응답하지 않습니다.');
-        await proc.sleep(cfg.pollMs);
-        continue;
-      }
-      misses = 0;
-      if (j.status === 'completed') {
-        const r = j.result || {};
-        if (p.kind === 'video') {
-          if (!r.b64_json) throw new Error('엔진이 영상을 돌려주지 않았습니다.');
-          return { video: Buffer.from(r.b64_json, 'base64'), format: r.output_format || format || 'webm', fps: r.fps || p.fps, frames: r.frame_count || p.frames };
-        }
-        const pic = (r.images || []).find((i) => i && i.b64_json);
-        if (!pic) throw new Error('엔진이 이미지를 돌려주지 않았습니다.');
-        return { image: Buffer.from(pic.b64_json, 'base64'), format: r.output_format || 'png' };
-      }
-      if (j.status === 'cancelled') throw abortError();
-      if (j.status === 'failed') throw new Error(explainFail(j.error, s.s.log));
-      const pr = j.progress || {};
-      const stage = j.status === 'queued' ? 'queued' : pr.stage || 'waiting';
-      const ev = { stage, text: STAGE[stage] || '만드는 중', step: pr.completed || 0, steps: pr.total || 0, unit: pr.unit || '', percent: percentOf(pr) };
-      const pv = j.preview;
-      if (pv && pv.b64_json) {
-        const key = `${pv.pass}:${pv.step}`;
-        if (key !== lastPreview) {
-          lastPreview = key;
-          ev.preview = pv.b64_json;
-        }
-      }
-      if (onProgress && !(signal && signal.aborted)) onProgress(ev);
-      await proc.sleep(cfg.pollMs);
+    try {
+      return await make(m, p, offload, opts);
+    } catch (e) {
+      // 통째로 올리다 메모리가 모자랐다: 같은 것을 아끼는 방식으로 한 번 더 한다
+      if (offload || !/^메모리가 부족/.test(e.message) || (await runtime.status('sd')).variant === 'cpu') throw e;
+      tight.set(m.id, Date.now() + Math.max(TIGHT_MS, (Date.now() - t0) * 10));
+      if (opts.onProgress) opts.onProgress({ stage: 'waiting', text: '메모리가 모자라 아끼는 방식으로 다시 만드는 중', step: 0, steps: 0, unit: '', percent: 0, again: true });
+      return await make(m, p, true, opts);
     }
   } finally {
     active--;
+    idle.arm();
+  }
+}
+
+async function make(m, p, offload, { onProgress, signal } = {}) {
+  if (signal && signal.aborted) throw abortError();
+  const s = await ensure(signal, { offload });
+  // 대답이 없는 엔진은 끈다: 그대로 두면 다음 작업들도 같은 프로세스에 물어보고 차례로 실패한다
+  const lost = async (text) => {
+    const why = explainExit(s.s.log);
+    await stop();
+    throw new Error(why || text);
+  };
+  const format = p.kind === 'video' ? pickFormat(m, p, s.formats) : '';
+  // 서버가 뜬 뒤에 설치한 파일도 보이게 한다(느린 디스크에서는 오래 걸리기도 한다. 대답이 없는 엔진은 아래의 제출에서 가려진다)
+  await api(s, 'POST', '/sdcpp/v1/models/refresh', {}, 60000);
+  if (signal && signal.aborted) throw abortError();
+  // 제출은 중지 신호로 끊지 않는다: 끊으면 엔진은 이미 받은 작업을 아무도 기다리지 않는 채로 끝까지 만든다.
+  // 중지는 작업 번호를 받은 뒤에 아래에서 엔진에 알린다.
+  const sub = await api(s, 'POST', p.kind === 'video' ? '/sdcpp/v1/vid_gen' : '/sdcpp/v1/img_gen', buildBody(m, p, { format, tiling: offload && p.kind === 'video' && !!p.canTile }), 120000);
+  if (!sub.status) await lost(explainSubmit(sub));
+  const sj = sub.json();
+  if ((sub.status !== 202 && sub.status !== 200) || !sj || !sj.id) throw new Error(explainSubmit(sub));
+  const jobPath = '/sdcpp/v1/jobs/' + encodeURIComponent(sj.id);
+  let lastPreview = '';
+  let cancelSent = 0;
+  let misses = 0;
+  for (;;) {
+    if (signal && signal.aborted) {
+      if (!cancelSent) {
+        cancelSent = Date.now();
+        await api(s, 'POST', jobPath + '/cancel', {}, 10000).catch(() => {});
+      } else if (Date.now() - cancelSent > 15000) {
+        await stop(); // 엔진이 멈추지 않는다: 프로세스를 끝낸다
+        throw abortError();
+      }
+    }
+    if (s.s.exited) throw new Error(explainExit(s.s.log) || explainFail('엔진이 도중에 끝났습니다.', s.s.log));
+    const res = await api(s, 'GET', jobPath, undefined, 10000); // 대답이 없으면 스무 번(3분쯤)까지 다시 묻는다
+    const j = res.json();
+    if (res.status !== 200 || !j) {
+      if (++misses > 20) await lost('엔진이 응답하지 않습니다.');
+      await proc.sleep(cfg.pollMs);
+      continue;
+    }
+    misses = 0;
+    if (j.status === 'completed') {
+      const r = j.result || {};
+      if (p.kind === 'video') {
+        if (!r.b64_json) throw new Error('엔진이 영상을 돌려주지 않았습니다.');
+        return { video: bytesOf(r.b64_json), format: r.output_format || format || 'webm', fps: r.fps || p.fps, frames: r.frame_count || p.frames };
+      }
+      const pic = (r.images || []).find((i) => i && i.b64_json);
+      if (!pic) throw new Error('엔진이 이미지를 돌려주지 않았습니다.');
+      return { image: bytesOf(pic.b64_json), format: r.output_format || 'png' };
+    }
+    if (j.status === 'cancelled') throw abortError();
+    if (j.status === 'failed') throw new Error(explainFail(j.error, s.s.log));
+    const pr = j.progress || {};
+    const stage = j.status === 'queued' ? 'queued' : pr.stage || 'waiting';
+    const ev = { stage, text: STAGE[stage] || '만드는 중', step: pr.completed || 0, steps: pr.total || 0, unit: pr.unit || '', percent: percentOf(pr) };
+    const pv = j.preview;
+    if (pv && pv.b64_json) {
+      const key = `${pv.pass}:${pv.step}`;
+      if (key !== lastPreview) {
+        lastPreview = key;
+        ev.preview = pv.b64_json;
+      }
+    }
+    if (onProgress && !(signal && signal.aborted)) onProgress(ev);
+    await proc.sleep(cfg.pollMs);
   }
 }
 

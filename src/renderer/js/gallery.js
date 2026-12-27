@@ -1,7 +1,7 @@
 // 만든 것들의 목록(이미지 · 영상 · 소리 화면이 같이 쓴다):
 //   보기(전체 · 즐겨찾기 · 보관함 · 휴지통), 이름 · 시드 · 날짜로 찾기, 차례, 크기, 날짜별 묶음, 여러 개 고르기와 한꺼번에 하는 일.
 //   목록을 새로 받아도 이미 있는 칸은 그대로 쓴다 — 한 장 만들어질 때마다 다시 만들면 그림이 깜박이고, 듣던 소리가 끊긴다.
-import { api, h, add, clear, patch, icon, fmtBytes, fmtNum, toast, confirmDialog } from './util.js';
+import { api, h, clear, patch, icon, fmtBytes, fmtNum, toast, confirmDialog } from './util.js';
 
 const PAGE = 48;
 const UNDO_MS = 10000; // 휴지통으로 옮긴 것을 바로 되돌릴 수 있는 동안

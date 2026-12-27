@@ -6,7 +6,7 @@ const fs = require('fs');
 const net = require('net');
 const path = require('path');
 const { writeFileAtomicSync } = require('./atomic');
-const { POWERSHELL, TASKKILL } = require('./sysbin');
+const { POWERSHELL, TASKKILL, TASKLIST } = require('./sysbin');
 
 const PID_KEEP_MS = 30 * 24 * 3600 * 1000; // 확인하지 못한 프로세스 기록을 남겨 두는 기간
 
@@ -22,6 +22,15 @@ function freePort() {
   });
 }
 
+// 프로그램을 돌려 본다 → cb(오류, 나온 글). 아예 띄우지 못하면(막혀 있거나 메모리가 바닥남) execFile 은 콜백이 아니라 그 자리에서 던진다: 그것도 오류로 알린다
+function run(exe, args, opts, cb) {
+  try {
+    execFile(exe, args, { windowsHide: true, timeout: 15000, ...opts }, cb);
+  } catch (e) {
+    cb(e, '');
+  }
+}
+
 // 프로세스와 그 자식들을 끝낸다 → 끝냈으면 true
 function killTree(pid, sync = false) {
   const args = ['/PID', String(pid), '/T', '/F'];
@@ -33,7 +42,29 @@ function killTree(pid, sync = false) {
       return Promise.resolve(false);
     }
   }
-  return new Promise((resolve) => execFile(TASKKILL, args, { windowsHide: true, timeout: 15000 }, (err) => resolve(!err)));
+  return new Promise((resolve) => run(TASKKILL, args, {}, (err) => resolve(!err)));
+}
+
+// 이 가운데 아직 사라지지 않은 것. list: [{ pid, exe(실행 파일 이름) }] — 끝난 뒤에는 다른 프로그램이 그 번호를 쓸 수 있어 이름까지 본다.
+// process.kill(pid, 0) 으로는 알 수 없다: 끝나기 시작하면 바로 없다고 하는데, 메모리는 그 뒤에 돌려준다
+// (3GB 를 쥔 것을 끝내 보니 0.1초 먼저 없다고 했다. 수십 GB 를 고정해 쥔 엔진은 몇 초가 걸린다)
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+};
+function stillThere(list) {
+  return new Promise((resolve) => {
+    if (!list.length) return resolve([]);
+    run(TASKLIST, ['/NH', '/FO', 'CSV'], { maxBuffer: 8 << 20 }, (err, out) => {
+      if (err) return resolve(list.filter((p) => alive(p.pid))); // 막혀 있거나 너무 느리다: 덜 정확해도 이것으로 본다
+      const now = new Map([...String(out || '').matchAll(/^"([^"]*)","(\d+)"/gm)].map((m) => [Number(m[2]), m[1].toLowerCase()]));
+      resolve(list.filter((p) => now.get(p.pid) === String(p.exe).toLowerCase()));
+    });
+  });
 }
 
 const samePath = (a, b) => path.resolve(String(a)).toLowerCase() === path.resolve(String(b)).toLowerCase();
@@ -118,4 +149,4 @@ function pidLog({ file, pids }) {
   };
 }
 
-module.exports = { freePort, killTree, pidLog };
+module.exports = { freePort, killTree, stillThere, pidLog };

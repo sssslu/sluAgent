@@ -4,6 +4,8 @@
 // 환경 변수:
 //   FAKE_SD_STEP_MS   한 단계에 걸리는 시간(기본 30)
 //   FAKE_SD_FAIL      'oom'(작업 실패) · 'exit'(만드는 중에 프로세스가 끝남) · 'reject'(제출 거절)
+//                     'tight' · 'tight-exit': --offload-to-cpu 로 띄우지 않았을 때만 메모리가 모자란다(작업만 실패 · 프로세스까지 끝남)
+//   FAKE_SD_HANG      이 파일이 생기면 그때부터 아무 요청에도 대답하지 않는다(프로세스는 떠 있고, 파일이 없어져도 풀리지 않는다)
 //   FAKE_SD_LOG       받은 요청을 한 줄씩 적을 파일(JSON)
 //   FAKE_SD_VIDEO     영상 결과로 돌려줄 파일(없으면 작은 가짜 바이트)
 //   FAKE_SD_NO_FFMPEG 1 이면 FFmpeg 가 없는 PC 처럼 군다(쓸 수 있는 영상 형식에서 mp4 가 빠진다)
@@ -33,7 +35,10 @@ const port = Number(arg('--listen-port', '1234'));
 const keyFile = arg('--api-key-file', '');
 const key = keyFile ? fs.readFileSync(keyFile, 'utf8').trim() : '';
 const STEP_MS = Number(process.env.FAKE_SD_STEP_MS || 30);
-const FAIL = process.env.FAKE_SD_FAIL || '';
+const TIGHT = { tight: 'oom', 'tight-exit': 'oom-exit' }[process.env.FAKE_SD_FAIL];
+const FAIL = TIGHT ? (argv.includes('--offload-to-cpu') ? '' : TIGHT) : process.env.FAKE_SD_FAIL || '';
+const HANG = process.env.FAKE_SD_HANG || '';
+let stuck = false;
 const LOG = process.env.FAKE_SD_LOG || '';
 const note = (o) => LOG && fs.appendFileSync(LOG, JSON.stringify(o) + '\n');
 note({ event: 'start', args: argv, pid: process.pid });
@@ -159,6 +164,10 @@ function view(j) {
   for (let pass = 1; pass <= j.count; pass++) {
     if (t < j.steps) {
       if (FAIL === 'oom' && t >= 2) return { ...base, status: 'failed', progress: pr('sampling', pass, t, j.steps, 'steps'), error: { code: 'generation_failed', message: 'CUDA error: out of memory' } };
+      if (FAIL === 'oom-exit' && t >= 2) {
+        console.error('[E] fake: failed to allocate CUDA0 buffer');
+        process.exit(3);
+      }
       if (FAIL === 'exit' && t >= 2) {
         console.error('[E] fake: crashing on purpose');
         process.exit(3);
@@ -193,6 +202,7 @@ const send = (res, status, obj) => {
 };
 
 const server = http.createServer((req, res) => {
+  if (stuck || (HANG && fs.existsSync(HANG))) return void (stuck = true);
   const chunks = [];
   req.on('data', (d) => chunks.push(d));
   req.on('end', () => {

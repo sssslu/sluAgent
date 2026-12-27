@@ -32,7 +32,9 @@ assert.ok(!noThink.thinking && /안녕/.test(noThink.content));
 assert.strictEqual(noThink.stats.promptTokens, 31, '캐시된 토큰도 합쳐야 한다(17 + 14)');
 
 const tool = parse('chat-tool.sse', 13);
-assert.deepStrictEqual(tool.toolCalls, [{ name: 'web_search', args: { query: 'latest stable Python version' } }]);
+const calls = (r) => r.toolCalls.map(({ id, ...c }) => c); // 엔진이 붙인 id 를 뺀 나머지
+assert.deepStrictEqual(calls(tool), [{ name: 'web_search', args: { query: 'latest stable Python version' } }]);
+assert.match(tool.toolCalls[0].id, /^\w{8,}$/); // 엔진이 붙인 id 도 돌려준다
 assert.strictEqual(tool.stats.doneReason, 'stop');
 
 const usage = parse('chat-usage.sse');
@@ -47,12 +49,12 @@ assert.ok(!aborted.done && !aborted.finish, '중간에 끊긴 응답은 끝난 �
 const bad = createParser(() => {});
 bad.push('data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"x","type":"function","function":{"name":"read_file","arguments":"{\\"path\\": "}}]}}]}\n\n');
 bad.push('data: {"choices":[{"finish_reason":"tool_calls","index":0,"delta":{}}]}\n\ndata: [DONE]\n\n');
-assert.deepStrictEqual(bad.result().toolCalls, [{ name: 'read_file', args: {}, badArgs: '{"path":' }]);
+assert.deepStrictEqual(calls(bad.result()), [{ name: 'read_file', args: {}, badArgs: '{"path":' }]);
 
 // 두 개를 한꺼번에 부르는 경우
 const two = createParser(() => {});
 two.push('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list_dir","arguments":"{}"}},{"index":1,"id":"b","function":{"name":"read_file","arguments":"{\\"path\\":\\"a.txt\\"}"}}]}}]}\n\n');
-assert.deepStrictEqual(two.result().toolCalls, [{ name: 'list_dir', args: {} }, { name: 'read_file', args: { path: 'a.txt' } }]);
+assert.deepStrictEqual(calls(two.result()), [{ name: 'list_dir', args: {} }, { name: 'read_file', args: { path: 'a.txt' } }]);
 
 // 스트림 도중 오류
 const midErr = createParser(() => {});

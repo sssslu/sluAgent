@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, Menu, nativeTheme, nativeImage, clipboard, dialog, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, nativeTheme, nativeImage, clipboard, dialog, protocol, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -18,7 +18,9 @@ const media = require('./media');
 const { create: createBackground } = require('./background');
 const { copyFiles } = require('./clipfiles');
 const updater = require('./updater');
-const { cancel } = require('./abort');
+const { cancel, cancelled: discarded } = require('./abort');
+const { readSteady } = require('./atomic');
+const { again } = require('./again');
 
 const isDev = process.argv.includes('--dev');
 const HIDDEN = process.argv.includes('--hidden'); // 창을 아예 띄우지 않고 돈다(자동 시험용 — 화면은 CDP 로 본다)
@@ -26,6 +28,7 @@ let win = null;
 let lastKeyAt = 0; // 마지막으로 자판을 누른 때(글을 쓰는 중이면 앱 업데이트가 저절로 앱을 끄지 않게)
 let engineJob = false; // 대화 엔진 파일을 받는 중인가
 let closeTimer = null;
+let crashes = []; // 화면 프로세스가 죽은 때들
 let zipping = null; // ZIP 으로 묶는 중이면 { ctrl, job }
 let migrated = null; // 이번 실행에서 예전 프로필의 대화를 복사해 왔다면 그 결과(화면에 한 번 알린다)
 
@@ -38,7 +41,8 @@ if (!primary) {
 } else {
   // 그래픽카드·RAM 을 알아내는 데 1~2초 걸린다. 창이 뜨기 전에 시작해 둔다.
   hardware.detect().catch(() => {});
-  app.on('second-instance', () => background.show()); // 창을 닫고 만드는 중이었으면 그 창이 다시 나온다
+  // 창을 닫고 만드는 중이었으면 그 창이 다시 나온다. 끄는 중(엔진을 내리는 몇 초)이면 다 끈 뒤에 새로 켠다 — 업데이트를 설치하러 끄는 중이면 설치 프로그램이 켠다
+  app.on('second-instance', () => (quitting ? (reopen = updater.status().state !== 'installing') : background.show()));
 }
 // 알림이 이 앱의 이름으로 뜨게(설치 파일이 만든 바로가기의 이름과 같아야 한다)
 if (app.isPackaged) app.setAppUserModelId('local.sluagent.app');
@@ -97,6 +101,13 @@ function createWindow() {
     closeTimer = setTimeout(() => app.quit(), 2500);
     send('app:closing', {});
   });
+  // 화면 프로세스가 죽으면(메모리 부족 등) 빈 창만 남아 앱을 다시 켜야 했다: 다시 그린다. 되풀이해서 죽으면 그만둔다
+  win.webContents.on('render-process-gone', (e, d) => {
+    if (quitting || d.reason === 'clean-exit') return;
+    for (const c of chats.values()) c.abort(); // 새로 그린 화면은 돌던 답과 승인 요청을 모른다: 여기까지 쓴 것을 저장하고 끝낸다
+    crashes = crashes.filter((t) => Date.now() - t < 60000).concat(Date.now());
+    if (crashes.length <= 3) win.webContents.reload();
+  });
   win.on('closed', () => {
     win = null;
   });
@@ -127,13 +138,14 @@ function startPull(name) {
     .pull(
       name,
       (ev) => {
+        const moved = ev.phase !== p.phase; // 단계가 바뀐 것(연결이 끊겨 기다림 등)은 바로 알린다
         p.phase = ev.phase || p.phase;
         p.status = ev.status;
         p.percent = ev.percent;
         p.completed = ev.completed;
         p.total = ev.total;
         const now = Date.now();
-        if (now - lastSent > 200) {
+        if (moved || now - lastSent > 200) {
           lastSent = now;
           send('pull:progress', pullState(p));
         }
@@ -147,12 +159,13 @@ function startPull(name) {
       pulls.delete(name);
       send('pull:done', { name, ok: true });
     })
-    .catch((e) => {
+    .catch(async (e) => {
       p.done = true;
       const cancelled = p.ctrl.signal.aborted;
       p.error = cancelled ? '취소됨' : String(e.message || e);
       pulls.delete(name);
-      send('pull:done', { name, ok: false, cancelled, error: p.error });
+      const left = cancelled ? 0 : await engine.leftover(name).catch(() => 0); // 실패했으면 받던 것이 남는다(이어받는다)
+      send('pull:done', { name, ok: false, cancelled, kept: cancelled && !discarded(p.ctrl.signal), error: p.error, left });
     });
   return pullState(p);
 }
@@ -170,8 +183,9 @@ function startVisionPull(name) {
     .visionPull(
       name,
       (ev) => {
+        const moved = ev.phase !== p.phase;
         Object.assign(p, { phase: ev.phase, completed: ev.completed, total: ev.total, percent: ev.percent });
-        if (Date.now() - lastSent < 200) return;
+        if (!moved && Date.now() - lastSent < 200) return;
         lastSent = Date.now();
         send('vision:progress', visionState(p));
       },
@@ -194,6 +208,8 @@ const turns = new Set(); // 돌고 있는 차례들(답을 저장하거나 이�
 const approvals = new Map(); // callId -> { sessionId, resolve }
 const autoApprove = new Map(); // sessionId -> Set('write' | 'command' | 'web')  (앱을 끄면 초기화)
 const MAX_AGENT_STEPS = 30;
+const fileCaps = new Map(); // sessionId -> { key, ctx, cap }  붙인 파일을 지난 차례에 얼마나 줄였는가
+const LET_GO_MS = 60000; // 승인을 이만큼 기다리면 모델을 놓아준다
 
 function titleFrom(text) {
   const t = String(text || '').replace(/\s+/g, ' ').trim();
@@ -219,6 +235,12 @@ function waitApproval(sessionId, callId, signal) {
   });
 }
 
+// 오류를 화면에 보일 말로. 파일을 다루다 난 것(syscall 이 있다)은 영어로 된 시스템 문구라 우리말로 바꾼다
+function plainWhy(e) {
+  if (e && e.syscall && e.code === 'ENOSPC') return '디스크가 가득 찼습니다';
+  if (e && e.syscall && /^(EBUSY|EPERM|EACCES)$/.test(e.code)) return `파일을 다른 프로그램이 쓰고 있거나 권한이 없습니다(${e.code})`;
+  return String((e && e.message) || e);
+}
 async function appendMessage(sessionId, msg) {
   let cur;
   try {
@@ -253,6 +275,9 @@ async function runTool(sessionId, call, ctx) {
     return { ok: false, text: `지금은 쓸 수 없는 도구입니다: ${call.name}. 쓸 수 있는 도구: ${[...ctx.allowed].join(', ')}` };
   }
   // 모델이 깨진 JSON 으로 인자를 보냈으면 빈 값으로 실행하지 않고 그대로 알려 준다
+  if (call.badArgs && call.cut) {
+    return { ok: false, text: '도구 호출이 너무 길어 중간에 잘려서 실행하지 않았습니다. 같은 호출을 되풀이하지 말고, 긴 파일은 나누어 쓰세요(write_file 로 앞부분을 쓰고 edit_file 로 이어 붙이기).' };
+  }
   if (call.badArgs) {
     return { ok: false, text: `도구 인자가 올바른 JSON 이 아니어서 실행하지 않았습니다. 인자를 JSON 객체로 다시 보내세요. 받은 내용: ${call.badArgs}` };
   }
@@ -273,12 +298,18 @@ async function runTool(sessionId, call, ctx) {
     }
     const auto = autoApprove.get(sessionId);
     // 웹에서 읽은 내용이 있는 대화에서는 명령 실행을 자동 승인하지 않는다(웹 글이 모델을 속여 명령을 시킬 수 있다).
-    const forceAsk = kind === 'command' && ctx.webSeen;
+    // git 의 설정 · 훅처럼 다른 프로그램이 저절로 실행하는 파일을 쓰는 것은 명령을 실행하는 것과 같다: 이것도 매번 묻는다.
+    const later = kind === 'write' && (await tools.runsLater(cwd, args.path));
+    const forceAsk = (kind === 'command' && ctx.webSeen) || later;
     if (forceAsk || !(auto && auto.has(kind))) {
+      // 어차피 안 되는 일은 사용자에게 묻지 않고 모델에게 바로 알린다
+      const why = await tools.doomed(call.name, args, cwd);
+      if (why) return { ok: false, text: why };
       const pv = await tools.preview(call.name, args, cwd);
-      if (forceAsk) pv.note = '웹에서 읽은 내용이 있는 대화라 매번 확인합니다';
+      if (pv.error) return { ok: false, text: '오류: ' + pv.error };
+      if (forceAsk) pv.note = [later ? '다른 프로그램이 저절로 실행하는 파일이라 매번 확인합니다' : '웹에서 읽은 내용이 있는 대화라 매번 확인합니다', pv.note].filter(Boolean).join(' · ');
       send('agent:approval', { sessionId, callId: call.id, name: call.name, kind, preview: pv, noAlways: forceAsk });
-      const decision = await waitApproval(sessionId, call.id, signal);
+      const decision = await ctx.away(() => waitApproval(sessionId, call.id, signal));
       if (decision === 'always' && !forceAsk) {
         if (!autoApprove.has(sessionId)) autoApprove.set(sessionId, new Set());
         autoApprove.get(sessionId).add(kind);
@@ -349,7 +380,7 @@ async function prepareChat(sessionId, content, regenerate, attached) {
     })
     .catch(async (e) => {
       await attachments.drop(sessionId, attachments.filesOf(saved));
-      throw e;
+      throw e.syscall ? new Error('메시지를 저장하지 못했습니다: ' + plainWhy(e)) : e;
     });
   return { s, caps, wantAgent, wantWeb, removed };
 }
@@ -386,16 +417,35 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
     let error = null;
     let produced = false; // 이번 차례에 저장한 답이 있는가
     let release = () => {};
-    // 컨텍스트가 넘칠 때 도구 결과를 줄이는 단계: 그대로 → 오래된 것을 줄임 → 가장 최근 것 하나만 남기고 그것도 줄임.
-    // 마지막 단계가 없으면, 최근 결과 두 개가 컨텍스트보다 큰 대화는 무엇을 보내도 계속 같은 오류로 끝난다.
-    const TRIMS = [undefined, { keepRecent: 2, trimTo: 600 }, { keepRecent: 1, trimTo: 600, recentTo: 3000 }];
+    // 컨텍스트가 넘칠 때 도구 결과를 줄이는 단계(messages.js): 그대로 → 최근 여섯만 그대로 → 둘이나 셋 → 둘 → 하나 → 그것도 넘친 만큼 줄임(fit) → 오래된 호출은 통째로 뺌.
+    // 한 단계씩 다 거쳐야 fit 을 "가장 최근 것만 남은 요청"에서 셈한다(건너뛰면 다른 결과의 몫까지 그 하나에서 빼서, 다 들어갈 것도 앞부분만 보낸다).
+    // 끝의 두 단계가 없으면, 최근 결과 한두 개가 컨텍스트보다 큰 대화나 도구를 아주 많이 쓴 대화는 무엇을 보내도 계속 같은 오류로 끝난다.
+    const TRIMS = [undefined, { exact: true }, { keepRecent: 2, trimTo: 600 }, { keepRecent: 2, trimTo: 600, exact: true }, { keepRecent: 1, trimTo: 600 }, { keepRecent: 1, trimTo: 600, fit: true }, { keepRecent: 1, trimTo: 600, fit: true, keepCalls: 8 }];
+    let tight = 0; // 도구 호출이 자리가 없어 잘렸으면 다음 단계는 처음부터 더 줄여서 보낸다
     // 붙인 파일 · 그림: 한 번 줄였으면 이번 차례가 끝날 때까지 그대로 쓴다(도구를 쓰는 단계마다 다시 넘치지 않게)
-    let fileCap = 0;
+    // 지난 차례에 줄인 만큼에서 시작한다: 앞부분이 그대로라 엔진이 읽어 둔 것을 다시 쓴다. 모델이 그대로 올라가 있을 때만
+    // (내려갔으면 읽어 둔 것도 없고, 다시 올리면서 컨텍스트 길이가 달라졌을 수 있다)
+    const capKey = JSON.stringify([s.numCtx, engine.config(), s.messages.flatMap((m) => attachments.filesOf((m.attachments || []).filter((a) => a.kind === 'file')))]);
+    const memo = fileCaps.get(sessionId);
+    const up = memo && memo.key === capKey ? (await engine.loaded().catch(() => []))[0] : null;
+    let fileCap = up && up.name === s.model && up.contextLength === memo.ctx ? memo.cap : 0;
+    const carried = fileCap; // 지난 차례에서 가져온 것(이번 차례에 줄인 것이 아니다)
     let lastMediaOnly = false;
     const images = new Map();
     try {
       // 여러 단계(도구 호출)를 도는 동안 모델이 내려가거나 바뀌지 않게 붙잡아 둔다
       release = await engine.hold(s.model);
+      // 사용자가 승인하러 오지 않으면 모델을 놓아준다(메모리를 비우고, 다른 모델의 대화가 막히지 않게)
+      ctx.away = async (fn) => {
+        const timer = setTimeout(() => release(), LET_GO_MS);
+        try {
+          return await fn();
+        } finally {
+          clearTimeout(timer);
+          release();
+          release = await engine.hold(s.model);
+        }
+      };
       for (let step = 0; ; step++) {
         const cur = await sessions.get(sessionId);
         let acc = '';
@@ -415,29 +465,34 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
         };
         const texts = await attachments.texts(sessionId, cur.messages);
         const mediaTurns = cur.messages.filter(attachments.hasMedia).length;
-        let precheck = texts.size > 0;
-        let trim = 0;
+        // 도구 결과가 있으면 미리 세어 본다(그림은 어림이 커서, 그림이 있는 대화는 예전처럼 넘칠 때만 줄인다)
+        let precheck = texts.size > 0 || (!mediaTurns && cur.messages.some((m) => m.role === 'tool'));
+        let trim = Math.min(tight, TRIMS.length - 1);
+        let fit = 3000; // 가장 최근 도구 결과까지 줄일 때 남길 글자 수
+        const counted = []; // 줄인 단계마다 미리 세어 본 것 { n: 토큰, fit }
         // 컨텍스트가 넘치면(엔진은 조용히 자르지 않고 오류를 낸다) 줄여서 다시 보낸다:
         // 붙인 파일을 앞부분만 → 예전에 붙인 그림을 뺌 → 파일을 더 줄임 → 도구 결과를 줄임
         for (let tries = 0; ; tries++) {
           let messages = [];
           try {
-            messages = await attachments.fill(sessionId, buildMessages(cur, mode, { ...TRIMS[trim], texts, fileCap, lastMediaOnly }), images);
+            messages = await attachments.fill(sessionId, buildMessages(cur, mode, { ...TRIMS[trim], recentTo: TRIMS[trim]?.fit ? fit : 0, texts, fileCap, lastMediaOnly }), images);
             result = await engine.chat({ model: cur.model, messages, tools: toolSchema, think, numCtx, precheck }, handlers, ctrl.signal);
             break;
           } catch (e) {
-            const over = e && e.code === 'context' && !ctrl.signal.aborted && tries < 10;
+            const over = e && e.code === 'context' && !ctrl.signal.aborted && tries < 16;
+            if (over && e.pre) counted[trim] = { n: e.promptTokens, fit };
             // 파일이 긴 것이 까닭이면 한 번 줄이는 것으로 끝난다. 그래도 넘칠 때만 예전 그림을 뺀다
-            if (over && mediaTurns > 1 && !lastMediaOnly && (fileCap || !texts.size)) {
+            if (over && mediaTurns > 1 && !lastMediaOnly && (fileCap !== carried || !texts.size)) {
               lastMediaOnly = true;
               handlers.onStatus('대화가 길어 예전에 붙인 그림을 빼고 다시 보내는 중…');
               continue;
             }
             if (over && texts.size) {
               const all = messages.reduce((n, m) => n + String(m.content || '').length, 0);
-              const next = shrinkFiles([...texts.values()].map((t) => t.length), fileCap, e.promptTokens, e.ctx, all, engine.imageTokens(messages));
+              const next = shrinkFiles([...texts.values()].map((t) => t.length), fileCap, e.promptTokens, e.ctx, all, e.mediaTokens);
               if (next) {
                 fileCap = next;
+                fileCaps.set(sessionId, { key: capKey, ctx: e.ctx, cap: next });
                 handlers.onStatus('붙인 파일이 길어 앞부분만 보내는 중…');
                 continue;
               }
@@ -446,14 +501,29 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
               lastMediaOnly = true;
               continue;
             }
-            if (over && trim + 1 < TRIMS.length && cur.messages.some((m) => m.role === 'tool')) {
-              handlers.onStatus(trim === 0 ? '대화가 길어 오래된 도구 결과를 줄여서 다시 보내는 중…' : '아직 길어서 최근 도구 결과도 줄여서 다시 보내는 중…');
-              trim++;
+            // 오래된 호출까지 빼는 것은 마지막 수단: 앞 단계 가운데 답할 자리가 남는 것이 있으면 그것을 보낸다
+            const spare = e.pre && trim + 2 === TRIMS.length && counted.some((c) => c && c.n <= e.ctx - 1024);
+            if (over && !spare && trim + 1 < TRIMS.length && cur.messages.some((m) => m.role === 'tool')) {
+              handlers.onStatus(trim < 4 ? '대화가 길어 오래된 도구 결과를 줄여서 다시 보내는 중…' : '아직 길어서 최근 도구 결과도 줄여서 다시 보내는 중…');
+              // 가장 최근 결과까지 줄이게 되면 넘친 만큼만 줄인다(보낼 글이 컨텍스트의 7할이 되게)
+              const chars = messages.reduce((n, m) => n + String(m.content || '').length + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0), JSON.stringify(toolSchema || '').length);
+              const newest = String((messages.findLast((m) => m.role === 'tool') || {}).content || '').length;
+              fit = TRIMS[trim]?.fit ? 3000 : Math.max(3000, Math.floor(newest - (e.promptTokens - e.ctx * 0.7) * (chars / e.promptTokens)) || 0);
+              trim += trim || e.pre ? 1 : 2; // 엔진이 거절한 것이면 겨우 들어갈 단계(최근 여섯)는 건너뛴다
               continue;
             }
-            // 미리 세어 본 것뿐이고 더 줄일 것이 없다: 그대로 보내 본다
+            // 미리 세어 본 것뿐이고 더 줄일 것이 없다: 답할 자리가 천 토큰은 남는 것 가운데 가장 덜 줄인 것을(없으면 가장 줄인 것을) 보내 본다
             if (over && e.pre) {
               precheck = false;
+              const enough = counted.findIndex((c) => c && c.n <= e.ctx - 1024);
+              if (enough >= 0) ({ fit } = counted[(trim = enough)]);
+              handlers.onStatus('응답을 기다리는 중…'); // "줄여서 다시 보내는 중"이라고 해 둔 말을 거둔다
+              continue;
+            }
+            // 붙인 파일을 7할까지는 못 줄여도 답할 자리만 남으면 보낸다. 그것도 안 되면 맨 앞부분만
+            if (over && texts.size && !(fileCap && fileCap <= 300)) {
+              const all = messages.reduce((n, m) => n + String(m.content || '').length, 0);
+              fileCap = shrinkFiles([...texts.values()].map((t) => t.length), fileCap, e.promptTokens, (e.ctx - 1024) / 0.7, all, e.mediaTokens) || 300;
               continue;
             }
             if (!ctrl.signal.aborted) error = String((e && e.message) || e);
@@ -463,9 +533,18 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
         const stopped = ctrl.signal.aborted;
         const calls =
           !stopped && !error && useTools
-            ? (result?.toolCalls || []).map((c) => ({ id: crypto.randomUUID(), name: c.name, args: c.args, ...(c.badArgs ? { badArgs: c.badArgs } : {}) }))
+            ? (result?.toolCalls || []).map((c) => ({ id: crypto.randomUUID(), name: c.name, args: c.args, ...(c.badArgs ? { badArgs: c.badArgs } : {}), ...(c.engineId ? { engineId: c.engineId } : {}) }))
             : [];
-        if (result?.stats) lastStats = result.stats;
+        if (result?.stats) {
+          lastStats = result.stats;
+          // 줄여 두었던 파일을 다시 늘려 보낼 만큼 자리가 났으면 잊는다(긴 도구 결과 하나 때문에 그 뒤로도 계속 앞부분만 보냈다)
+          const cut = fileCaps.get(sessionId);
+          if (cut && !mediaTurns && result.stats.promptTokens < cut.ctx * 0.55) fileCaps.delete(sessionId);
+        }
+        if (result?.stats?.doneReason === 'length' && calls.some((c) => c.badArgs)) {
+          tight += tight ? 1 : 2;
+          for (const c of calls) if (c.badArgs) c.cut = true;
+        }
         let msg = null;
         if (acc || thinking || calls.length) {
           msg = { role: 'assistant', content: acc, at: Date.now(), elapsedMs: Date.now() - startedAt };
@@ -479,7 +558,13 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
           if (lastMediaOnly) msg.oldMediaCut = true;
           // 웹 검색을 켰는데 한 번도 검색하지 않고 답했다면 표시해 둔다(기억으로 답한 것이라 최신 정보·출처가 틀릴 수 있다)
           if (wantWeb && step === 0 && !calls.length && !stopped && acc) msg.noSearch = true;
-          await appendMessage(sessionId, msg);
+          try {
+            await appendMessage(sessionId, msg);
+          } catch (e) {
+            finalMsg = msg; // 저장하지 못했어도 화면에는 남긴다
+            error = `답을 저장하지 못했습니다(${plainWhy(e)}). 필요하면 지금 화면의 답을 복사해 두세요.`;
+            break;
+          }
           produced = true;
         }
         if (!calls.length) {
@@ -492,7 +577,9 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
           const r = await runTool(sessionId, call, ctx);
           const tmsg = { role: 'tool', name: call.name, callId: call.id, content: r.text, ok: !!r.ok, at: Date.now() };
           if (r.denied) tmsg.denied = true;
-          await appendMessage(sessionId, tmsg);
+          await appendMessage(sessionId, tmsg).catch((e) => {
+            throw new Error('도구 결과를 저장하지 못해 멈췄습니다: ' + plainWhy(e));
+          });
           send('agent:message', { sessionId, message: tmsg });
         }
         if (ctrl.signal.aborted) break;
@@ -504,6 +591,7 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
     } catch (e) {
       error = String((e && e.message) || e);
     }
+    if (!error && !finalMsg && !ctrl.signal.aborted) error = '모델이 아무 답도 쓰지 않고 끝냈습니다. 다시 보내거나 질문을 조금 바꿔 보세요.';
     try {
       release();
     } catch {}
@@ -544,18 +632,22 @@ async function stopWork() {
 // ---------- 모델 순위 ----------
 // 순위는 PC 사양과 무관하게 만든다. 이 PC 에서 돌아가는지는 화면이 hw:get 으로 받은 값으로 계산한다.
 let recTimer = null;
-async function refreshRecs() {
-  send('recs:status', { loading: true, message: '순위 갱신 중…' });
-  try {
-    const data = await recommend.refresh({ log: (m) => send('recs:status', { loading: true, message: m }) });
-    send('recs:status', { loading: false });
-    send('recs:data', data);
-    return data;
-  } catch (e) {
-    send('recs:status', { loading: false, error: String(e.message || e) });
-    throw e;
-  }
-}
+const recs = again(
+  async ({ auto }) => {
+    send('recs:status', { loading: true, auto, message: '순위 갱신 중…' });
+    try {
+      const data = await recommend.refresh({ log: (m) => send('recs:status', { loading: true, auto, message: m }) });
+      send('recs:status', { loading: false });
+      const dressed = await engine.dressRecs(data);
+      send('recs:data', dressed);
+      return dressed;
+    } catch (e) {
+      send('recs:status', { loading: false, auto, error: String(e.message || e) });
+      throw e;
+    }
+  },
+  { partial: recommend.partial, waits: [20, 60, 180] }
+);
 
 // 갤러리에 보일 작은 그림
 function shrinkImage(file, max) {
@@ -566,16 +658,27 @@ function shrinkImage(file, max) {
   return (s < 1 ? img.resize({ width: Math.round(width * s), height: Math.round(height * s), quality: 'good' }) : img).toJPEG(82);
 }
 
+// 고르는 창은 한 번에 하나(두 번 누르면 창이 두 개 겹쳐 떴다). 이미 떠 있으면 null — 취소한 것과 같다
+let asking = false;
+async function oneDialog(open) {
+  if (asking) return null;
+  asking = true;
+  try {
+    return await open();
+  } finally {
+    asking = false;
+  }
+}
 // 파일 · 폴더를 고르는 창. 창을 띄우지 않는 시험에서는 환경 변수로 준 것을 고른 셈 친다
 async function askSave(name, filters) {
   if (HIDDEN) return process.env.SLUAGENT_TEST_SAVE ? path.join(process.env.SLUAGENT_TEST_SAVE, name) : null;
-  const r = await dialog.showSaveDialog(win, { title: '다른 이름으로 저장', defaultPath: path.join(app.getPath('downloads'), name), filters });
-  return r.canceled || !r.filePath ? null : r.filePath;
+  const r = await oneDialog(() => dialog.showSaveDialog(win, { title: '다른 이름으로 저장', defaultPath: path.join(app.getPath('downloads'), name), filters }));
+  return !r || r.canceled || !r.filePath ? null : r.filePath;
 }
 async function askFolder(options) {
   if (HIDDEN) return process.env.SLUAGENT_TEST_FOLDER || null;
-  const r = await dialog.showOpenDialog(win, { ...options, properties: ['openDirectory', ...(options.properties || [])] });
-  return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+  const r = await oneDialog(() => dialog.showOpenDialog(win, { ...options, properties: ['openDirectory', ...(options.properties || [])] }));
+  return !r || r.canceled || !r.filePaths.length ? null : r.filePaths[0];
 }
 
 // 만든 결과(이미지 · 영상 · 소리)를 화면이 볼 수 있게 내주는 전용 주소. 결과 폴더 안의 파일만 내준다.
@@ -610,7 +713,7 @@ function wrap(fn) {
     try {
       return { ok: true, data: await fn(...args) };
     } catch (e) {
-      return { ok: false, error: String((e && e.message) || e) };
+      return { ok: false, error: plainWhy(e) };
     }
   };
 }
@@ -621,10 +724,12 @@ function registerIpc() {
   // 엔진 상태(화면의 store.backend). 채널 이름은 예전 그대로 둔다.
   h('backend:status', () => engine.status());
   // 시작할 때 한 번 알릴 것(예전 프로필에서 대화를 가져왔다 등). 읽으면 비운다.
-  h('app:notices', () => {
+  h('app:notices', async () => {
     const out = [];
     if (migrated && (migrated.sessions || migrated.failed)) out.push({ kind: 'migrated', sessions: migrated.sessions, failed: migrated.failed });
     migrated = null;
+    const bad = await sessions.unreadable();
+    if (bad) out.push({ kind: 'unreadable', count: bad, dir: path.join(app.getPath('userData'), 'sessions') });
     return out;
   });
 
@@ -634,13 +739,16 @@ function registerIpc() {
     const hw = known || (await engine.refreshHardware().catch(() => null));
     monitor.refreshHardware();
     if (hw) send('hw:changed', hw);
+    // 엔진이 달라지면 읽을 수 있는 모델 구조도 달라진다
+    const data = await engine.dressRecs(await recommend.cached()).catch(() => null);
+    if (data) send('recs:data', data);
   };
   engine.onHardware((hw) => hwChanged(hw).catch(() => {}));
 
   // 엔진: 설치, 업데이트, 설정, 로그
   let engineCtrl = null;
   // 엔진 파일을 받는 작업(처음 설치·업데이트)을 하나만 돌리고, 진행 상태를 화면에 보낸다
-  const runEngineJob = (start, doneText) => {
+  const runEngineJob = (start, what, doneText) => {
     if (engineCtrl) return true;
     engineCtrl = new AbortController();
     engineJob = true;
@@ -655,7 +763,7 @@ function registerIpc() {
     };
     start({ signal: ctrl.signal, onProgress })
       .then(() => send('engine:progress', { phase: 'done', percent: 100, text: doneText }))
-      .catch((e) => send('engine:progress', { phase: 'error', cancelled: ctrl.signal.aborted, error: String((e && e.message) || e) }))
+      .catch((e) => send('engine:progress', { phase: 'error', what, cancelled: ctrl.signal.aborted, error: String((e && e.message) || e) }))
       .finally(() => {
         engineCtrl = null;
         engineJob = false;
@@ -671,7 +779,7 @@ function registerIpc() {
   });
   h('engine:install', async () => {
     await engine.init();
-    return runEngineJob((o) => engine.runtime.install(o), '엔진을 설치했습니다');
+    return runEngineJob((o) => engine.runtime.install(o), '엔진 설치', '엔진을 설치했습니다');
   });
   h('engine:cancel', () => {
     if (engineCtrl) cancel(engineCtrl);
@@ -680,7 +788,7 @@ function registerIpc() {
   h('engine:checkUpdate', () => engine.checkUpdate());
   h('engine:update', async () => {
     await engine.init();
-    return runEngineJob((o) => engine.update(o), '엔진을 새 버전으로 바꿨습니다');
+    return runEngineJob((o) => engine.update(o), '엔진 업데이트', '엔진을 새 버전으로 바꿨습니다');
   });
   h('engine:revert', async () => {
     const st = await engine.revert();
@@ -742,15 +850,20 @@ function registerIpc() {
     if (p) cancel(p.ctrl);
     return true;
   });
+  h('models:dropLeftover', (name) => (pulls.has(name) ? false : engine.dropLeftover(name)));
   h('models:pulls', () => [...pulls.values()].map(pullState));
 
   h('recs:get', async () => {
     const data = await recommend.cached();
     const stale = recommend.isStale(data);
-    if (stale) refreshRecs().catch(() => {});
-    return { data, stale };
+    if (stale) recs.run({ auto: true }).catch(() => {});
+    // 처음 켠 PC 에서는 그래픽카드를 알아내는 데 몇 초 걸린다: 순위부터 보여 주고, 지금 엔진이 모르는 구조의 표시는 알아낸 뒤에 보낸다
+    const dressed = engine.dressRecs(data);
+    const soon = await Promise.race([dressed, new Promise((r) => setTimeout(r, 300))]);
+    if (!soon) dressed.then(async () => send('recs:data', await engine.dressRecs(await recommend.cached()))).catch(() => {});
+    return { data: soon || engine.quickRecs(data), stale };
   });
-  h('recs:refresh', () => refreshRecs());
+  h('recs:refresh', () => recs.run());
 
   h('sessions:list', (model) => sessions.list(model));
   h('sessions:counts', () => sessions.counts());
@@ -779,6 +892,7 @@ function registerIpc() {
     await sessions.remove(id);
     await attachments.removeAll(id);
     autoApprove.delete(id);
+    fileCaps.delete(id);
     send('sessions:changed', { removed: id });
     return true;
   });
@@ -872,17 +986,20 @@ function registerIpc() {
   h('media:models', (kind) => media.models(kind ? String(kind) : undefined));
   h('media:install', (item, quant) => media.installModel(String(item), String(quant || '')));
   h('media:cancelInstall', (id) => media.cancelInstall(String(id)));
+  h('media:dropLeftover', (id) => media.dropLeftover(String(id)));
   h('media:installs', () => media.installs());
   h('media:remove', (id) => media.removeModel(String(id)));
   h('media:loras', () => media.listLoras());
   h('media:pickLora', async () => {
-    const r = await dialog.showOpenDialog(win, {
-      title: 'LoRA 파일 가져오기',
-      buttonLabel: '가져오기',
-      filters: [{ name: 'LoRA', extensions: ['safetensors', 'gguf', 'ckpt', 'pt'] }],
-      properties: ['openFile', 'multiSelections'],
-    });
-    if (r.canceled || !r.filePaths.length) return { added: [], errors: [] };
+    const r = await oneDialog(() =>
+      dialog.showOpenDialog(win, {
+        title: 'LoRA 파일 가져오기',
+        buttonLabel: '가져오기',
+        filters: [{ name: 'LoRA', extensions: ['safetensors', 'gguf', 'ckpt', 'pt'] }],
+        properties: ['openFile', 'multiSelections'],
+      })
+    );
+    if (!r || r.canceled || !r.filePaths.length) return { added: [], errors: [] };
     const added = [];
     const errors = [];
     for (const f of r.filePaths.slice(0, 20)) {
@@ -996,6 +1113,7 @@ app.whenReady().then(async () => {
   migrated = await migrate.fromOllamaCover(userData, { appData: app.getPath('appData'), customProfile: app.commandLine.hasSwitch('user-data-dir') }).catch(() => null);
   sessions.init(userData);
   attachments.init(userData);
+  await readSteady(path.join(userData, 'settings.json')).catch(() => {}); // 잠깐 잠겨 있으면 풀릴 때까지 기다린다
   settings.init(userData);
   recommend.init(userData);
   media.outputs.setShrink(shrinkImage);
@@ -1014,6 +1132,7 @@ app.whenReady().then(async () => {
       busy: () => chats.size > 0 || pulls.size > 0 || visionPulls.size > 0 || media.busy() || media.downloading() || !!zipping || engineJob || Date.now() - lastKeyAt < 120000,
       // 설치 프로그램을 띄우기 전에 엔진(올려 둔 모델)을 내린다. 설치 프로그램은 1~2초 안에 앱을 강제로 끝내므로 먼저 해 둔다.
       prepareQuit: async () => {
+        session.defaultSession.flushStorageData(); // 화면이 방금 적어 둔 글(workspace.js 의 keepTexts): 설치 프로그램이 앱을 먼저 끝내도 남게
         await Promise.race([stopWork(), new Promise((r) => setTimeout(r, 6000))]);
       },
       quit: () => app.quit(),
@@ -1026,8 +1145,16 @@ app.whenReady().then(async () => {
   // 설치한 앱(또는 시험용 주소를 준 실행)에서만 켤 때마다 확인한다 — 개발 실행이 켤 때마다 GitHub 를 부르지 않게
   if (app.isPackaged || process.env.SLUAGENT_UPDATE_API) updater.start();
   // 실행 중에도 주기적으로 추천 목록 갱신
-  recTimer = setInterval(() => refreshRecs().catch(() => {}), recommend.TTL_MS);
-});
+  recTimer = setInterval(async () => {
+    if (!recs.planned() && recommend.isStale(await recommend.cached())) recs.run({ auto: true }).catch(() => {}); // 다시 해 보기로 한 때가 따로 있으면 그때 한다
+  }, recommend.RETRY_MS);
+})
+  // 창을 띄우기 전에 실패했다: 알리고 끝낸다(보이지 않는 채로 남으면 다시 켜도 창이 뜨지 않는다)
+  .catch((e) => {
+    if (win) return console.error(e);
+    if (!HIDDEN) dialog.showErrorBox('sluAgent', '앱을 시작하지 못했습니다: ' + String((e && e.message) || e));
+    app.exit(1);
+  });
 
 app.on('window-all-closed', () => {
   app.quit();
@@ -1035,16 +1162,22 @@ app.on('window-all-closed', () => {
 
 // 종료 정리: 진행 중인 작업을 멈추고, 엔진 프로세스(올린 모델)를 끝낸 뒤에 실제로 끝낸다.
 let quitting = false;
+let reopen = false; // 끄는 중에 다시 켰다
+const finish = (end) => {
+  if (reopen) app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--updated') });
+  end();
+};
 app.on('before-quit', (e) => {
   if (!primary || quitting) return; // 두 번째 실행은 정리할 것이 없다(엔진은 먼저 켜진 쪽의 것이다)
   quitting = true;
   e.preventDefault();
   if (recTimer) clearInterval(recTimer);
+  recs.stop();
   monitor.dispose();
   updater.dispose();
-  const hard = setTimeout(() => app.exit(0), 6000); // 정리가 멈춰도 앱은 끝낸다
+  const hard = setTimeout(() => finish(() => app.exit(0)), 6000); // 정리가 멈춰도 앱은 끝낸다
   stopWork().finally(() => {
     clearTimeout(hard);
-    app.quit();
+    finish(() => app.quit());
   });
 });

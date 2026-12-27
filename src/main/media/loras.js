@@ -215,12 +215,12 @@ function parseSpec(spec) {
 }
 
 // Hugging Face 에서 받아 온다. 저장소에 LoRA 파일이 여럿이면 받지 않고 { choose: [{ path, size }] } 를 돌려준다.
-// onProgress({ phase: 'prepare'|'download'|'verify'|'finalize', file, completed, total, percent })
+// onProgress({ phase: 'prepare'|'download'|'offline'|'verify'|'finalize', file, completed, total, percent })
 async function importHF(spec, { onProgress, signal } = {}) {
   const want = parseSpec(spec);
   const tell = (p) => onProgress && onProgress(p);
   tell({ phase: 'prepare', file: '', completed: 0, total: 0, percent: 0 });
-  const look = catalog.lookup();
+  const look = catalog.lookup(signal);
   const r = await look.repo(want.repo);
   if (r.gated) throw new Error(`Hugging Face 에 로그인해 약관에 동의해야 받을 수 있는 저장소입니다: ${want.repo}`);
   let hit;
@@ -248,7 +248,7 @@ async function importHF(spec, { onProgress, signal } = {}) {
   const url = hf.fileUrl(want.repo, r.revision, hit.path);
   const tmp = path.join(paths.ensure(paths.downloadsDir()), 'lora-' + want.repo.replace('/', '__') + '-' + safeName(hit.path));
   await checkSpace(dir(), [{ dest: tmp, size: hit.size }]);
-  await fetchFile({ url, dest: tmp, size: hit.size, sha256: hit.sha256, signal, onProgress: (p) => tell({ phase: p.phase, file: hit.path, completed: p.phase === 'download' ? p.completed : hit.size, total: hit.size, percent: p.phase === 'download' ? p.percent : 100 }) });
+  await fetchFile({ url, dest: tmp, size: hit.size, sha256: hit.sha256, signal, onProgress: (p) => tell({ phase: p.phase, file: hit.path, completed: p.phase === 'verify' ? hit.size : p.completed, total: hit.size, percent: p.phase === 'verify' ? 100 : (p.completed / hit.size) * 100 }) });
   let base = '';
   try {
     base = (await inspect(tmp)).base;

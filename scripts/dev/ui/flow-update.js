@@ -1,5 +1,11 @@
 // 화면 확인(앱 자동 업데이트): 켜면 저절로 확인 → 받는 중 알림 → 준비됨(설치 예약) → [나중에] → 앱 설정의 업데이트 항목 → [다시 시작해 설치].
-//   node scripts/dev/cdp.js <port> evalfile scripts/dev/ui/flow-update.js
+//   node scripts/dev/cdp.js <port> evalfile scripts/dev/ui/flow-update.js [fail | again | cancelled | stuck | off | latest]
+//     fail : 받다가 실패했을 때(update-mock.js --gone 1)
+//     again: 지난번 설치가 끝나지 않았을 때(<데이터 폴더>\updates\state.json 에 { version: 9.9.9, attempts: 1 }, installer.ini 에 까닭 — 한 시간 전에 쓴 것으로)
+//     cancelled: 방금 설치 창에서 [취소]를 누르고 돌아왔을 때(again 과 같되 installer.ini 를 방금 쓴 것으로)
+//     stuck: 두 번 끝나지 않았을 때(attempts: 2)
+//     off: 자동 업데이트를 꺼 두었는데 지난번 설치가 끝나지 않았을 때(프로필의 settings.json 에 { "autoUpdate": false })
+//     latest: 최신 버전을 쓰는데 [지금 확인]이 안 될 때(update-mock.js --version <지금 버전> --broken 1)
 // 준비: node scripts/dev/update-mock.js --slow 400  (새 버전 9.9.9 를 알려 주는 가짜 릴리스 서버)
 //       SLUAGENT_UPDATE_API=http://127.0.0.1:11993/latest SLUAGENT_UPDATE_FORCE=1 SLUAGENT_UPDATE_DRYRUN=1 bash scripts/dev/launch-ui.sh <port> fake <새 이름표>
 // 앱을 켠 직후에 돌린다(받는 중인 모습을 보려면). 설치 프로그램은 실제로 띄우지 않는다(DRYRUN) — 앱도 꺼지지 않는다.
@@ -26,6 +32,63 @@
   const bar = () => $('#update-bar');
   const barBtn = (label) => $$('#update-bar .btn').find((b) => b.textContent.includes(label));
   const state = () => window.api.update.state();
+
+  const done = () => {
+    out.fails = fails;
+    out.summary = `${Object.keys(out).length - 1 - fails.length}/${Object.keys(out).length - 1} 통과`;
+    return JSON.stringify(out, null, 1);
+  };
+  const part = (window.__args || [])[0];
+  if (part === 'fail') {
+    await until(async () => (await state()).state === 'error', 20000);
+    await until(() => /받지 못했습니다/.test(text(bar())), 3000);
+    check('받지 못하면: 띠가 말없이 사라지지 않고 까닭과 [지금 다시 받기]가 보인다', !bar().hidden && /새 버전 9\.9\.9 을 받지 못했습니다: .+/.test(text(bar())) && !!barBtn('지금 다시 받기') && !!barBtn('닫기'), text(bar()));
+    barBtn('지금 다시 받기').click();
+    await until(async () => (await state()).state === 'ready', 30000);
+    const s = await state();
+    check('[지금 다시 받기]: 받아 두고 저절로 끄지는 않는다', s.state === 'ready' && s.installAt === 0 && !!(await until(() => barBtn('다시 시작해 설치'), 3000)), [s.state, s.installAt, text(bar())]);
+    return done();
+  }
+  if (part === 'again') {
+    await until(() => /지난번 설치가 끝나지 않아/.test(text(bar())), 30000);
+    check('지난번 설치가 끝나지 않았으면: 까닭과 함께 다시 한다고 알린다', /지난번 설치가 끝나지 않아\(다른 프로그램이 resources\\app\.asar 파일을 잡고 있었습니다\) 다시 합니다 — \d+초 뒤에 앱을 껐다가 새 버전 9\.9\.9으로 다시 켭니다/.test(text(bar())), text(bar()));
+    barBtn('나중에').click();
+    return done();
+  }
+  if (part === 'cancelled') {
+    await until(async () => (await state()).state === 'ready', 30000);
+    await until(() => /설치가 끝나지 않았습니다/.test(text(bar())), 3000);
+    await w(1500);
+    const s = await state();
+    check('방금 [취소]하고 돌아왔으면: 곧바로 또 설치하려 들지 않고, 까닭과 단추만 보인다', s.state === 'ready' && s.installAt === 0 && /새 버전 9\.9\.9 설치가 끝나지 않았습니다\(.*app\.asar.*\)/.test(text(bar())) && !!barBtn('다시 시작해 설치'), [s.state, s.installAt, text(bar())]);
+    return done();
+  }
+  if (part === 'off') {
+    await until(() => !bar().hidden, 10000);
+    check('자동 업데이트를 꺼 두었어도: 지난번 설치가 왜 끝나지 않았는지 알린다', /새 버전 9\.9\.9 설치가 끝나지 않았습니다\(.*app\.asar.*\)/.test(text(bar())) && !!barBtn('지금 다시 받기'), text(bar()));
+    await w(6000);
+    check('저절로 받지는 않는다', (await state()).state === 'error', (await state()).state);
+    barBtn('지금 다시 받기').click();
+    await until(async () => (await state()).state === 'ready', 30000);
+    check('단추를 누르면 받아 둔다', !!(await until(() => barBtn('다시 시작해 설치'), 3000)) && (await state()).installAt === 0, text(bar()));
+    return done();
+  }
+  if (part === 'latest') {
+    await until(async () => (await state()).state === 'none', 20000);
+    await window.api.update.check();
+    const s = await until(async () => (await state()).state === 'error' && (await state()), 30000);
+    await w(300);
+    check('최신 버전인데 확인이 안 된 것으로는 띠를 띄우지 않는다(받을 것이 없다)', !!s && /확인하지 못했습니다/.test(s.error) && bar().hidden === true, [s && s.error, text(bar())]);
+    return done();
+  }
+  if (part === 'stuck') {
+    await until(() => /두 번 설치하려 했지만/.test(text(bar())), 30000);
+    check('두 번 끝나지 않았으면: 저절로는 그만두고, 다시 해 볼 단추와 릴리스 페이지를 보인다', /두 번 설치하려 했지만 끝나지 않았습니다/.test(text(bar())) && !!barBtn('다시 해 보기') && !!barBtn('릴리스 페이지 열기'), text(bar()));
+    barBtn('다시 해 보기').click();
+    await until(async () => (await state()).state === 'ready', 30000);
+    check('[다시 해 보기]: 받아서 설치할 수 있게 된다', (await state()).state === 'ready' && !!(await until(() => barBtn('다시 시작해 설치'), 3000)), text(bar()));
+    return done();
+  }
 
   // ---------- 켜면 저절로 확인하고 받는다 ----------
   const first = await state();
@@ -92,13 +155,11 @@
   const inst = await state();
   check('[다시 시작해 설치]: 설치를 시작한다', inst.state === 'installing', inst.state);
   await until(() => /설치를 시작합니다/.test(text($('#modal-root [data-upd-note]'))), 3000);
-  check('설정 창과 맨 위 알림이 함께 바뀐다', /설치를 시작합니다/.test(text($('#modal-root [data-upd-note]'))) && !bar().hidden && /설치를 시작합니다\. 앱이 곧 꺼졌다가 다시 켜집니다/.test(text(bar())) && $$('#update-bar .btn').length === 0, [text($('#modal-root [data-upd-note]')), text(bar())]);
+  check('설정 창과 맨 위 알림이 함께 바뀐다', /설치를 시작합니다/.test(text($('#modal-root [data-upd-note]'))) && !bar().hidden && /설치를 시작합니다\. 앱이 꺼졌다가 저절로 다시 켜집니다/.test(text(bar())) && $$('#update-bar .btn').length === 0, [text($('#modal-root [data-upd-note]')), text(bar())]);
   check('설치 중에는 [지금 확인] 을 누를 수 없다', $('#modal-root [data-act=update-check]').disabled === true);
   $$('#modal-root .modal-actions .btn').find((b) => /닫기/.test(b.textContent)).click();
   await w(300);
   check('엉뚱한 글자가 없다', !/\bnull\b|undefined|NaN/.test(text(bar())), text(bar()));
 
-  out.fails = fails;
-  out.summary = `${Object.keys(out).length - 1 - fails.length}/${Object.keys(out).length - 1} 통과`;
-  return JSON.stringify(out, null, 1);
+  return done();
 })();

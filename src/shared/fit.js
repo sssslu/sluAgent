@@ -121,5 +121,54 @@
     return 2;
   }
 
-  return { MiB, GiB, MIN_BPW, LOW_BPW, fitTargetMiB, usableVram, usableRam, fitOf, bpwFactor, pickVariant };
+  // ---------- Strata 엔진 ----------
+  // 전문가(그때그때 일부만 쓰는 조각)로 된 큰 모델을 나눠 두는 엔진. 뼈대는 그래픽카드에 있어야 하고, 전문가는 그래픽카드 → RAM → SSD 의 차례로 들어간다.
+  //   moe  = { trunk(뼈대), experts(전문가), embd(RAM 에 있어야 하는 것), kvBytes(토큰마다 드는 메모리) }   크기는 GiB
+  //   card = 그래픽카드 한 장의 메모리(GiB), ram = 이 모델이 써도 되는 RAM(GiB), desk = 화면과 다른 프로그램이 이미 쓰는 그래픽카드 메모리(GiB)
+  //   → { ok(뼈대가 들어가는가), hot(그래픽카드에 둘 전문가), warm(RAM 에), ssd(SSD 에 남는 것) }
+  // 식과 수는 Strata 0.2.44 의 것(strata_control/nemochonk_fit.py 의 plan)이고, 그래픽카드에 비워 두는 양은 llama.cpp 에 쓰는 것과 같다(fitTargetMiB):
+  // 카드가 거의 다 차면 Windows 가 그래픽 메모리를 RAM 으로 옮기기 시작해 몇십 배 느려진다.
+  const between = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const strataVramCap = (card) => card - fitTargetMiB(card * GiB) / 1024; // 화면이 쓰는 것까지 합쳐 여기까지만 쓴다
+  function strataPlan(moe, card, ram, { ctx = 32768, desk = 1 } = {}) {
+    const scratch = card <= 8.5 ? 0.3 : card <= 12.5 ? 0.55 : 0.85;
+    const pool = strataVramCap(card) - desk - (0.78 + moe.trunk + 0.03 + scratch + 0.375 + (ctx * moe.kvBytes) / GiB);
+    const hot = between(pool, 0, moe.experts);
+    const warm = between(ram - moe.embd, 0, moe.experts - hot);
+    return { ok: pool >= 0.3, hot, warm, ssd: Math.max(0, moe.experts - hot - warm) };
+  }
+
+  // 받기 전에 하는 어림. budget = { mode, vramBytes, ramBytes, desk(화면 등이 쓰는 그래픽카드 메모리 GiB. 없으면 1) }. Windows 와 다른 프로그램 몫으로 RAM 을 12.5GiB(큰 PC 는 4분의 1) 남긴다: 이 엔진은 RAM 이 조금만 모자라도 몇 배 느려진다
+  //   gpu 전부 그래픽카드에   moe 그래픽카드 + RAM   ssd 일부를 SSD 에서 읽음(느림)   no 뼈대가 안 들어가거나 거의 절반을 SSD 에서 읽음
+  function fitStrata(moe, budget) {
+    const b = budget || {};
+    if (b.mode !== 'gpu' || !(b.vramBytes > 0)) return 'no';
+    const ram = (b.ramBytes || 0) / GiB;
+    const p = strataPlan(moe, b.vramBytes / GiB, ram - Math.max(12.5, ram / 4), { desk: b.desk === undefined ? 1 : b.desk });
+    if (!p.ok || p.ssd > 0.45 * moe.experts) return 'no';
+    return p.ssd > 0.3 ? 'ssd' : p.warm > 0.1 ? 'moe' : 'gpu';
+  }
+
+  // Strata 로 돌리는 모델의 양자화 고르기: SSD 를 쓰지 않는 것 가운데 가장 큰(원본에 가까운) 것, 없으면 가장 작은 것.
+  // 겨우 들어가는 것은 고르지 않는다(RAM 이 2GiB 덜 있어도 들어가야 한다): 다른 프로그램을 조금만 켜도 SSD 에서 읽게 되는데, 한 단계 작은 것과 품질 차이는 0.1% 다
+  //   variants: [{ quant, sizeBytes, moe }] → { quant, sizeBytes, moe, bpw, fit }
+  function pickStrata(variants, paramsB, budget) {
+    const all = variants.map((v) => ({ ...v, bpw: Math.round(((v.sizeBytes * 8) / (paramsB * 1e9)) * 100) / 100, fit: fitStrata(v.moe, budget) })).sort((a, b) => a.sizeBytes - b.sizeBytes);
+    // 그래픽카드도 마찬가지다: 노트북(desk 0.3)도 0.7GiB 는 쓰는 것으로 보고 고른다
+    const tighter = { ...budget, ramBytes: (budget.ramBytes || 0) - 2 * GiB, desk: Math.max(0.7, budget.desk === undefined ? 1 : budget.desk) };
+    return all.filter((v, i) => ['moe', 'gpu'].includes(i ? fitStrata(v.moe, tighter) : v.fit)).pop() || all[0];
+  }
+
+  // 이 PC 에서 Strata 가 쓸 메모리(NVIDIA 그래픽카드 한 장). 쓸 수 없는 PC 면 mode 가 'none'. hw: engine.hw() 의 결과
+  function strataBudget(hw) {
+    if (!hw) return null;
+    const { ok, vramBytes: picked } = hw.strata || {}; // picked: 엔진이 쓸 카드의 메모리(옛 카드가 더 커도 되는 카드를 고른다)
+    const cards = ok === false ? [] : (hw.gpus || []).filter((g) => g.usable && g.vendor === 'nvidia');
+    const card = cards.find((g) => Math.abs(g.vramBytes - picked) < 0.05 * picked) || cards[0];
+    // 노트북은 화면을 내장 그래픽이 맡아서 그래픽카드가 거의 비어 있다. 데스크톱은 내장 그래픽이 있어도 모니터를 그래픽카드에 꽂는다
+    const free = !!card && /laptop/i.test(card.name) && hw.gpus.some((g) => g.vendor !== 'nvidia');
+    return { mode: card ? 'gpu' : 'none', vramBytes: card ? card.vramBytes : 0, ramBytes: hw.ramBytes, desk: free ? 0.3 : 1 };
+  }
+
+  return { MiB, GiB, MIN_BPW, LOW_BPW, fitTargetMiB, usableVram, usableRam, fitOf, bpwFactor, pickVariant, strataPlan, fitStrata, pickStrata, strataBudget, strataVramCap };
 });

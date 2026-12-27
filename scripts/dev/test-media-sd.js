@@ -2,6 +2,7 @@
 // 가짜 sd-server(scripts/dev/fake-sd.js 를 node 로 띄움)로 하므로 진짜 엔진 · 모델 · GPU 를 쓰지 않는다.
 //   node scripts/dev/test-media-sd.js
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const assert = require('assert');
@@ -10,6 +11,10 @@ const { runner } = require('./media-fakes');
 const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'media-sd-test-' + Date.now());
 fs.mkdirSync(path.join(tmp, 'user'), { recursive: true });
 process.env.SLUAGENT_HOME = path.join(tmp, 'home');
+process.env.OLLAMA_MODELS = path.join(tmp, 'none');
+process.env.SLUAGENT_HF_BASE = 'http://127.0.0.1:9'; // 어쩌다 부르더라도 밖으로 나가지 않게
+process.env.SLUAGENT_FAKE_HW = path.join(tmp, 'hw.json');
+fs.writeFileSync(process.env.SLUAGENT_FAKE_HW, JSON.stringify({ gpus: [{ name: 'Test GPU', vendor: 'nvidia', vramMB: 16384 }], ramMB: 32768, cpu: { name: 'Test CPU', cores: 8, threads: 16 } }));
 for (const k of Object.keys(process.env)) if (/^(SLUAGENT_MEDIA_|FAKE_SD_)/.test(k)) delete process.env[k];
 process.env.SLUAGENT_MEDIA_EXE_SD = process.execPath; // "엔진 실행 파일" = node
 process.env.SLUAGENT_MEDIA_PREARGS_SD = JSON.stringify([path.join(__dirname, 'fake-sd.js')]);
@@ -18,6 +23,7 @@ process.env.FAKE_SD_STEP_MS = '40';
 
 const media = require('../../src/main/media');
 const paths = require('../../src/main/media/paths');
+const runtime = require('../../src/main/media/runtime');
 const store = require('../../src/main/media/store');
 const outputs = require('../../src/main/media/outputs');
 const sd = require('../../src/main/media/sd');
@@ -46,7 +52,7 @@ const alive = (pid) => {
 };
 
 // 넣은 것이 모두 끝날 때까지 기다린다 → 마지막 상태
-async function finish(timeout = 20000) {
+async function finish(timeout = 60000) {
   const t0 = Date.now();
   for (;;) {
     const j = media.job();
@@ -54,6 +60,12 @@ async function finish(timeout = 20000) {
     if (Date.now() - t0 > timeout) throw new Error('작업이 끝나지 않는다: ' + JSON.stringify(j));
     await sleep(20);
   }
+}
+
+// 그렇게 될 때까지 기다린다(PC 가 바쁠 수 있어 넉넉히)
+async function until(fn, what, ms = 40000) {
+  for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(20)) if (await fn()) return;
+  throw new Error('기다려도 되지 않는다: ' + what);
 }
 
 async function addModel(id, kind, recipe, slots) {
@@ -250,6 +262,171 @@ async function addModel(id, kind, recipe, slots) {
     j = await finish();
     assert.match(j.error, /모델 파일을 찾지 못했습니다/);
     fs.renameSync(abs + '.gone', abs);
+  });
+
+  // ---- 메모리가 모자랄 때 · 대답하지 않는 엔진 · 쉬는 엔진 ----
+  process.env.FAKE_SD_STEP_MS = '15';
+  const one = async (seed, more) => (await media.generate({ model: IMG, prompt: 'x', steps: 4, seed, ...more }), finish());
+  // 가짜 엔진의 기록에서 n 번째 뒤의 것: 띄운 방식들(true = 메모리를 아끼는 방식)과 부탁받은 시드들
+  const seen = (n) => {
+    const l = fakeLog().slice(n);
+    return { saving: l.filter((e) => e.event === 'start').map((e) => e.args.includes('--offload-to-cpu')), seeds: l.filter((e) => e.event === 'submit').map((e) => e.body.seed) };
+  };
+  const lastPid = () => fakeLog().filter((l) => l.event === 'start').pop().pid;
+
+  await T.test('통째로 올리다 메모리가 모자라면 같은 그림을 아끼는 방식으로 바로 다시 만든다 · 다음 그림은 처음부터 그렇게 · 쉬다 꺼진 뒤에는 보통 방식부터', async () => {
+    const { id: model } = await addModel('sd/sd15/Q8_0', 'image', 'sd1-checkpoint', { model: 'checkpoints/a__b/sd15-Q8_0.gguf' }); // 아직 모자란 적 없는 모델
+    process.env.FAKE_SD_FAIL = 'tight';
+    await sd.stop();
+    const n = fakeLog().length;
+    const { now } = Date;
+    let said = null; // 다시 만들기 시작할 때 화면에 알린 것
+    const watch = setInterval(() => (said = said || (/아끼는 방식으로 다시/.test((media.job() || {}).text) ? media.job() : null)), 10);
+    try {
+      let j = await one(77, { model });
+      assert.strictEqual(j.status, 'done', j.error);
+      assert.deepStrictEqual([j.outputs.map((o) => o.seed), seen(n)], [[77], { saving: [false, true], seeds: [77, 77] }]);
+      assert.deepStrictEqual(said && [said.percent, said.preview], [0, null], '까닭을 알리고 처음부터 다시 세어야 한다');
+      j = await one(78, { model });
+      assert.deepStrictEqual([j.status, seen(n)], ['done', { saving: [false, true], seeds: [77, 77, 78] }], '안 될 것을 아는 방식으로 또 해 봤다');
+      // 밤새 도는 대기열은 쉬지 않는다: 한참 지나면 빠른 방식을 다시 해 본다. 아직 안 되면(이번에는 엔진이 통째로 꺼진다) 그래도 이어서 만든다
+      process.env.FAKE_SD_FAIL = 'tight-exit';
+      Date.now = () => now() + 2 * 3600 * 1000;
+      j = await one(79, { model });
+      Date.now = now;
+      assert.deepStrictEqual([j.status, seen(n)], ['done', { saving: [false, true, false, true], seeds: [77, 77, 78, 79, 79] }], j.error);
+      // 메모리를 쓰던 다른 프로그램을 닫았다: 쉬다 꺼진 뒤에는 빠른 방식으로 돌아간다
+      delete process.env.FAKE_SD_FAIL;
+      media.applyConfig({ idleMinutes: 0.01 });
+      await one(80, { model });
+      await until(() => !media.pids().length, '쉬는 엔진이 꺼진다');
+      await one(81, { model });
+      assert.deepStrictEqual([seen(n).saving.pop(), seen(n).seeds.slice(-2)], [false, [80, 81]], '계속 느린 방식으로 만든다');
+    } finally {
+      clearInterval(watch);
+      Date.now = now;
+      delete process.env.FAKE_SD_FAIL;
+      media.applyConfig({ idleMinutes: 5 });
+      await media.removeModel(model);
+    }
+  });
+
+  await T.test('그래픽카드 없이 도는 엔진은 메모리가 모자라도 두 번 하지 않는다(방식을 바꿔도 같다)', async () => {
+    const { id: model } = await addModel('sd/sd15/Q5_0', 'image', 'sd1-checkpoint', { model: 'checkpoints/a__b/sd15-Q5_0.gguf' });
+    const { status } = runtime;
+    runtime.status = async (id) => ({ ...(await status(id)), variant: 'cpu' });
+    process.env.FAKE_SD_FAIL = 'tight';
+    const n = fakeLog().length;
+    try {
+      const j = await one(82, { model });
+      assert.deepStrictEqual([j.status, seen(n)], ['error', { saving: [false], seeds: [82] }]);
+      assert.match(j.error, /메모리가 부족/);
+    } finally {
+      runtime.status = status;
+      delete process.env.FAKE_SD_FAIL;
+      await media.removeModel(model);
+    }
+  });
+
+  await T.test('기본 크기보다 크게 부탁하면 그 크기로 셈해 아끼는 방식을 고른다 · 작게 부탁해도 기본 크기일 때보다 덜 아끼지는 않는다', async () => {
+    const GiB = 1024 ** 3;
+    const { status } = runtime;
+    runtime.status = async (id) => ({ ...(await status(id)), variant: 'cuda12' }); // 16GB 그래픽카드(hw.json)에서 쓸 수 있는 것은 14.4GiB
+    const sized = async (quant, gib) => {
+      const m = await addModel('sd/chroma1-hd/' + quant, 'image', 'chroma', { diffusion_model: `diffusion_models/a__c/chroma-${quant}.gguf`, t5xxl: 'text_encoders/a__c/t5.gguf', vae: 'vae/a__c/ae.safetensors' });
+      return (await store.add({ ...m, files: [{ ...m.files[0], size: gib * GiB }, ...m.files.slice(1)] })).id;
+    };
+    const fits = await sized('Q8_0', 11); // 기본 크기(1024)에서는 들어가고, 2048 에서는 넘친다
+    const over = await sized('BF16', 12.3); // 기본 크기에서 이미 넘친다(512 로 셈하면 들어가는 것처럼 보인다)
+    const saving = async (model, side) => {
+      const j = await one(1, { model, steps: 1, width: side, height: side });
+      return j.status === 'done' ? sd.mode().offload : j.error;
+    };
+    try {
+      assert.deepStrictEqual([await saving(fits, 1024), await saving(fits, 512), await saving(fits, 2048), await saving(over, 512)], [false, false, true, true]);
+    } finally {
+      runtime.status = status;
+      for (const id of [fits, over]) await media.removeModel(id);
+    }
+  });
+
+  await T.test('대답하지 않는 엔진은 끄고, 다음 그림은 새로 띄운 엔진으로 만든다 · 모델 폴더를 읽느라 늦는 것은 기다려 준다', async () => {
+    // 앱이 대답을 기다리는 시간(30초~2분)을 줄일 수 있게 한다. 이미 보낸 요청까지
+    const real = http.request;
+    const sent = new Set();
+    let limit = 0;
+    http.request = (o, cb) => {
+      const r = real(limit ? { ...o, timeout: limit } : o, cb);
+      sent.add(r);
+      return r.once('close', () => sent.delete(r));
+    };
+    process.env.FAKE_SD_HANG = path.join(tmp, 'hang');
+    const hang = () => {
+      fs.writeFileSync(process.env.FAKE_SD_HANG, '');
+      limit = 30;
+      for (const r of sent) r.setTimeout(limit);
+    };
+    const over = () => {
+      fs.rmSync(process.env.FAKE_SD_HANG, { force: true });
+      limit = 0;
+    };
+    try {
+      await sd.stop();
+      // 그리다가 멈췄을 때
+      await media.generate({ model: IMG, prompt: 'x', steps: 200, seed: 1 });
+      await until(() => media.job().stage === 'sampling', '그리는 중');
+      let [pid] = media.pids();
+      hang();
+      let j = await finish();
+      assert.deepStrictEqual([j.status, alive(pid), media.pids()], ['error', false, []], '대답하지 않는 엔진을 그대로 두었다');
+      assert.match(j.error, /엔진이 응답하지 않습니다/);
+      over();
+      j = await one(2);
+      assert.strictEqual(j.status, 'done', j.error);
+      // 쉬는 사이에 멈췄을 때
+      [pid] = media.pids();
+      hang();
+      j = await one(3);
+      assert.deepStrictEqual([j.status, alive(pid), media.pids()], ['error', false, []], '대답하지 않는 엔진을 그대로 두었다');
+      over();
+      j = await one(4);
+      assert.strictEqual(j.status, 'done', j.error);
+      // 모델 폴더를 다시 읽는 일은 느린 디스크에서 제한 시간을 넘기기도 한다: 멀쩡한 엔진이다
+      [pid] = media.pids();
+      http.request = (o, cb) => {
+        const r = real(o, cb);
+        if (o.path.endsWith('/models/refresh')) setImmediate(() => r.destroy(new Error('응답 시간 초과')));
+        return r;
+      };
+      j = await one(5);
+      assert.deepStrictEqual([j.status, media.pids()], ['done', [pid]], j.error);
+    } finally {
+      over();
+      http.request = real;
+      delete process.env.FAKE_SD_HANG;
+      await sd.stop();
+    }
+  });
+
+  await T.test('쉬면 엔진 프로세스를 끄고, 다시 만들 때 새로 띄운다 · 만드는 동안에는 끄지 않는다 · 0 은 "끄지 않음"', async () => {
+    try {
+      media.applyConfig({ idleMinutes: 0 });
+      await one(1);
+      const kept = lastPid();
+      await sleep(400);
+      assert.ok(alive(kept), '내리지 않기로 했는데 껐다');
+      media.applyConfig({ idleMinutes: 0.0075 }); // 0.45초. 한 장은 그보다 오래 걸린다(한 단계 15ms)
+      const j = await one(2, { steps: 50, count: 2 }); // 첫 장이 끝나며 재기 시작한 시간이 둘째 장을 끊으면 안 된다
+      assert.deepStrictEqual([j.status, j.outputs.length], ['done', 2], j.error || j.batch.error);
+      const pid = lastPid();
+      await until(() => !alive(pid) && !media.pids().length, '쉬는 엔진이 꺼진다');
+      assert.strictEqual((await one(4)).status, 'done');
+      assert.notStrictEqual(lastPid(), pid);
+    } finally {
+      media.applyConfig({ idleMinutes: 5 });
+      process.env.FAKE_SD_STEP_MS = '40';
+      await sd.stop();
+    }
   });
 
   await T.test('영상: 프레임 수를 모델 규칙(4n+1)에 맞추고 영상 파일로 저장한다', async () => {

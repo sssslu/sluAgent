@@ -90,7 +90,7 @@ async function fakeHF(repos, { port: wantPort = 0 } = {}) {
       if (!data) return json(res, 404, { error: 'not found' });
       if (r.gated) return json(res, 401, { error: 'gated' });
       if (req.headers.range) ranges.push(req.headers.range);
-      const body = opts.corrupt === m[3] ? Buffer.concat([Buffer.from('X'), data.subarray(1)]) : data;
+      const body = opts.corrupt === m[3] ? Buffer.concat([Buffer.from([data[0] ^ 255]), data.subarray(1)]) : data;
       return serveBytes(req, res, body, { slowMs: opts.slowMs, chunk: 8 * 1024 });
     }
     json(res, 404, { error: 'not found' });

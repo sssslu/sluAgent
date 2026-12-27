@@ -27,7 +27,7 @@ export function engineProgressBanner(p, cancel) {
     h(
       'div',
       { class: 'banner-grow' },
-      h('div', null, h('strong', null, '엔진을 설치하는 중입니다. '), `${ENGINE_PHASE[p.phase] || '준비 중'} · ${pct.toFixed(0)}%` + (p.total ? ` · ${fmtBytes(p.completed)} / ${fmtBytes(p.total)}` : '')),
+      h('div', null, h('strong', null, '엔진을 설치하는 중입니다. '), (ENGINE_PHASE[p.phase] || '준비 중') + (p.phase === 'waiting' ? '' : ` · ${pct.toFixed(0)}%`) + (p.total ? ` · ${fmtBytes(p.completed)} / ${fmtBytes(p.total)}` : '')),
       h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: pct + '%' } }))
     ),
     h('button', { class: 'btn', onClick: () => cancel().catch(() => {}) }, '취소')

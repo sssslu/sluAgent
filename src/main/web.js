@@ -7,6 +7,7 @@ const https = require('https');
 const zlib = require('zlib');
 
 const { UA } = require('./useragent');
+const { netWhy } = require('./engine/fetchfile');
 
 const MAX_BODY_BYTES = 3 * 1024 * 1024;
 const MAX_PAGE_CHARS = 9000;
@@ -345,7 +346,7 @@ async function postJson(url, body, { key, signal, timeout = 20000 } = {}) {
     return { status: res.status, json };
   } catch (e) {
     if (limit.signal.aborted && limit.signal.reason instanceof Error) throw limit.signal.reason;
-    throw e;
+    throw new Error('ollama.com 에 연결하지 못했습니다: ' + netWhy(e)); // 예전에는 "fetch failed" 가 그대로 보였다
   } finally {
     limit.end();
   }
@@ -583,11 +584,13 @@ function resultUrls(text) {
   return out;
 }
 
+// 이미 나온 주소인지 견줄 때 쓰는 모양. 서버 이름만 대소문자를 가리지 않는다(new URL 이 맞춰 준다). 뒷부분까지 소문자로 견주면
+// 이미 나온 주소의 글자를 크게 작게 바꾸는 것만으로, 승인 없이 바깥에 정보를 실어 보낼 수 있다
 function normUrl(u) {
   try {
     const x = new URL(String(u).trim());
     x.hash = '';
-    return (x.origin + x.pathname.replace(/\/+$/, '') + x.search).toLowerCase();
+    return x.origin + x.pathname.replace(/\/$/, '') + x.search;
   } catch {
     return '';
   }

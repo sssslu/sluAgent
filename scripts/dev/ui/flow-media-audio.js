@@ -252,6 +252,7 @@
   await until(() => $('.now-run [data-act=stop]'), 6000);
   $('.now-run [data-act=stop]').click();
   const stopped = await until(() => /중지했습니다/.test(text($('.stage-now'))), 15000);
+  await until(() => /음악 만들기/.test(go().textContent) && !go().disabled, 5000);
   check('중지: 바로 멈추고 알려 준다', !!stopped && /음악 만들기/.test(go().textContent) && go().disabled === false, text($('.stage-now')));
   const before = (await window.api.media.outputs('audio', { limit: 1 })).total;
   await w(700); // 단추는 두 번 누르기를 막느라 0.6초 안의 누름을 듣지 않는다

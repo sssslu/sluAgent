@@ -19,7 +19,7 @@ export const engineOf = (id) => {
 };
 
 // 엔진 파일을 받는 단계
-export const ENGINE_PHASE = { download: '내려받는 중', verify: '받은 파일 확인 중', extract: '압축 푸는 중', check: '실행 확인 중' };
+export const ENGINE_PHASE = { download: '내려받는 중', offline: '연결이 끊겨 기다리는 중', verify: '받은 파일 확인 중', extract: '압축 푸는 중', check: '실행 확인 중 — 백신이 새 파일을 검사하면 몇 분 걸리기도 합니다', waiting: '받아 두었습니다. 지금 하는 답이 끝나면 바꿉니다' };
 
 // 엔진 이름(상태 표시용)
 export const ENGINE_NAME = { sd: 'stable-diffusion.cpp', audio: 'audio.cpp' };

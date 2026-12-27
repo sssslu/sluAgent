@@ -10,6 +10,7 @@ const sys32 = path.join(winDir, 'System32');
 
 const POWERSHELL = path.join(sys32, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const TASKKILL = path.join(sys32, 'taskkill.exe');
+const TASKLIST = path.join(sys32, 'tasklist.exe');
 const TAR = path.join(sys32, 'tar.exe');
 
 // 드라이브 글자로 시작하거나 네트워크 경로인 것만 믿는다('.' · 상대 경로 · '\폴더' 는 현재 위치에 따라 달라진다)
@@ -35,4 +36,4 @@ function findExe(name) {
   return null;
 }
 
-module.exports = { POWERSHELL, TASKKILL, TAR, findExe };
+module.exports = { POWERSHELL, TASKKILL, TASKLIST, TAR, findExe };

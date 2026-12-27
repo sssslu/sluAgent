@@ -10,11 +10,12 @@ const { execFile } = require('child_process');
 const paths = require('./paths');
 const pinned = require('./builds.json'); // 앱과 함께 시험한 빌드
 const hardware = require('../hardware');
-const { fetchFile, sha256File, renameRetry, sweep } = require('./fetchfile');
+const { fetchFile, sha256File, swapDir, sweep, checkSpace } = require('./fetchfile');
 const { abortError, cancelled } = require('../abort');
-const { writeFileAtomic } = require('../atomic');
+const { writeFileAtomic, readMark } = require('../atomic');
 const { TAR } = require('../sysbin');
-const { UA } = require('../useragent');
+const { journal } = require('../journal');
+const request = require('../request');
 
 const EXE = 'llama-server.exe';
 const OK = '.ok.json';
@@ -71,19 +72,26 @@ async function variant() {
 const buildDir = (v, spec = builds) => path.join(paths.buildsDir(), `${spec.tag}-${v}`);
 const totalBytes = (v, spec = builds) => spec.variants[v].files.reduce((s, f) => s + f.size, 0);
 // 실제로 내려받을 양(이미 있는 공용 런타임은 뺀다)
-const pendingBytes = (v, spec = builds) => spec.variants[v].files.filter((f) => !(f.shared && fs.existsSync(path.join(paths.cudartDir(), f.shared, OK)))).reduce((s, f) => s + f.size, 0);
+const pendingBytes = (v, spec = builds) => spec.variants[v].files.filter((f) => !(f.shared && sharedReady(f.shared))).reduce((s, f) => s + f.size, 0);
+// 공용 런타임(CUDA)이 온전한가. 백신이 그 가운데 하나를 지웠으면 다시 받아야 한다(예전 기록에는 파일 이름이 없다: 늘 있는 셋을 본다)
+const CUDA_DLLS = ['cublas64_12.dll', 'cublasLt64_12.dll', 'cudart64_12.dll'];
+function sharedReady(key) {
+  const dir = path.join(paths.cudartDir(), key);
+  const j = readMark(path.join(dir, OK));
+  return !!j && hasAll(dir, j.needs || CUDA_DLLS);
+}
 
+// 엔진이 뜨는 데 꼭 필요한 파일들(쓰지 않는 도구와 CPU 종류별 DLL 은 뺀다 — 백신이 그중 하나를 지워도 엔진은 돈다)
+const NEEDED = /^(ggml(-base|-cuda|-vulkan)?|llama(-common|-server-impl)?|mtmd|libomp.*|cu.*)\.dll$/i;
+const neededIn = (dir) => fs.readdirSync(dir).filter((n) => NEEDED.test(n));
+const hasAll = (dir, names) => names.every((n) => fs.existsSync(path.join(dir, n)));
 function readOk(dir) {
-  try {
-    const j = JSON.parse(fs.readFileSync(path.join(dir, OK), 'utf8'));
-    return j && fs.existsSync(path.join(dir, EXE)) ? j : null;
-  } catch {
-    return null;
-  }
+  const j = readMark(path.join(dir, OK));
+  return j && hasAll(dir, [EXE, ...(j.needs || [])]) ? j : null;
 }
 
 // { state: 'missing' | 'installing' | 'ready' | 'error', build, variant, label, exe, downloadBytes, percent?, phase?, error?,
-//   preferred, auto, variants: [{ id, label, downloadBytes, installed }], gpuMissing? }
+//   preferred, auto, variants: [{ id, label, downloadBytes, installed }], gpuMissing?, updating?(새 빌드를 받는 중), updateError? }
 async function status() {
   // 시험용: 이미 있는 실행 파일을 그대로 쓴다
   const custom = process.env.SLUAGENT_ENGINE_EXE;
@@ -110,7 +118,8 @@ async function status() {
   if (ok) {
     // GPU 용 엔진인데 엔진이 그래픽카드를 하나도 찾지 못했다(드라이버가 오래됐거나 맞지 않는 종류) — 모델이 CPU 로만 돈다
     const gpuMissing = v !== 'cpu' && Array.isArray(ok.devices) && ok.devices.length === 0 && ok.hwSig === hwSig(hw);
-    return { ...base, state: 'ready', exe: path.join(buildDir(v), EXE), version: ok.version || '', updating: !!installing, gpuMissing };
+    // updateError: 엔진 업데이트가 끝나지 않은 까닭(지금 엔진은 그대로 쓸 수 있다)
+    return { ...base, state: 'ready', exe: path.join(buildDir(v), EXE), version: ok.version || '', updating: !!installing, updateError: lastError || undefined, gpuMissing };
   }
   return { ...base, state: lastError ? 'error' : 'missing', error: lastError || undefined };
 }
@@ -164,7 +173,7 @@ async function devices() {
   if (!list) return known || [];
   devMemo = { key, list };
   // 이 파일이 깨지면 엔진을 설치하지 않은 것으로 보고 폴더를 지운다 — 반쯤 쓰인 파일이 남지 않게 쓴다
-  if (ok) await writeFileAtomic(path.join(dir, OK), JSON.stringify({ ...ok, devices: list, hwSig: sig })).catch(() => {});
+  if (ok && ok.tag) await writeFileAtomic(path.join(dir, OK), JSON.stringify({ ...ok, devices: list, hwSig: sig })).catch(() => {});
   return list;
 }
 
@@ -172,6 +181,28 @@ async function exe() {
   const st = await status();
   return st.state === 'ready' ? st.exe : null;
 }
+
+// 지금 엔진이 모르는 모델 구조들(names 가운데). 수십 GB 를 다 받은 뒤에야 "지원하지 않는 모델 형식"이라고 알게 되지 않게 미리 가려낸다.
+// 엔진은 아는 구조의 이름을 llama.dll 에 글자로 갖고 있다: 없으면 확실히 모르는 것이다(있다고 꼭 되는 것은 아니다). 알 수 없으면 빈 집합
+let archs = { exe: '', known: new Map() };
+async function unknownArchs(names) {
+  const file = await exe();
+  const none = new Set();
+  if (!file) return new Set(names.filter((n) => (builds.lacks || []).includes(n))); // 아직 받지 않았다: 곧 받을 빌드로 답한다(고정해 둔 빌드에만 적혀 있다)
+  if (archs.exe !== file) archs = { exe: file, known: new Map() };
+  const { known } = archs;
+  const ask = [...new Set(names)].filter((n) => n && !known.has(n));
+  if (ask.length) {
+    const dll = await fsp.readFile(path.join(path.dirname(file), 'llama.dll')).catch(() => null);
+    if (!dll) return none;
+    for (const n of ask) known.set(n, dll.includes(Buffer.from(n + '\0')));
+  }
+  return new Set(names.filter((n) => known.get(n) === false));
+}
+
+// 설치하다 만 폴더인가: 표시 파일이나 실행 파일이 "없을" 때만 그렇다. 있는데 잠깐 읽지 못한 것(백신 · 백업이 잡고 있음)을 만 것으로 보면
+// 멀쩡한 엔진(NVIDIA 용은 1.4GB)을 지운다
+const halfDone = (dir, exeName) => !fs.existsSync(path.join(dir, OK)) || !fs.existsSync(path.join(dir, exeName));
 
 // 설치하다 만 폴더를 치운다(앱 시작 때 한 번)
 async function cleanupStale() {
@@ -184,17 +215,71 @@ async function cleanupStale() {
   for (const e of entries) {
     if (!e.isDirectory() || e.name === '.download') continue;
     const dir = path.join(paths.buildsDir(), e.name);
-    if (e.name.startsWith('.tmp-') || !readOk(dir)) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    if (e.name.startsWith('.tmp-') || halfDone(dir, EXE)) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
+  // 같이 쓰는 CUDA 런타임을 바꾸다 만 것(swapDir) · 풀다 만 것
+  for (const n of await fsp.readdir(paths.cudartDir()).catch(() => [])) if (n.startsWith('.tmp-') || n.endsWith('.tmp')) await fsp.rm(path.join(paths.cudartDir(), n), { recursive: true, force: true }).catch(() => {});
 }
 
-async function extract(zip, dir, signal) {
+const AV_HINT = '백신이 지웠을 수 있습니다. 백신의 차단 · 격리 기록에서 허용한 뒤 다시 시도하세요.';
+// tar.exe 는 인자를 Windows 코드 페이지로 받는다: 거기에 없는 글자가 사용자 폴더 이름에 있으면 파일을 못 찾는다.
+// 풀 폴더에서 실행하고 상대 경로를 준다(사용자 이름이 인자에 들어가지 않게)
+//   list: 든 파일을 세어 돌려줄 것인가(목록을 따로 가진 꾸러미는 세지 않는다 — 수백 MB 를 한 번 더 푸는 셈이다)
+async function extract(zip, dir, signal, { list = true } = {}) {
   await fsp.mkdir(dir, { recursive: true });
   try {
-    await run(TAR, ['-xf', zip, '-C', dir], { timeout: 10 * 60000, signal });
+    await run(TAR, ['-xf', path.relative(dir, zip)], { timeout: 10 * 60000, signal, cwd: dir });
   } catch (e) {
     if (signal && signal.aborted) throw e;
+    if (!fs.existsSync(zip)) throw new Error(`받아서 확인까지 마친 파일(${path.basename(zip)})이 사라졌습니다. ${AV_HINT}`);
+    const st = await fsp.statfs(dir).catch(() => null);
+    if (st && Number(st.bavail) * Number(st.bsize) < 100e6) throw new Error('압축을 풀다가 디스크 공간이 부족해졌습니다. 공간을 비운 뒤 다시 시도하세요(다시 받지 않습니다).');
     throw new Error('압축을 풀지 못했습니다: ' + String(e.stderr || e.message).trim().slice(0, 300));
+  }
+  if (!list) return [];
+  // → 이 zip 에 든 꼭 필요한 파일들. 푼 폴더가 아니라 zip 에서 읽는다: 백신은 푸는 바로 그때 파일을 가져가므로, 남은 것만 적으면 빠진 줄 모른다
+  const { stdout } = await run(TAR, ['-tf', path.relative(dir, zip)], { signal, cwd: dir });
+  return stdout.split(/\r?\n/).map((n) => path.posix.basename(n)).filter((n) => NEEDED.test(n));
+}
+function mustHave(dir, names) {
+  const lost = names.find((n) => !fs.existsSync(path.join(dir, n)));
+  if (lost) throw new Error(`압축을 푼 파일(${lost})이 사라졌습니다. ${AV_HINT}`);
+  return names;
+}
+
+// 엔진이 바로 끝난 까닭을 종료 코드로 알려 준다
+const VC_DLLS = ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'];
+const VC = 'Microsoft Visual C++ 재배포 가능 패키지(x64)를 설치한 뒤 다시 시도하세요(aka.ms/vs/17/release/vc_redist.x64.exe)';
+function exitWhy(code) {
+  const hex = '0x' + (code >>> 0).toString(16);
+  if (code === 0xc0000135) {
+    const gone = VC_DLLS.filter((n) => !fs.existsSync(path.join(path.dirname(TAR), n)));
+    return gone.length ? `이 PC 에 ${gone.join(' · ')} 이 없습니다. ${VC}. (${hex})` : `엔진의 DLL 가운데 없는 것이 있습니다. ${AV_HINT} (${hex})`;
+  }
+  if (code === 0xc0000139 || code === 0xc0000005) return `이 PC 의 Visual C++ 런타임이 오래됐을 수 있습니다. ${VC}. (${hex})`;
+  if (code === 0xc000001d) return `이 PC 의 CPU 가 지원하지 않는 명령을 씁니다. (${hex})`;
+  return `종료 코드 ${code > 255 ? hex : code}`;
+}
+
+// 방금 푼 엔진을 처음 띄워 본다. 백신이 새 파일을 검사하는 동안에는 실행이 막히거나 오래 걸린다: 풀어 둔 것을 버리지 않고 그 자리에서 기다린다
+const FIRST_RUN_MS = 5 * 60000;
+async function firstRun(file, args, { cwd, signal, env } = {}) {
+  const t0 = Date.now();
+  for (;;) {
+    const r = await new Promise((resolve) => {
+      const done = (err, stdout, stderr) => resolve({ err, out: String(stdout || '') + String(stderr || '') });
+      try {
+        execFile(file, args, { cwd, env, signal, timeout: FIRST_RUN_MS, windowsHide: true, maxBuffer: 8 << 20 }, done);
+      } catch (e) {
+        done(e); // EBUSY · EPERM · UNKNOWN 은 콜백이 아니라 그 자리에서 던져진다
+      }
+    });
+    if (signal && signal.aborted) throw abortError();
+    if (!r.err) return { code: 0, out: r.out };
+    if (typeof r.err.code === 'number') return { code: r.err.code, out: r.out };
+    if (r.err.killed) throw new Error('엔진이 5분 안에 뜨지 않았습니다. 백신이 새 파일을 검사하는 중일 수 있습니다. 잠시 뒤에 다시 시도하세요.');
+    if (!/^(EBUSY|EPERM|EACCES|UNKNOWN)$/.test(r.err.code) || Date.now() - t0 > 60000) throw new Error(`엔진을 실행하지 못했습니다 (${r.err.code}). ${AV_HINT.replace('지웠을', '막았을')}`);
+    await new Promise((res) => setTimeout(res, 1500));
   }
 }
 
@@ -218,6 +303,19 @@ async function linkOrCopy(src, dest) {
   }
 }
 
+// 받을 zip 과 푼 파일이 함께 들어갈 자리가 있는가(zip 은 설치가 끝날 때까지 남는다). 업데이트로 받는 빌드는 푼 크기를 몰라 어림한다
+const unpackedSize = (f) => f.unpacked || f.size * (f.shared ? 1.5 : f.size > 1e8 ? 2.4 : 3);
+async function checkRoom(root, dl, files) {
+  const have = (f) => {
+    try {
+      return fs.statSync(path.join(dl, f.name)).size === f.size;
+    } catch {
+      return false;
+    }
+  };
+  await checkSpace(root, files.flatMap((f) => [{ dest: path.join(dl, f.name), size: have(f) ? 0 : f.size }, { dest: path.join(root, f.name + '.files'), size: unpackedSize(f) }]), 200e6);
+}
+
 //   target: 설치할 빌드 명세(없으면 지금 쓰는 것)
 async function doInstall(signal, report, target = builds) {
   const v = await variant();
@@ -229,20 +327,21 @@ async function doInstall(signal, report, target = builds) {
   const final = buildDir(v, target);
   let base = 0; // 앞 파일들까지 끝낸 바이트
   const tell = (phase, file, completed) => report({ phase, file, completed: base + completed, total, percent: total ? ((base + completed) / total) * 100 : 0 });
-  // 이미 받아서 실행까지 확인해 둔 빌드면 다시 받지 않는다. 업데이트를 받아 두고도 응답을 만드는 중이라 바꾸지 못했을 때
-  // "다시 누르면 다시 받지 않는다"고 안내하는데, 예전에는 받은 zip 을 지운 뒤라 처음부터 다시 받았다. 되돌렸다가 다시 올릴 때도 같다.
+  // 이미 받아서 실행까지 확인해 둔 빌드면 다시 받지 않는다(받아 두고 바꾸기 전에 앱을 껐을 때, 되돌렸다가 다시 올릴 때)
   const installed = readOk(final);
   if (installed) {
     tell('check', EXE, total);
     return { build: target.tag, variant: v, version: installed.version || '' };
   }
+  await checkRoom(paths.buildsDir(), dl, spec.files.filter((f) => !(f.shared && sharedReady(f.shared))));
   const fresh = []; // 이번에 새로 놓은 공용 런타임
+  let needs = [];
   try {
     await fsp.mkdir(tmp, { recursive: true });
     for (const f of spec.files) {
       const sharedDir = f.shared ? path.join(paths.cudartDir(), f.shared) : null;
       // 공용 런타임이 이미 있으면 다시 받지 않는다
-      if (sharedDir && fs.existsSync(path.join(sharedDir, OK))) {
+      if (sharedDir && sharedReady(f.shared)) {
         base += f.size;
         continue;
       }
@@ -253,24 +352,23 @@ async function doInstall(signal, report, target = builds) {
         have = (await fsp.stat(zip)).size === f.size && (await sha256File(zip, (n) => tell('verify', f.name, n), signal)) === f.sha256;
       } catch {}
       if (!have) {
-        await fetchFile({ url: f.url || target.base + f.name, dest: zip, size: f.size, sha256: f.sha256, signal, onProgress: (p) => tell(p.phase, f.name, p.phase === 'download' ? p.completed : f.size) });
+        await fetchFile({ url: f.url || target.base + f.name, dest: zip, size: f.size, sha256: f.sha256, signal, onProgress: (p) => tell(p.phase, f.name, p.phase === 'verify' ? f.size : p.completed) });
       }
       tell('extract', f.name, f.size);
       if (sharedDir) {
         const stage = sharedDir + '.tmp';
-        await fsp.rm(stage, { recursive: true, force: true });
-        await extract(zip, stage, signal);
-        await fsp.writeFile(path.join(stage, OK), JSON.stringify({ version: f.shared, from: f.name, installedAt: Date.now() }), 'utf8');
-        await fsp.rm(sharedDir, { recursive: true, force: true });
-        await renameRetry(stage, sharedDir);
+        await sweep([stage]);
+        const got = mustHave(stage, await extract(zip, stage, signal));
+        await fsp.writeFile(path.join(stage, OK), JSON.stringify({ version: f.shared, from: f.name, installedAt: Date.now(), needs: got }), 'utf8');
+        await swapDir(stage, sharedDir, { signal });
         fresh.push(sharedDir);
       } else {
-        await extract(zip, tmp, signal);
+        needs = needs.concat(await extract(zip, tmp, signal));
       }
       base += f.size;
     }
     const root = await findExeDir(tmp);
-    if (!root) throw new Error('받은 파일에 llama-server.exe 가 없습니다.');
+    if (!root) throw new Error(`압축을 푼 폴더에 ${EXE} 가 없습니다. ${AV_HINT}`);
     // 공용 런타임 DLL 을 실행 파일 옆에 연결한다
     for (const f of spec.files.filter((x) => x.shared)) {
       const sharedDir = path.join(paths.cudartDir(), f.shared);
@@ -281,14 +379,9 @@ async function doInstall(signal, report, target = builds) {
     }
     // 실제로 실행되는지 확인
     tell('check', EXE, 0);
-    let version = '';
-    try {
-      const r = await run(path.join(root, EXE), ['--version'], { timeout: 30000, cwd: root, signal });
-      version = ((r.stdout + r.stderr).match(/version:\s*(.+)/) || [])[1] || '';
-    } catch (e) {
-      if (signal && signal.aborted) throw e;
-      throw new Error('엔진이 실행되지 않습니다: ' + String(e.stderr || e.message).trim().slice(0, 300));
-    }
+    const first = await firstRun(path.join(root, EXE), ['--version'], { cwd: root, signal });
+    if (first.code !== 0) throw new Error('엔진이 실행되지 않습니다: ' + (exitWhy(first.code) + ' ' + first.out.trim().slice(0, 200)).trim());
+    const version = (first.out.match(/version:\s*(.+)/) || [])[1] || '';
     // GPU 용 엔진이면 그래픽카드를 실제로 찾는지도 알아 둔다(못 찾으면 화면에서 알린다)
     const ok = { tag: target.tag, variant: v, version: version.trim(), installedAt: Date.now() };
     if (v !== 'cpu') {
@@ -296,12 +389,12 @@ async function doInstall(signal, report, target = builds) {
       if (signal && signal.aborted) throw abortError();
       if (devs) Object.assign(ok, { devices: devs, hwSig: hwSig(await hardware.detect()) });
     }
+    ok.needs = mustHave(root, [...new Set([...needs, ...neededIn(root)])]);
     await fsp.writeFile(path.join(root, OK), JSON.stringify(ok), 'utf8');
     devMemo = null;
-    await fsp.rm(final, { recursive: true, force: true });
-    await renameRetry(root, final);
-    if (root !== tmp) await fsp.rm(tmp, { recursive: true, force: true });
-    await fsp.rm(dl, { recursive: true, force: true }).catch(() => {});
+    await swapDir(root, final, { signal });
+    if (root !== tmp) await sweep([tmp]);
+    await sweep([dl]); // 남으면 수백 MB 의 zip 이 그대로 있게 된다
     return { build: target.tag, variant: v, version: version.trim() };
   } catch (e) {
     const half = spec.files.filter((f) => f.shared).map((f) => path.join(paths.cudartDir(), f.shared) + '.tmp'); // 풀다 만 것
@@ -310,6 +403,8 @@ async function doInstall(signal, report, target = builds) {
     throw e;
   }
 }
+
+const note = (text) => journal(path.join(paths.logsDir(), 'install.log'), text);
 
 // 설치 시작(이미 진행 중이면 그 작업에 붙는다). onProgress({ phase, file, completed, total, percent })
 //   spec: 다른 빌드를 받아 둘 때(엔진 업데이트). 받기만 하고, 쓰기 시작하는 것은 useSpec 이다.
@@ -326,8 +421,15 @@ function install({ onProgress, signal, spec } = {}) {
     },
     target
   )
+    .then((r) => {
+      note(`${r.build} (${r.variant}) 을 설치했다`);
+      return r;
+    })
     .catch((e) => {
-      if (e.name !== 'AbortError' && !(signal && signal.aborted)) lastError = String(e.message || e);
+      if (e.name !== 'AbortError' && !(signal && signal.aborted)) {
+        lastError = String(e.message || e);
+        note(`${target.tag} 을 설치하지 못했다(${job.progress.phase}): ${lastError}`);
+      }
       throw e;
     })
     .finally(() => {
@@ -383,15 +485,12 @@ function specFromRelease(rel) {
 }
 
 async function getRelease(url, asText = false) {
-  let res;
   try {
-    res = await fetch(url, { headers: { 'User-Agent': UA, Accept: asText ? '*/*' : 'application/vnd.github+json' }, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+    return asText ? (await request.getText(url, { accept: '*/*' })).slice(0, 200) : await request.getJson(url, { accept: 'application/vnd.github+json' });
   } catch (e) {
-    throw new Error('업데이트 정보를 받지 못했습니다: ' + ((e.cause && e.cause.code) || e.message));
+    if (e.status === 403 || e.status === 429) throw new Error(`GitHub 가 요청을 잠시 막았습니다(요청이 너무 많음). ${e.wait ? request.span(e.wait) + ' 뒤에' : '나중에'} 다시 확인하세요.`);
+    throw new Error('업데이트 정보를 받지 못했습니다: ' + e.message);
   }
-  if (res.status === 403 || res.status === 429) throw new Error('GitHub 가 요청을 잠시 막았습니다(요청이 너무 많음). 나중에 다시 확인하세요.');
-  if (!res.ok) throw new Error(`업데이트 정보를 받지 못했습니다 (HTTP ${res.status})`);
-  return asText ? (await res.text()).slice(0, 200) : res.json();
 }
 
 // llama.cpp 의 릴리스 구조(2026-12-03 확인):
@@ -453,6 +552,12 @@ async function prune({ olderOnly = false } = {}) {
 module.exports = {
   findExeDir,
   linkOrCopy,
+  extract,
+  firstRun,
+  exitWhy,
+  halfDone,
+  checkRoom,
+  unknownArchs,
   status,
   exe,
   install,

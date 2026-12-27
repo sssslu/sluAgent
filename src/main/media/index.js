@@ -22,8 +22,9 @@ const loras = require('./loras');
 const adopt = require('./adopt');
 const { writeZip } = require('./zip');
 const hardware = require('../hardware');
-const { cancel: cancelPull } = require('../abort');
+const { cancel: cancelPull, cancelled: discarded } = require('../abort');
 const { sha256File } = require('../engine/fetchfile');
+const { again } = require('../again');
 const MediaFit = require('../../shared/mediafit');
 
 let send = () => {};
@@ -52,6 +53,7 @@ function init(opts = {}) {
       busy: () => chatting() || engine.busy(),
       release: async () => {
         for (const m of await engine.loaded()) await engine.unload(m.name);
+        await engine.released?.(); // 내리는 중이던 것이 그래픽카드 메모리를 다 돌려줄 때까지
       },
     });
     if (engine.addProcs) engine.addProcs({ names: ['sd-server*', 'audiocpp_server*'], pids: () => proc.pids() });
@@ -84,12 +86,15 @@ function init(opts = {}) {
 
 // 이 모델의 파일을 전부 합친 것이 그래픽카드 메모리에 한꺼번에 들어가지 않는가.
 // 그러면 엔진을 "쓸 때만 그래픽카드에 올리는" 방식으로 띄운다(sd.js 의 ensure). 그래픽카드 없이 도는 빌드에서는 뜻이 없다.
-async function lowVram(m) {
+async function lowVram(m, p = {}) {
   const st = await runtime.status('sd');
   if (st.variant === 'cpu' || st.variant === 'custom') return false;
   const budget = hardware.budgetFor(await hardware.detect(), st.variant);
   const bytes = (m.files || []).reduce((n, f) => n + (f.size || 0), 0);
-  return needsOffload({ variant: st.variant, budget, bytes, work: MediaFit.workBytes(catalog.item(m.family) || { kind: m.kind }) });
+  const it = catalog.item(m.family) || { kind: m.kind };
+  // 기본 크기보다 크게 부탁했으면 그 크기로 셈한다. 작아도 덜 잡지는 않는다(셈에 없는 영상 길이가 길 수 있다)
+  const asked = p.width && p.height ? MediaFit.workBytes({ ...it, defaults: { ...it.defaults, width: p.width, height: p.height } }) : 0;
+  return needsOffload({ variant: st.variant, budget, bytes, work: Math.max(MediaFit.workBytes(it), asked) });
 }
 // bytes: 모델 파일을 전부 합친 크기, work: 만드는 동안 더 쓰는 메모리
 function needsOffload({ variant, budget, bytes, work }) {
@@ -129,7 +134,7 @@ function installEngine(id, { force = false } = {}) {
       },
     })
     .then(() => send('media:engine', { id, phase: 'done', percent: 100 }))
-    .catch((e) => send('media:engine', { id, phase: 'error', cancelled: ctrl.signal.aborted, error: String((e && e.message) || e) }))
+    .catch((e) => send('media:engine', { id, phase: 'error', cancelled: ctrl.signal.aborted, kept: ctrl.signal.aborted && !discarded(ctrl.signal), error: String((e && e.message) || e) }))
     .finally(() => {
       engineJobs.delete(id);
       send('media:changed', { engines: true });
@@ -184,21 +189,24 @@ const withAudio = (data) => ({ ...data, items: [...data.items, ...audiocatalog.i
 async function getCatalog() {
   const data = catalog.cached();
   const stale = catalog.isStale(data);
-  if (stale) refreshCatalog().catch(() => {});
+  if (stale) listing.run({ auto: true }).catch(() => {});
   return { data: withAudio(data), stale };
 }
 
-async function refreshCatalog() {
-  send('media:catalog', { loading: true });
-  try {
-    const data = withAudio(await catalog.refresh({ log: (m) => send('media:catalog', { loading: true, message: m }) }));
-    send('media:catalog', { loading: false, data });
-    return data;
-  } catch (e) {
-    send('media:catalog', { loading: false, error: String((e && e.message) || e) });
-    throw e;
-  }
-}
+const listing = again(
+  async ({ auto }) => {
+    send('media:catalog', { loading: true, auto });
+    try {
+      const data = withAudio(await catalog.refresh({ log: (m) => send('media:catalog', { loading: true, auto, message: m }) }));
+      send('media:catalog', { loading: false, data });
+      return data;
+    } catch (e) {
+      send('media:catalog', { loading: false, error: String((e && e.message) || e) });
+      throw e;
+    }
+  },
+  { partial: catalog.partial, waits: [30, 60, 180] }
+);
 
 // ---------- 설치된 모델 ----------
 const models = (kind) => store.list(kind);
@@ -222,9 +230,10 @@ function installModel(itemId, quant, { local = null } = {}) {
     .run(
       plan,
       (ev) => {
+        const moved = ev.phase !== p.state.phase;
         Object.assign(p.state, { phase: ev.phase, file: ev.file, percent: ev.percent, completed: ev.completed, total: ev.total, index: ev.index, count: ev.count, waiting: !!ev.waiting });
         const now = Date.now();
-        if (now - lastSent > 200) {
+        if (moved || now - lastSent > 200) {
           lastSent = now;
           send('media:pull', pullState(p));
         }
@@ -236,13 +245,24 @@ function installModel(itemId, quant, { local = null } = {}) {
       pulls.delete(plan.id);
       send('media:pull', { ...pullState(p), phase: 'done', percent: 100, done: true, ok: true });
     })
-    .catch((e) => {
+    .catch(async (e) => {
       pulls.delete(plan.id);
       const cancelled = p.ctrl.signal.aborted;
-      send('media:pull', { ...pullState(p), done: true, ok: false, cancelled, error: cancelled ? '취소됨' : String((e && e.message) || e) });
+      const left = cancelled ? 0 : await install.leftover(plan, wantedRels(plan.engine)).catch(() => 0); // 실패했으면 받던 것이 남는다(이어받는다)
+      if (left) failedPlans.set(plan.id, plan);
+      send('media:pull', { ...pullState(p), done: true, ok: false, cancelled, kept: cancelled && !discarded(p.ctrl.signal), error: cancelled ? '취소됨' : String((e && e.message) || e), left });
     })
     .finally(() => send('media:changed', { models: true }));
   return pullState(p);
+}
+
+// 실패한 설치가 남긴 파일을 지운다
+const failedPlans = new Map(); // 모델 id → 그때의 계획
+async function dropLeftover(id) {
+  const plan = failedPlans.get(id);
+  if (!plan || pulls.has(id)) return;
+  await install.dropLeftover(plan, wantedRels(plan.engine));
+  failedPlans.delete(id);
 }
 
 function cancelInstall(id) {
@@ -258,7 +278,7 @@ const downloading = () => pulls.size > 0 || engineJobs.size > 0 || !!loraPull;
 async function removeModel(id) {
   if (queue.uses(id)) throw new Error('이 모델로 만드는 중이거나 대기열에 있어서 제거할 수 없습니다. 만들기 화면에서 먼저 중지하세요.');
   if (pulls.has(String(id))) throw new Error('이 모델의 파일을 받는 중입니다. 받기를 취소하거나 끝난 뒤에 제거하세요.');
-  const m = await store.get(String(id));
+  const m = await store.get(String(id), { sure: true });
   // 올라가 있을 수 있으니 엔진을 먼저 끈다(파일을 잡고 있으면 지워지지 않는다)
   if (m && m.engine === 'sd' && !sd.busy()) await sd.stop();
   if (m && m.engine === 'audio' && !audio.busy()) await audio.stop();
@@ -336,10 +356,13 @@ const idList = (v) => (Array.isArray(v) ? v : [v]).map(String);
 // 즐겨찾기 · 보관 · 휴지통 표시를 바꾼다 → 바꾼 수
 async function markOutputs(kind, ids, patch) {
   const list = idList(ids);
-  const n = await outputs.mark(String(kind), list, patch || {});
-  if (patch && patch.trashed) queue.forget(kind, list);
-  if (n) send('media:changed', { outputs: kind });
-  return n;
+  try {
+    return await outputs.mark(String(kind), list, patch || {});
+  } finally {
+    // 하나가 안 되었어도 나머지는 바뀌었다
+    if (patch && patch.trashed) queue.forget(kind, (await Promise.all(list.map((id) => outputs.get(String(kind), id)))).filter((r) => r && r.trashedAt).map((r) => r.id));
+    send('media:changed', { outputs: kind });
+  }
 }
 
 // 휴지통에 든 것을 완전히 지운다 → { removed: 지운 수, locked: 다른 프로그램이 쓰고 있어 지우지 못한 수 }
@@ -352,10 +375,11 @@ async function purgeOutputs(kind, ids) {
 
 // 고른 결과들의 파일(없어진 것은 뺀다)
 async function outputFiles(kind, ids) {
+  const names = new Set(await fsp.readdir(paths.outputsDir(String(kind))).catch(() => [])); // 파일마다 있는지 물으면 수천 장에 수십 초가 걸린다
   const out = [];
   for (const id of idList(ids)) {
     const r = await outputs.get(String(kind), id);
-    if (r && fs.existsSync(outputs.fileOf(r))) out.push({ rec: r, file: outputs.fileOf(r) });
+    if (r && names.has(r.file)) out.push({ rec: r, file: outputs.fileOf(r) });
   }
   if (!out.length) throw new Error('파일을 찾을 수 없습니다.');
   return out;
@@ -409,6 +433,7 @@ async function adoptRun(keys) {
 }
 
 async function shutdown() {
+  listing.stop();
   if (loraPull) loraPull.ctrl.abort();
   for (const c of engineJobs.values()) c.abort();
   for (const p of pulls.values()) p.ctrl.abort();
@@ -435,10 +460,11 @@ module.exports = {
   installEngine,
   cancelEngine,
   getCatalog,
-  refreshCatalog,
+  refreshCatalog: () => listing.run(),
   models,
   installModel,
   cancelInstall,
+  dropLeftover,
   installs,
   downloading,
   removeModel,

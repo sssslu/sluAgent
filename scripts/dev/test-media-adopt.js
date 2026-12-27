@@ -11,6 +11,8 @@ const { fakeHF, sha256, runner } = require('./media-fakes');
 const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'media-adopt-test-' + Date.now());
 fs.mkdirSync(path.join(tmp, 'user'), { recursive: true });
 process.env.SLUAGENT_HOME = path.join(tmp, 'home');
+process.env.OLLAMA_MODELS = path.join(tmp, 'none');
+process.env.SLUAGENT_ENGINE_VARIANT = 'cpu'; // 이 PC 의 그래픽카드를 알아보지 않는다
 for (const k of ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']) delete process.env[k];
 
 const rnd = (n) => crypto.randomBytes(n);
@@ -149,6 +151,34 @@ const DIR = path.join(tmp, 'other');
     assert.deepStrictEqual([lastPull().ok, await store.get('sd/chroma/Q4_0')], [false, null]);
     assert.match(lastPull().error, /다릅니다: c-Q4_0\.gguf/);
     assert.ok(!downloads(hf).includes('c-Q4_0.gguf'), '묻지 않고 새로 받았다');
+  });
+
+  await T.test('딸린 파일이 이미 설치돼 있으면 인터넷 없이도 가져온다', async () => {
+    const f = put('offline/c-Q4_0.gguf', got('own/chroma', 'c-Q4_0.gguf'));
+    process.env.SLUAGENT_HF_BASE = 'http://127.0.0.1:9'; // 인터넷이 끊겼다
+    try {
+      const r = await media.adoptScan(path.dirname(f));
+      assert.deepStrictEqual(r.items.map((i) => [i.key, i.download, i.parts.map((p) => p.state)]), [['model|sd/chroma/Q4_0', 0, ['found', 'have', 'have']]]);
+      await media.adoptRun(['model|sd/chroma/Q4_0']);
+      await settled();
+      assert.deepStrictEqual([lastPull().ok, lastPull().error], [true, undefined]);
+      const m = (await media.models('image')).find((x) => x.id === 'sd/chroma/Q4_0');
+      assert.deepStrictEqual([m.broken, m.files.map((x) => x.size)], [false, [60000, 50000, 20000]]);
+    } finally {
+      process.env.SLUAGENT_HF_BASE = hf.base;
+      await media.removeModel('sd/chroma/Q4_0');
+    }
+  });
+
+  await T.test('찾은 뒤에 그 파일이 없어졌으면(그사이 지웠다) 그것만 받는다', async () => {
+    const f = put('soon-gone/c-Q4_0.gguf', got('own/chroma', 'c-Q4_0.gguf'));
+    await media.adoptScan(path.dirname(f));
+    fs.rmSync(f);
+    hf.hits.clear();
+    await media.adoptRun(['model|sd/chroma/Q4_0']);
+    await settled();
+    assert.deepStrictEqual([lastPull().ok, lastPull().error, downloads(hf)], [true, undefined, ['c-Q4_0.gguf']]);
+    await media.removeModel('sd/chroma/Q4_0');
   });
 
   await T.test('빠른 미리보기: 파일이 있으면 단계 · CFG 를 맞추고 LoRA 를 얹는다, 없으면 알린다', async () => {

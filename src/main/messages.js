@@ -4,6 +4,7 @@
 //   { role: 'assistant', content, toolCalls: [{ id, name, args }] }
 //   { role: 'tool', name, callId, content }
 // 백엔드별 요청 형식으로 바꾸는 일은 각 백엔드가 한다.
+const { omitted } = require('./tools');
 
 // 도구를 쓰는 대화의 시스템 프롬프트. mode = { files: 파일·명령 도구, web: 웹 도구, webFull: 웹 전체 검색 }
 function toolPrompt(mode, cwd) {
@@ -100,18 +101,37 @@ function shrinkFiles(lengths, cap, promptTokens, ctx, allChars, mediaTokens = 0)
 }
 
 // 오래된 도구 결과는 컨텍스트를 아끼려고 줄여서 보낸다.
-//   keepRecent: 줄이지 않고 그대로 두는 최근 도구 결과 수, trimTo: 줄일 때 남기는 글자 수,
+//   keepRecent: 줄이지 않고 그대로 두는 최근 도구 결과 수(적어도 이만큼. exact 면 꼭 이만큼), trimTo: 줄일 때 남기는 글자 수,
 //   recentTo: 최근 것도 이 길이로 자른다(0 = 자르지 않음)
 //   texts · fileCap: 붙인 파일의 글(userParts), lastMediaOnly: 그림은 가장 최근에 붙인 것만 보낸다
-function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500, recentTo = 0, texts = null, fileCap = 0, lastMediaOnly = false } = {}) {
+//   keepCalls: 이 수보다 오래된 도구 호출은 결과와 함께 통째로 뺀다(마지막 수단)
+// 오래된 호출에 든 긴 글(예전에 쓴 파일의 내용 등)도 결과처럼 줄인다. 그대로 두면 파일 몇 개를 쓴 대화는 무엇을 보내도 계속 넘친다.
+const shortArgs = (args, n) => Object.fromEntries(Object.entries(args || {}).map(([k, v]) => [k, typeof v === 'string' && v.length > n ? omitted(v.length) : v]));
+
+function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500, recentTo = 0, texts = null, fileCap = 0, lastMediaOnly = false, keepCalls = Infinity, exact = false } = {}) {
   const out = [];
   const sys = [mode.files || mode.web ? toolPrompt(mode, s.agent.cwd) : '', (s.system || '').trim()].filter(Boolean).join('\n\n');
   if (sys) out.push({ role: 'system', content: sys });
   const toolIdx = [];
   s.messages.forEach((m, i) => m.role === 'tool' && toolIdx.push(i));
-  const recent = new Set(keepRecent > 0 ? toolIdx.slice(-keepRecent) : []);
+  // 줄이는 자리는 keepRecent 개마다 한 번씩만 옮긴다. 도구를 쓸 때마다 하나씩 옮기면 보낼 글의 앞부분이 매번 달라져서,
+  // 엔진이 이미 읽어 둔 것을 쓰지 못하고 거의 전부를 다시 읽는다.
+  const old = Math.max(0, toolIdx.length - keepRecent);
+  const cutAt = exact || !keepRecent ? old : Math.floor(old / keepRecent) * keepRecent;
+  const recent = new Set(toolIdx.slice(cutAt));
+  const idAt = (i) => s.messages[i].callId;
+  const answered = new Set(toolIdx.map(idAt));
+  const keptCalls = new Set([...recent].map(idAt));
+  const gone = new Set(toolIdx.slice(0, Math.max(0, toolIdx.length - keepCalls)).map(idAt));
+  // 결과가 저장되지 않은 호출(승인을 기다리다 PC 가 다시 시작됨 등)에는 빈 결과를 붙인다: 짝이 없으면 순서를 보는 템플릿이 거절한다
+  let open = [];
+  const closeOpen = () => {
+    for (const c of open) out.push({ role: 'tool', name: c.name, callId: c.id, content: '(no result: the app was closed before this finished)' });
+    open = [];
+  };
   const lastMedia = s.messages.reduce((at, m, i) => ((m.attachments || []).some((a) => a.kind !== 'file') ? i : at), -1);
   s.messages.forEach((m, i) => {
+    if (m.role !== 'tool') closeOpen();
     if (m.role === 'user') {
       // 사용자 메시지가 잇달아 오면 하나로 합친다. 답 없이 끝난 차례(모델을 올리다 실패, 생각 중에 중지 등) 뒤에 다시 보내면
       // 저장된 대화에 사용자 메시지가 두 개 이어지는데, 역할이 번갈아 나와야 하는 템플릿(Gemma 등)은 이런 요청을 거절한다.
@@ -128,15 +148,21 @@ function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500, recentTo = 0, t
       if (last && last.role === 'tool') out.push({ role: 'assistant', content: '(The user stopped this turn before an answer was written.)', toolCalls: [] });
       out.push({ role: 'user', content: u.content, ...(u.media.length ? { media: u.media } : {}) });
     } else if (m.role === 'assistant') {
-      const calls = (m.toolCalls || []).map((c) => ({ id: c.id, name: c.name, args: c.args || {} }));
-      if (m.content || calls.length) out.push({ role: 'assistant', content: m.content || '', toolCalls: calls });
+      const all = m.toolCalls || [];
+      const old = !all.some((c) => keptCalls.has(c.id));
+      const calls = all.filter((c) => !gone.has(c.id)).map((c) => ({ id: c.id, name: c.name, args: old ? shortArgs(c.args, trimTo) : c.args || {}, ...(c.engineId ? { engineId: c.engineId } : {}) }));
+      if (all.length && !calls.length) return; // 호출을 다 뺐으면 곁들인 말도 뺀다(답이 잇달아 나오면 순서를 보는 템플릿이 거절한다)
+      open = calls.filter((c) => !answered.has(c.id));
+      if (m.content || calls.length) out.push({ role: 'assistant', content: m.content || '', toolCalls: calls, ...(m.thinking ? { thinking: old ? '…' : m.thinking } : {}) }); // thinking 은 그것을 돌려받는 엔진(strata/chat.js)만 쓴다. 끝난 답의 것은 줄인다: 그대로 보내면 화면에 안 보이는 글로 컨텍스트가 찬다
     } else if (m.role === 'tool') {
+      if (gone.has(m.callId)) return;
       let content = String(m.content || '');
       if (!recent.has(i) && content.length > trimTo) content = content.slice(0, trimTo) + '\n… (이전 결과 일부 생략)';
       else if (recentTo > 0 && content.length > recentTo) content = content.slice(0, recentTo) + '\n… (대화가 컨텍스트를 넘쳐 결과의 앞부분만 보냄)';
       out.push({ role: 'tool', name: m.name, callId: m.callId, content });
     }
   });
+  closeOpen();
   return out;
 }
 

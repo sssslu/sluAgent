@@ -179,7 +179,7 @@ export function loraField({ get, set, highNoise = false }) {
       fileBtn.disabled = busy || !!pull;
       if (pull) {
         const pct = Math.min(100, pull.percent || 0);
-        const what = pull.phase === 'download' ? `받는 중 ${pct.toFixed(0)}%` + (pull.total ? ` · ${fmtBytes(pull.completed)} / ${fmtBytes(pull.total)}` : '') : pull.phase === 'verify' ? '받은 파일을 확인하는 중' : pull.phase === 'finalize' ? '마무리하는 중' : '저장소를 확인하는 중';
+        const what = pull.phase === 'download' ? `받는 중 ${pct.toFixed(0)}%` + (pull.total ? ` · ${fmtBytes(pull.completed)} / ${fmtBytes(pull.total)}` : '') : pull.phase === 'offline' ? `연결이 끊겨 기다리는 중 ${pct.toFixed(0)}%` : pull.phase === 'verify' ? '받은 파일을 확인하는 중' : pull.phase === 'finalize' ? '마무리하는 중' : '저장소를 확인하는 중';
         patch(
           pullBox,
           h('div', { class: 'lora-pull-row' }, h('div', { class: 'grow' }, h('div', { class: 'lora-pull-text' }, what), h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { width: pct + '%' } }))), h('button', { class: 'btn small', type: 'button', 'data-act': 'lora-hf-cancel', onClick: () => api.media.cancelLoraImport().catch(() => {}) }, '취소'))

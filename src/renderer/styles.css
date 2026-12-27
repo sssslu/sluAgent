@@ -3049,7 +3049,7 @@ body.has-update {
   background: var(--accent-bg);
   border-bottom: 1px solid var(--line-2);
   font-size: 13px;
-  z-index: 40;
+  z-index: 55; /* 대화창(50)이 떠 있어도 [나중에]를 누를 수 있게 */
 }
 #update-bar[hidden] {
   display: none;

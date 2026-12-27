@@ -4,7 +4,7 @@
 // 진짜 엔진을 띄워 본 것이 아니므로, 진짜 엔진으로 확인하기 전에는 "문서대로 만든 가짜"다.
 // 환경 변수:
 //   FAKE_AUDIO_MS     요청 하나에 걸리는 시간(기본 300)
-//   FAKE_AUDIO_FAIL   'oom'(메모리 부족으로 거절) · 'exit'(만드는 중에 프로세스가 끝남) · 'bad'(요청 거절)
+//   FAKE_AUDIO_FAIL   'oom'(메모리 부족으로 거절) · 'exit'(만드는 중에 프로세스가 끝남) · 'cut'(대답 없이 연결만 끊음) · 'bad'(요청 거절)
 //   FAKE_AUDIO_LOG    받은 요청을 한 줄씩 적을 파일(JSON) — 큰 소리 자료는 길이와 형식만 적는다
 const http = require('http');
 const fs = require('fs');
@@ -179,6 +179,7 @@ const server = http.createServer((req, res) => {
       const out = handle(body);
       if (out.status !== 200) return send(res, out.status, out.body);
       if (FAIL === 'exit') return setTimeout(() => process.exit(3), Math.min(WAIT, 150));
+      if (FAIL === 'cut') return req.socket.destroy();
       let gone = false;
       res.on('close', () => {
         if (!res.writableEnded) {

@@ -12,6 +12,7 @@ const { fakeHF, listen, runner } = require('./media-fakes');
 const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'media-catalog-test-' + Date.now());
 fs.mkdirSync(path.join(tmp, 'user'), { recursive: true });
 process.env.SLUAGENT_HOME = path.join(tmp, 'home');
+process.env.OLLAMA_MODELS = path.join(tmp, 'no-ollama');
 
 const fam = (id, kind, recipe, arena, more = {}) => ({ id, kind, name: id, license: 'apache-2.0', recipe, arena, main: { slot: 'diffusion_model', category: 'diffusion_models', repo: 'own/' + id, dir: '', match: '^m-(Q\\d\\w*)\\.gguf$' }, parts: [], ...more });
 const FAMILIES = [
@@ -34,6 +35,7 @@ require.cache[famPath] = { id: famPath, filename: famPath, loaded: true, exports
 const catalog = require('../../src/main/media/catalog');
 const arena = require('../../src/main/media/arena');
 const MF = require('../../src/shared/mediafacets');
+require('../../src/main/request')._test.WAITS.fill(20); // 다시 물어보기까지 쉬는 시간을 줄인다
 
 const REPOS = {};
 for (const f of FAMILIES) REPOS['own/' + f.id] = { files: { 'm-Q4_0.gguf': crypto.randomBytes(2000), 'm-Q8_0.gguf': crypto.randomBytes(4000) } };
@@ -162,6 +164,42 @@ const GB = 1e9;
     // 디스크에 적힌 것도 점수를 갖고 있다
     const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'user', 'media-catalog.json'), 'utf8'));
     assert.strictEqual(saved.items.find((i) => i.id === 'vid-i2v').score.rating, 1171);
+  });
+
+  await T.test('순위 자료를 일부라도 못 받은 목록은 하루가 아니라 30분 뒤에 다시 받는다', async () => {
+    const stale = (data, minutes) => catalog.isStale({ ...data, fetchedAt: Date.now() - minutes * 60000 });
+    failBoard = 'image_edit';
+    const one = await catalog.refresh();
+    failBoard = '';
+    failMode = true;
+    const none = await catalog.refresh();
+    failMode = false;
+    const all = await catalog.refresh();
+    // 순위 자료를 묻지 않기로 한 때(가짜 Hugging Face 만 쓰는 시험)는 못 받은 것이 아니다
+    delete process.env.SLUAGENT_ARENA_BASE;
+    const off = await catalog.refresh();
+    process.env.SLUAGENT_ARENA_BASE = arenaBase;
+    await catalog.refresh();
+    assert.deepStrictEqual([one, none, all, off].map((d) => [stale(d, 20), stale(d, 40), stale(d, 25 * 60)]), [[false, true, true], [false, true, true], [false, false, true], [false, false, true]]);
+    assert.deepStrictEqual([one, none, all, off].map(catalog.partial), [true, true, false, false]);
+  });
+
+  await T.test('저장소를 확인하는 중에 취소하면 바로 멈춘다(답하지 않는 서버를 30초씩 기다리지 않는다)', async () => {
+    const ctrl = new AbortController();
+    // own/b 의 정보만 답하고 나머지(own/a 의 정보, own/b 의 파일 목록)에는 답하지 않는 서버. 파일 목록까지 물어 오면 취소한다
+    const mute = http.createServer((req, res) => {
+      if (req.url === '/api/models/own/b') res.end('{}');
+      else if (req.url.includes('/tree/')) setTimeout(() => ctrl.abort(), 50);
+    });
+    await listen(mute);
+    process.env.SLUAGENT_HF_BASE = `http://127.0.0.1:${mute.address().port}`;
+    const look = catalog.lookup(ctrl.signal);
+    const ends = Promise.all([look.repo('own/a'), look.dir('own/b', 'gguf')].map((p) => p.then(() => '받았다', (e) => e.name)));
+    const got = await Promise.race([ends, new Promise((r) => setTimeout(r, 8000, '8초가 지나도 멈추지 않는다'))]);
+    process.env.SLUAGENT_HF_BASE = hf.base;
+    mute.close();
+    mute.closeAllConnections();
+    assert.deepStrictEqual(got, ['AbortError', 'AbortError']);
   });
 
   await T.test('저장소 하나가 잠깐 답하지 않으면 지난번에 확인한 파일 목록을 그대로 쓰고, 곧 다시 확인한다', async () => {

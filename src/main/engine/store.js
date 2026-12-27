@@ -10,7 +10,7 @@ const crypto = require('crypto');
 const paths = require('./paths');
 const gguf = require('./gguf');
 const caps = require('./caps');
-const { writeFileAtomic } = require('../atomic');
+const { writeFileAtomic, readSteady } = require('../atomic');
 const { renameRetry, copyFile } = require('./fetchfile');
 
 const MODEL_FILE = 'model.gguf';
@@ -43,7 +43,7 @@ async function readAll() {
   for (const d of dirs) {
     if (!d.isDirectory()) continue;
     try {
-      const m = JSON.parse(await fsp.readFile(path.join(paths.storeDir(), d.name, 'manifest.json'), 'utf8'));
+      const m = JSON.parse(await readSteady(path.join(paths.storeDir(), d.name, 'manifest.json')));
       if (m && m.name && idOf(m.name) === d.name) map.set(m.name, m);
     } catch {}
   }
@@ -269,6 +269,18 @@ async function walkFiles(dir, depth = 0) {
   return out;
 }
 
+// 바뀌지 않은 파일의 머리말은 다시 읽지 않는다(창을 다시 누를 때마다 훑는데, 어휘 수십만 개를 매번 읽느라 앱이 0.5~1초씩 멈칫했다)
+const described = new Map(); // blob 경로 → { size, mtimeMs, meta }
+function describeBlob(file, st) {
+  const k = described.get(file);
+  if (k && k.size === st.size && k.mtimeMs === st.mtimeMs) return k.meta;
+  const meta = describeFile(file);
+  const mine = { size: st.size, mtimeMs: st.mtimeMs, meta };
+  described.set(file, mine);
+  meta.catch(() => described.get(file) === mine && described.delete(file)); // 읽지 못한 것은 다음에 다시 읽는다
+  return meta;
+}
+
 // Ollama 저장소에서 가져올 수 있는 모델을 찾는다. 아무것도 바꾸지 않는다.
 async function scanOllama() {
   const root = paths.ollamaModels();
@@ -293,7 +305,7 @@ async function scanOllama() {
       item.size = st.size;
       item.blob = blob;
       item.sha256 = String(model[0].digest).replace(/^sha256:/, '');
-      const meta = await describeFile(blob); // GGUF 인지, 읽을 수 있는지
+      const meta = await describeBlob(blob, st); // GGUF 인지, 읽을 수 있는지
       item.parameterSize = meta.parameterSize;
       item.quantization = meta.quantization;
       // Modelfile 로 넣어 둔 시스템 프롬프트와 샘플링 값은 가져간다(템플릿과 stop 은 GGUF 것을 쓰므로 버린다)

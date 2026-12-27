@@ -14,8 +14,10 @@ function init(dir) {
   let text;
   try {
     text = fs.readFileSync(file, 'utf8');
-  } catch {
-    return; // 처음 실행: 파일이 아직 없다
+  } catch (e) {
+    // 파일이 없으면 처음 실행이다. 있는데 읽지 못했으면(다른 프로그램이 잡고 있음) 이번에는 기본값으로 돌되 그 파일을 덮어쓰지 않는다
+    if (e.code !== 'ENOENT') file = null;
+    return;
   }
   try {
     const j = JSON.parse(text.replace(/^\uFEFF/, ''));

@@ -7,4 +7,19 @@ const abortError = (text = '중지됨') => Object.assign(new Error(text), { name
 const cancel = (ctrl) => ctrl.abort(Object.assign(abortError('취소됨'), { discard: true }));
 const cancelled = (signal) => !!(signal && signal.aborted && signal.reason && signal.reason.discard);
 
-module.exports = { abortError, cancel, cancelled };
+// 쉬기. 도중에 멈추라고 하면(이미 멈추라고 했으면 바로) AbortError 로 끝난다
+const sleep = (ms, signal) =>
+  new Promise((resolve, reject) => {
+    if (signal && signal.aborted) return reject(abortError('취소됨'));
+    const stop = () => {
+      clearTimeout(t);
+      reject(abortError('취소됨'));
+    };
+    const t = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', stop);
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener('abort', stop, { once: true });
+  });
+
+module.exports = { abortError, cancel, cancelled, sleep };

@@ -111,13 +111,14 @@
 
     // 탭을 되살리는 사이에 나가기
     for (let i = 0; i < 3; i++) {
+      const had = savedTabs().length;
       btn('새 대화').click();
-      await w(150);
+      await until(() => savedTabs().length > had && $('.chat-empty', chat()));
       type('질문 ' + i);
       $('.send.primary', chat()).click();
       await w(100);
       await until(() => !chat().classList.contains('streaming'));
-      await w(60);
+      await w(650); // [새 대화]를 0.6초 안에 또 누른 것은 두 번 눌린 것으로 보고 듣지 않는다
     }
     const n = savedTabs().length;
     await home();

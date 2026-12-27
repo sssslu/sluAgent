@@ -1,10 +1,18 @@
-// 확인: 웹 도구(src/main/web.js) — 내부 주소 차단, 페이지 받기(압축 · 리다이렉트 · 크기 제한 · 시간 초과 · 중지), HTML → 글.
+// 확인: 웹 도구(src/main/web.js) — 내부 주소 차단, 페이지 받기(압축 · 리다이렉트 · 크기 제한 · 시간 초과 · 중지),
+//   검색 서비스에 닿지 않을 때, 이미 나온 주소인지 견주기, HTML → 글.
 //   node scripts/dev/test-web.js
 // 인터넷 접속 없음: 이 스크립트가 띄우는 로컬 서버만 쓴다(주소 검사는 시험용 옵션으로 끈다).
+const dns = require('dns');
 const http = require('http');
+const https = require('https');
+const os = require('os');
+const path = require('path');
 const zlib = require('zlib');
 const assert = require('assert');
+const { EventEmitter } = require('events');
+const { Readable } = require('stream');
 const { listen } = require('./media-fakes');
+process.env.SLUAGENT_HOME = process.env.OLLAMA_MODELS = path.join(os.tmpdir(), 'sluagent-web-test-home'); // 실제 앱 폴더를 보지 않게(만들지는 않는다)
 const web = require('../../src/main/web');
 const { get, isPrivateAddress, guardedLookup } = web._test;
 
@@ -108,6 +116,42 @@ const server = http.createServer((req, res) => {
   assert(/연결하지 못했습니다|시간 초과/.test(e.message), e.message);
   ok('시간 초과 · 중지 · 연결 실패를 알기 쉬운 말로 돌려준다');
   await new Promise((res) => server.close(res));
+
+  console.log('검색');
+  // 밖으로 나가는 길을 모두 바꿔 끼운다: 검색 서비스(fetch)는 닿지 않고, 위키백과(https)는 정해 둔 답을 준다
+  const real = { fetch: global.fetch, lookup: dns.promises.lookup, request: https.request };
+  const wiki = JSON.stringify({ query: { search: [{ title: '하나', snippet: '<span>첫</span> 문서' }, { title: '둘', snippet: '' }, { title: '셋', snippet: '' }] } });
+  dns.promises.lookup = async () => [{ address: '8.8.8.8', family: 4 }];
+  https.request = (u, o, cb) => {
+    assert.strictEqual(u.hostname, 'ko.wikipedia.org');
+    setImmediate(cb, Object.assign(Readable.from([Buffer.from(wiki)]), { statusCode: 200, headers: {}, complete: true }));
+    return Object.assign(new EventEmitter(), { end() {} });
+  };
+  try {
+    for (const [code, why] of [['ECONNRESET', '연결이 도중에 끊겼습니다(ECONNRESET)'], ['ENOTFOUND', '인터넷에 연결되어 있지 않습니다'], ['EACCES', '백신이나 방화벽이 연결을 막았습니다(EACCES)']]) {
+      global.fetch = () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code } }));
+      const found = await web.search('시험', { key: 'test-key' });
+      assert.strictEqual(found.note, `ollama.com 에 연결하지 못했습니다: ${why} → 위키백과만 검색했습니다.`);
+      assert.deepStrictEqual([found.engine, found.results.map((x) => x.title)], ['위키백과', ['하나', '둘', '셋']]);
+      assert(web.formatSearch(found).includes(`(위키백과)\n※ ${found.note}:`), web.formatSearch(found));
+    }
+    dns.promises.lookup = () => Promise.reject(Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }));
+    e = await fails(web.search('시험', { key: 'test-key' }));
+    assert.strictEqual(e.message, '주소를 찾을 수 없습니다: ko.wikipedia.org');
+  } finally {
+    global.fetch = real.fetch;
+    dns.promises.lookup = real.lookup;
+    https.request = real.request;
+  }
+  ok('검색 서비스에 닿지 않으면 까닭을 한국어로 적고("fetch failed" 가 아니라) 위키백과에서 찾는다');
+
+  console.log('이미 나온 주소인지 견주기');
+  // 이미 나온 주소는 승인 없이 연다. 뒷부분의 대소문자만 다른 주소를 같은 것으로 치면, 그 차이로 바깥에 정보를 실어 보낼 수 있다
+  const seen = web.normUrl('https://example.com/Docs/a?id=aBcD');
+  for (const u of ['https://example.com/docs/a?id=aBcD', 'https://example.com/Docs/A?id=aBcD', 'https://example.com/Docs/a?id=abcd', 'https://example.com/Docs/a?ID=aBcD', 'https://example.com/Docs/a', 'https://example.com/Docs/a//?id=aBcD', 'http://example.com/Docs/a?id=aBcD', 'https://example.com:8443/Docs/a?id=aBcD']) assert.notStrictEqual(web.normUrl(u), seen, u);
+  for (const u of ['HTTPS://Example.COM/Docs/a?id=aBcD', ' https://example.com:443/Docs/a?id=aBcD#part ', 'https://example.com/Docs/a/?id=aBcD']) assert.strictEqual(web.normUrl(u), seen, u);
+  assert.deepStrictEqual([web.normUrl('https://example.com'), web.normUrl('https://example.com/'), web.normUrl('주소가 아님')], ['https://example.com', 'https://example.com', '']);
+  ok('서버 이름만 대소문자를 가리지 않는다. 경로와 물음표 뒤는 한 글자만 달라도 다른 주소다');
 
   console.log('HTML → 글');
   const page =

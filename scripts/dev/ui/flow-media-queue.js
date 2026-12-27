@@ -76,7 +76,7 @@
     act('go').click(); // 두 번 누르기
     await until(() => $('.now-run'));
     ok('두 번 눌러도 한 번만 넣는다', (await queue()).waiting <= 11 && (await queue()).batches.length === 1, await queue());
-    await until(() => /[2-9]\/12장째/.test(text($('.now-batch'))));
+    await until(() => /[2-9]\/12장째/.test(text($('.now-batch'))) && /남은 시간/.test(text($('.now-batch'))));
     ok('여덟 장을 넘겨도 되고, 몇 번째인지 · 남은 시간을 알려 준다', /\d+\/12장째/.test(text($('.now-batch'))) && /남은 시간/.test(text($('.now-batch'))), text($('.now-batch')));
     ok('만드는 중에도 단추는 살아 있고, 누르면 대기열에 들어간다', text(act('go')) === '대기열에 넣기' && !act('go').disabled, text(act('go')));
     ok('한 장이 끝날 때마다 목록에 나온다', (await until(() => /a red apple/.test($('.gallery .thumb-open')?.title))) && $$('.now-run').length === 1);

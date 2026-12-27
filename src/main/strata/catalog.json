@@ -1,0 +1,174 @@
+{
+  "about": "함께 시험한 Strata 의 판(릴리스 v0.2.44: Control 0.1.96, 엔진 0.1.96). 파일마다 공식 릴리스 · 저장소의 크기와 sha256 을 고정해 둔다 — 비슷한 이름으로 악성 파일을 뿌리는 곳이 있어서, 여기 적힌 주소와 체크섬이 맞는 것만 받는다.",
+  "base": "https://github.com/Niko1221/Strata/releases/download/",
+  "control": {
+    "version": "0.1.96",
+    "name": "strata-control-0.1.96-windows-x86_64.zip",
+    "tag": "v0.2.44",
+    "size": 64210729,
+    "unpacked": 210831752,
+    "sha256": "cd2e3e106de2966cc3253ea78a8e2ef0875873ea7d688e53c040b566c0d47a21"
+  },
+  "engines": {
+    "nemochonk": {
+      "id": "strata-nemochonk",
+      "exe": "strata-nemochonk.exe",
+      "dir": "shapes/nemochonk/engine",
+      "version": "0.1.96",
+      "from": 80,
+      "packs": [
+        {
+          "key": "cuda13",
+          "folder": "0.1.96-windows-x86_64-cuda-cuda13",
+          "name": "strata-nemochonk-0.1.96-windows-x86_64-cuda-cuda13.tar.gz",
+          "tag": "v0.2.44",
+          "size": 571777219,
+          "unpacked": 718106036,
+          "sha256": "97d5c923ea4622ae5dffd6e83272dacf5746e925d7874911485164aff617aff5",
+          "manifest": "859bc01929cfb9306655a461656c68e495b89f7a4528419e48f41cdf7c16253a",
+          "driver": "580.65",
+          "archs": [ "sm_75", "sm_80", "sm_86", "sm_89", "sm_90", "sm_120", "compute_120" ]
+        },
+        {
+          "key": "cuda12",
+          "folder": "0.1.96-windows-x86_64-cuda-cuda12",
+          "name": "strata-nemochonk-0.1.96-windows-x86_64-cuda-cuda12.tar.gz",
+          "tag": "v0.2.44",
+          "size": 840550210,
+          "unpacked": 1187519381,
+          "sha256": "e4c47d1c78aadc3f14fb06a9b2a9f04107e49fcdf049f86623de9a3755669ad5",
+          "manifest": "6f80663e5f8d43e3b56bab5d5cb1c4dcf8e0a78289096f2b3c2e0c62e6e3d994",
+          "driver": "575.51",
+          "archs": [ "sm_61", "sm_70", "sm_75", "sm_80", "sm_86", "sm_89", "sm_90", "sm_120", "compute_120" ]
+        }
+      ]
+    }
+  },
+  "models": [
+    {
+      "id": "nemochonk-95b",
+      "name": "NemoChonk-Nano-95B-A7B",
+      "by": "Mistral AI",
+      "maker": "mistralai",
+      "about": "95B 가운데 그때그때 7B 만 쓰는 모델. 자주 쓰는 부분은 그래픽카드에, 나머지는 RAM 에 둡니다.",
+      "created": "2026-12-16",
+      "downloads": 325572,
+      "url": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "engine": "nemochonk",
+      "family": "nemochonk",
+      "paramsB": 95.2,
+      "ctx": 1048576,
+      "kvBytes": 10240,
+      "capabilities": [
+        "completion",
+        "tools",
+        "thinking"
+      ],
+      "thinkingToggle": false,
+      "license": {
+        "name": "Mistral 5 Ecosystem Open-Weight License",
+        "url": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md"
+      },
+      "sampling": {
+        "temperature": 1,
+        "top_p": 1,
+        "min_p": 0.05
+      },
+      "kit": [
+        { "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata", "revision": "d3b310494081437ae27c6617e733d733ce43a098", "path": "tokenizer/tekken.json", "size": 33528416, "sha256": "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c" },
+        { "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata", "revision": "d3b310494081437ae27c6617e733d733ce43a098", "path": "tokenizer/tokenizer.json", "size": 22176222, "sha256": "d1a79d6979bfe8037c6ef5cb42812ce9e0740261cdcdcd3e42e6e0d7d81547e3" },
+        { "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata", "revision": "d3b310494081437ae27c6617e733d733ce43a098", "path": "tokenizer/chat_template.jinja", "size": 3117, "sha256": "e4e23e1b23855c04f60e1b70371cf91e6d1f925e7e720b816a5df4ec5bcbf093" },
+        { "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata", "revision": "d3b310494081437ae27c6617e733d733ce43a098", "path": "tokenizer/generation_config.json", "size": 168, "sha256": "cb53cc295b30798eca63e152db641fd89ef51bc06908fb1d99327d1a90998906" }
+      ],
+      "vision": { "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata", "revision": "d3b310494081437ae27c6617e733d733ce43a098", "path": "NemoChonk-Nano-95B-A7B-Vision.strata", "size": 1742110720, "sha256": "61441ddcea8bba6e78495407f3e85ce6b2d04b9c15a16012b664d32c4b7259bf", "ram": 1.62 },
+      "builds": [
+        {
+          "quant": "IQ2_XXS",
+          "file": { "repo": "ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF", "revision": "e91443894077fb5c48c426c242fe05e277bf9137", "path": "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XXS.gguf", "size": 28141301344, "sha256": "b989bc6f1353aae89e4678e8c46031fb3d699c4a245674e8d875a4c1f46b7906" },
+          "trunk": 2.18,
+          "experts": 22.54,
+          "embd": 1.5,
+          "keeps": 95.8
+        },
+        {
+          "quant": "IQ2_S",
+          "file": { "repo": "ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF", "revision": "e91443894077fb5c48c426c242fe05e277bf9137", "path": "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_S.gguf", "size": 34051706464, "sha256": "b069ce9b8cccaf8d7fd03c632e9558d175b5d6b530da5990813cab950755816d" },
+          "trunk": 2.36,
+          "experts": 27.86,
+          "embd": 1.5,
+          "keeps": 98.7
+        },
+        {
+          "quant": "IQ3_XXS",
+          "file": { "repo": "ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF", "revision": "e91443894077fb5c48c426c242fe05e277bf9137", "path": "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_XXS.gguf", "size": 37009231456, "sha256": "2cf406d8e2e4d1ac09012c77a5e47a0933ff91d2a80b174dffa053b067285276" },
+          "trunk": 2.48,
+          "experts": 30.49,
+          "embd": 1.5,
+          "keeps": 99.8
+        },
+        {
+          "quant": "IQ3_S",
+          "file": { "repo": "ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF", "revision": "e91443894077fb5c48c426c242fe05e277bf9137", "path": "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf", "size": 39965122144, "sha256": "39f1a2f2c07d827973a198e65a7ede995d5e137cf6562e0012c11c0c21276409" },
+          "trunk": 2.56,
+          "experts": 33.16,
+          "embd": 1.5,
+          "keeps": 99.9
+        }
+      ]
+    },
+    {
+      "id": "nemochonk-95b-chips",
+      "name": "NemoChonk-Nano-95B-A7B-CHiPS-Abliterated",
+      "by": "Kujirachan",
+      "maker": "Kujirachan",
+      "about": "NemoChonk-Nano-95B 의 검열 해제 개조판.",
+      "created": "2026-12-22",
+      "uncensored": true,
+      "original": "NemoChonk-Nano-95B-A7B",
+      "url": "https://huggingface.co/Kujirachan/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-Strata",
+      "engine": "nemochonk",
+      "family": "nemochonk",
+      "paramsB": 95.2,
+      "ctx": 1048576,
+      "kvBytes": 10240,
+      "capabilities": [
+        "completion",
+        "tools",
+        "thinking"
+      ],
+      "thinkingToggle": false,
+      "license": {
+        "name": "Mistral 5 Ecosystem Open-Weight License",
+        "url": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md"
+      },
+      "sampling": {
+        "temperature": 1,
+        "top_p": 1,
+        "min_p": 0.05
+      },
+      "kit": [
+        { "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata", "revision": "d3b310494081437ae27c6617e733d733ce43a098", "path": "tokenizer/tekken.json", "size": 33528416, "sha256": "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c" },
+        { "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata", "revision": "d3b310494081437ae27c6617e733d733ce43a098", "path": "tokenizer/tokenizer.json", "size": 22176222, "sha256": "d1a79d6979bfe8037c6ef5cb42812ce9e0740261cdcdcd3e42e6e0d7d81547e3" },
+        { "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata", "revision": "d3b310494081437ae27c6617e733d733ce43a098", "path": "tokenizer/chat_template.jinja", "size": 3117, "sha256": "e4e23e1b23855c04f60e1b70371cf91e6d1f925e7e720b816a5df4ec5bcbf093" },
+        { "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata", "revision": "d3b310494081437ae27c6617e733d733ce43a098", "path": "tokenizer/generation_config.json", "size": 168, "sha256": "cb53cc295b30798eca63e152db641fd89ef51bc06908fb1d99327d1a90998906" }
+      ],
+      "vision": { "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata", "revision": "d3b310494081437ae27c6617e733d733ce43a098", "path": "NemoChonk-Nano-95B-A7B-Vision.strata", "size": 1742110720, "sha256": "61441ddcea8bba6e78495407f3e85ce6b2d04b9c15a16012b664d32c4b7259bf", "ram": 1.62 },
+      "builds": [
+        {
+          "quant": "Compact",
+          "file": { "repo": "Kujirachan/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-Strata", "revision": "4df19563a6ffb0e1cb9b54263d86ecca28671766", "path": "NemoChonk-Nano-95B-A7B-Compact.strata", "save": "NemoChonk-Nano-95B-A7B-CHiPS-Abliterated-Compact.strata", "size": 38153666560, "sha256": "ff4e94d1bb4841fcc9a6a0d54c1f51a2e7158b4be9e69e042d498ab87cdb10a4" },
+          "trunk": 4.95,
+          "experts": 30.72,
+          "embd": 0
+        },
+        {
+          "quant": "Ultra",
+          "file": { "repo": "Kujirachan/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-Strata", "revision": "4df19563a6ffb0e1cb9b54263d86ecca28671766", "path": "NemoChonk-Nano-95B-A7B-Ultra.strata", "save": "NemoChonk-Nano-95B-A7B-CHiPS-Abliterated-Ultra.strata", "size": 50699124736, "sha256": "e4ed55bb3d7fd320cef9a0674c7431bdd3842f381643051fd40aabfc1d42c28c" },
+          "trunk": 4.95,
+          "experts": 42.22,
+          "embd": 0
+        }
+      ]
+    }
+  ]
+}

@@ -13,6 +13,9 @@ const paths = require('./paths');
 const store = require('./store');
 const catalog = require('./catalog');
 
+const claims = new Set(); // 도는 설치마다 아직 받지 않은 파일들 [[엔진:rel, { dest, size }]]. 여러 설치가 함께 돌 때 디스크를 모두 합쳐서 본다(같이 쓰는 파일은 한 번만 센다)
+const placing = new Set(); // 다 받아서 제자리로 옮기는 중인 파일(엔진:rel). 이미 디스크에 있으니 받을 것으로 세지 않는다(백신이 잡고 있으면 옮기는 데 몇 초씩 걸린다)
+let checking = Promise.resolve();
 const fileLocks = new Map(); // 받는 중인 파일(엔진:rel) -> Promise. 두 설치가 같은 파일을 동시에 받지 않게 한다
 
 // 이미지 · 영상 모델 파일이 놓일 곳: <분류>/<소유자>__<저장소>/<파일 이름>
@@ -74,29 +77,36 @@ async function present(engine, f, signal) {
   return (await sha256File(abs, null, signal)) === f.sha256;
 }
 
-// onProgress({ id, phase: 'prepare'|'download'|'verify'|'check'|'copy'|'finalize', file, index, count, completed, total, percent })
+// onProgress({ id, phase: 'prepare'|'download'|'offline'|'verify'|'check'|'copy'|'finalize', file, index, count, completed, total, percent })
 // wanted(): 지금 받는 중인 다른 모델들이 쓸 파일(rel) — 취소해도 남긴다
 async function run(plan, onProgress, signal, wanted = () => []) {
   try {
     return await install(plan, onProgress, signal, wanted);
   } catch (e) {
-    if (cancelled(signal)) {
-      const keep = wanted();
-      for (const f of plan.files) if (!keep.includes(f.rel)) await dropPartial(tmpOf(paths.downloadsDir(), plan.engine, f));
-      await store.removeUnlisted(plan.engine, plan.files.map((f) => f.rel), keep);
-    }
+    if (cancelled(signal)) await dropLeftover(plan, wanted());
     throw e;
   }
+}
+
+// 이 모델을 받다 만 것을 지운다. keep: 지금 받는 중인 다른 모델들이 쓸 파일
+async function dropLeftover(plan, keep) {
+  for (const f of plan.files) if (!keep.includes(f.rel)) await dropPartial(tmpOf(paths.downloadsDir(), plan.engine, f));
+  await store.removeUnlisted(plan.engine, plan.files.map((f) => f.rel), keep);
+}
+// 그 크기(실패한 설치가 남긴 것)
+async function leftover(plan, keep) {
+  const parts = plan.files.filter((f) => !keep.includes(f.rel)).map((f) => tmpOf(paths.downloadsDir(), plan.engine, f) + '.part');
+  return (await Promise.all(parts.map((f) => fsp.stat(f).then((s) => s.size, () => 0)))).reduce((a, b) => a + b, 0);
 }
 
 async function install(plan, onProgress, signal, wanted) {
   const tell = (p) => onProgress && onProgress({ id: plan.id, ...p });
   tell({ phase: 'prepare', file: '', index: 0, count: plan.files.length, completed: 0, total: 0, percent: 0 });
-  const look = catalog.lookup();
+  const look = catalog.lookup(signal);
   const files = [];
   for (const f of plan.files) {
     if (signal && signal.aborted) throw abortError();
-    files.push(f.src ? f : await resolveFile(look, f));
+    files.push(f.src && fs.existsSync(f.src) ? f : await resolveFile(look, { ...f, src: undefined })); // 가져오려던 파일이 그사이 없어졌으면 받는다
   }
   const total = files.reduce((n, f) => n + f.size, 0);
   const root = paths.ensure(paths.modelsDir(plan.engine));
@@ -109,41 +119,58 @@ async function install(plan, onProgress, signal, wanted) {
     if (!(await present(plan.engine, f, signal))) missing.push(f);
   }
   const need = missing.reduce((n, f) => n + f.size, 0);
-  if (need) await checkSpace(root, missing.filter((f) => !f.src || !canLink(f.src, root)).map((f) => ({ dest: tmpOf(dl, plan.engine, f), size: f.size })));
+  const mine = missing.filter((f) => (!f.src || !canLink(f.src, root)) && !placing.has(plan.engine + ':' + f.rel)).map((f) => [plan.engine + ':' + f.rel, { dest: tmpOf(dl, plan.engine, f), size: f.size }]);
+  if (mine.length) {
+    // 재고 적어 두는 것까지를 한 설치씩 한다: 거의 동시에 시작한 둘이 같은 빈자리를 보고 둘 다 시작하지 않게
+    const turn = checking.then(async () => {
+      await checkSpace(root, [...new Map([...claims, mine].flat()).values()], undefined, claims.size ? '(받는 중인 것 포함)' : '');
+      claims.add(mine);
+    });
+    checking = turn.catch(() => {});
+    await turn;
+  }
 
   let done = total - need; // 이미 있는 파일은 끝난 것으로 센다
   let index = 0;
-  for (const f of missing) {
-    index++;
-    const key = plan.engine + ':' + f.rel;
-    // 다른 설치가 같은 파일을 받는 중이면 끝나기를 기다렸다가 다시 본다
-    while (fileLocks.has(key)) {
-      tell({ phase: 'download', file: f.path, index, count: missing.length, completed: done, total, percent: total ? (done / total) * 100 : 0, waiting: true });
-      await Promise.race([fileLocks.get(key).catch(() => {}), new Promise((r) => setTimeout(r, 1000))]);
-      if (signal && signal.aborted) throw abortError();
-    }
-    if (await present(plan.engine, f, signal)) {
+  try {
+    for (const f of missing) {
+      index++;
+      const key = plan.engine + ':' + f.rel;
+      // 다른 설치가 같은 파일을 받는 중이면 끝나기를 기다렸다가 다시 본다
+      while (fileLocks.has(key)) {
+        tell({ phase: 'download', file: f.path, index, count: missing.length, completed: done, total, percent: total ? (done / total) * 100 : 0, waiting: true });
+        await Promise.race([fileLocks.get(key).catch(() => {}), new Promise((r) => setTimeout(r, 1000))]);
+        if (signal && signal.aborted) throw abortError();
+      }
+      // got: 이 파일 가운데 끝난 바이트
+      const at = (phase, got) => tell({ phase, file: f.path, index, count: missing.length, completed: done + got, total, percent: total ? ((done + got) / total) * 100 : 0 });
+      // 이제 디스크에 있다: 어느 설치의 몫에서도 뺀다
+      const landed = () => {
+        placing.add(key);
+        for (const c of claims) c.splice(0, c.length, ...c.filter(([k]) => k !== key));
+      };
+      const job = (async () => {
+        if (await present(plan.engine, f, signal)) return landed();
+        const tmp = tmpOf(dl, plan.engine, f);
+        if (f.src) await bring(f, tmp, (phase, part) => at(phase, Math.round(f.size * part)), signal);
+        else await fetchFile({ url: f.url, dest: tmp, size: f.size, sha256: f.sha256, signal, keep: () => wanted().includes(f.rel), onProgress: (p) => at(p.phase, p.phase === 'verify' ? f.size : p.completed) });
+        landed();
+        const abs = store.absOf(plan.engine, f.rel);
+        await fsp.mkdir(path.dirname(abs), { recursive: true });
+        await fsp.rm(abs, { force: true });
+        await renameRetry(tmp, abs);
+      })();
+      fileLocks.set(key, job);
+      try {
+        await job;
+      } finally {
+        fileLocks.delete(key);
+        placing.delete(key);
+      }
       done += f.size;
-      continue;
     }
-    // got: 이 파일 가운데 끝난 바이트
-    const at = (phase, got) => tell({ phase, file: f.path, index, count: missing.length, completed: done + got, total, percent: total ? ((done + got) / total) * 100 : 0 });
-    const job = (async () => {
-      const tmp = tmpOf(dl, plan.engine, f);
-      if (f.src) await bring(f, tmp, (phase, part) => at(phase, Math.round(f.size * part)), signal);
-      else await fetchFile({ url: f.url, dest: tmp, size: f.size, sha256: f.sha256, signal, keep: () => wanted().includes(f.rel), onProgress: (p) => at(p.phase, p.phase === 'download' ? p.completed : f.size) });
-      const abs = store.absOf(plan.engine, f.rel);
-      await fsp.mkdir(path.dirname(abs), { recursive: true });
-      await fsp.rm(abs, { force: true });
-      await renameRetry(tmp, abs);
-    })();
-    fileLocks.set(key, job);
-    try {
-      await job;
-    } finally {
-      fileLocks.delete(key);
-    }
-    done += f.size;
+  } finally {
+    claims.delete(mine);
   }
   tell({ phase: 'finalize', file: '', index: missing.length, count: missing.length, completed: total, total, percent: 100 });
   const { files: _drop, ...rest } = plan;
@@ -155,4 +182,4 @@ function tmpOf(dl, engine, f) {
   return path.join(dl, `${engine}-${f.rel.replace(/[^\w.-]+/g, '_')}`.slice(0, 180));
 }
 
-module.exports = { run, sdPlan, cleanupStale };
+module.exports = { run, leftover, dropLeftover, sdPlan, cleanupStale };

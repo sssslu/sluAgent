@@ -89,6 +89,7 @@ async function scan(dir) {
         const hit = await find(f);
         const state = haveRel.has(f.rel + '|' + f.size) ? 'have' : hit ? 'found' : 'missing';
         if (state === 'found') local.set(f.rel, hit.file);
+        else if (state === 'have') local.set(f.rel, store.absOf('sd', f.rel)); // 이미 있는 것도 인터넷에 묻지 않는다
         parts.push({ name: baseOf(f.path), size: f.size, state });
       }
       const sum = (s) => parts.filter((p) => p.state === s).reduce((n, p) => n + p.size, 0);

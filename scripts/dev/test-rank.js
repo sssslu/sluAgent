@@ -2,9 +2,15 @@
 // 모델도 GPU 도 네트워크도 쓰지 않는다.
 //   node scripts/dev/test-rank.js
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+process.env.SLUAGENT_HOME = process.env.OLLAMA_MODELS = path.join(os.tmpdir(), 'sluagent-rank-test-home'); // 실제 앱 폴더를 보지 않게(만들지는 않는다)
 const Facets = require('../../src/shared/facets');
 const Fit = require('../../src/shared/fit');
 const recommend = require('../../src/main/recommend');
+const request = require('../../src/main/request')._test;
+request.WAITS.fill(20); // 다시 해 보기 전에 쉬는 시간을 줄인다
 
 const GiB = 1024 ** 3;
 const GB = 1e9;
@@ -173,6 +179,10 @@ ok('내 PC에서: 12GB 카드에서 빠르게 / 느리게 / 못 돌림', () => {
   assert.strictEqual(names(pick(sel({ pc: ['no'] }))), 'big-70b');
   assert.strictEqual(names(pick(sel({ pc: ['slow'] }))), 'mid-27b');
   assert.strictEqual(pick(sel({ pc: ['fast', 'slow'] })).length, ITEMS.length - 1);
+  // Strata 로 돌리는 모델: 그래픽카드와 RAM 이면 빠른 쪽, SSD 까지 쓰면 느린 쪽
+  const big = (fitMine) => ['fast', 'slow', 'no'].filter((v) => Facets.passes({ ...rowsFor('')[0], fitMine }, sel({ pc: [v] }), ctx));
+  assert.deepStrictEqual([big('moe'), big('ssd'), big('no')], [['fast'], ['slow'], ['no']]);
+  assert.ok(Facets.matchesName({ name: 'NemoChonk', source: 'strata' }, 'strata') && !Facets.matchesName({ name: 'NemoChonk', source: 'hf' }, 'strata'));
 });
 ok('VRAM 크기: 그 크기의 그래픽카드에 전부 올라가는 것만, 그 크기에 맞는 파일로', () => {
   const v8 = pick(sel({ vram: 'v8' }));
@@ -333,11 +343,7 @@ ok('0.5.1 까지 저장해 둔 화면 설정을 옮긴다', () => {
 });
 
 // ---------- 순위 만들기: 소스 일부를 못 받았을 때 ----------
-// 네트워크는 가짜다(global.fetch 를 바꿔 끼운다). 실패한 요청은 한 번씩 다시 해 보느라 몇 초 걸린다.
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
+// 네트워크는 가짜다(global.fetch 를 바꿔 끼운다).
 const TPL = '{% for m in messages %}{{ m.content }}{% endfor %}';
 const hfModel = (id, p, base) => ({
   id,
@@ -365,21 +371,32 @@ const ARENA_ROWS = [
   { model_name: 'alpha-27b', rating: 1400, leaderboard_publish_date: '2026-12-01' },
   { model_name: 'beta-9b', rating: 1300, leaderboard_publish_date: '2026-12-01' },
 ];
-// failList(미검열 목록인가, 주소) · failTree(저장소) 가 true 를 돌려주는 요청은 실패한다
-function fakeNet({ arena = true, failList = () => false, failTree = () => false } = {}) {
-  const fail = (status) => ({ ok: false, status, json: async () => ({}), text: async () => '' });
+// failList(미검열 목록인가, 주소) · failTree(저장소) · failArena(부문) 가 true 를 돌려주는 요청은 실패한다(failTree 는 HTTP 상태를 돌려주어도 된다)
+//   limit: 모델 목록을 물으면 429 와 함께 이만큼(초) 기다리라고 한다
+// → { lists, trees }: 물어본 모델 목록의 주소들, 파일 목록을 물어본 저장소들
+function fakeNet({ arena = true, failArena = () => false, failList = () => false, failTree = () => false, limit = 0 } = {}) {
+  const net = { lists: [], trees: [] };
+  request.blocked.clear();
+  request.down.clear();
+  const fail = (status, wait) => ({ ok: false, status, headers: new Headers(wait ? { 'Retry-After': String(wait) } : {}), json: async () => ({}), text: async () => '' });
   const json = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
   global.fetch = async (url) => {
     const u = String(url);
-    if (u.includes('datasets-server.huggingface.co')) return arena ? json({ rows: ARENA_ROWS.map((row) => ({ row })), num_rows_total: ARENA_ROWS.length }) : fail(503);
+    if (u.includes('datasets-server.huggingface.co')) return arena && !(await failArena(/"category"='(\w+)'/.exec(decodeURIComponent(u))[1])) ? json({ rows: ARENA_ROWS.map((row) => ({ row })), num_rows_total: ARENA_ROWS.length }) : fail(503);
     const tree = /\/api\/models\/(.+)\/tree\/main$/.exec(u);
-    if (tree) return failTree(tree[1]) ? fail(429) : json(TREES[tree[1]] || []);
+    if (tree) {
+      const bad = failTree(tree[1]);
+      net.trees.push(tree[1]);
+      return bad ? fail(bad === true ? 429 : bad) : json(TREES[tree[1]] || []);
+    }
     if (u.includes('/api/models?')) {
       const unc = /search=(abliterated|uncensored|heretic)/.test(u);
-      return failList(unc, u) ? fail(503) : json(unc ? UNC : MAIN);
+      net.lists.push(u);
+      return limit ? fail(429, limit) : failList(unc, u) ? fail(503) : json(unc ? UNC : MAIN);
     }
     throw new Error('예상하지 못한 주소: ' + u);
   };
+  return net;
 }
 const rankNames = (list) => list.map((it) => it.name.replace("-GGUF", "")).join(" > ");
 const rejects = async (p, re) => {
@@ -437,6 +454,7 @@ const oka = async (name, fn) => {
       assert.deepStrictEqual([r.items.length, r.sources.hf.ok], [3, true]);
     });
     await oka('파일 목록을 못 받은 모델은 지난번 양자화 목록으로 순위에 남는다', async () => {
+      MAIN[1] = { ...MAIN[1], lastModified: new Date(today).toISOString() }; // 그사이 저장소가 바뀌어 파일 목록을 다시 봐야 한다
       fakeNet({ failTree: (id) => id === 'unsloth/Beta-9B-GGUF' });
       const r = await recommend.build({ prev: first });
       assert.strictEqual(rankNames(r.items), 'Alpha-27B > Beta-9B > Mystery-4B');
@@ -468,6 +486,116 @@ const oka = async (name, fn) => {
       const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
       assert.deepStrictEqual([disk.uncensored.length, disk.sources.uncensored.usedPrevious], [2, true]);
       assert.deepStrictEqual(fs.readdirSync(tmp), ['recommendations.json']);
+    });
+    // 만든 지 minutes 분이 지났을 때 다시 받을 때가 됐는가
+    const stale = (data, minutes) => recommend.isStale({ ...data, updatedAt: Date.now() - minutes * 60000 });
+    await oka('한 부문의 점수만 못 받으면: 그 부문만 지난번 것으로 메우고 나머지 점수와 목록은 새것을 쓴다 · 6시간이 아니라 20분 뒤에 다시', async () => {
+      // 지난번 점수: 종합은 모두 1200, 코딩은 지금보다 7점씩 높았다
+      const before = { ...first.arena, entries: first.arena.entries.map((e) => ({ ...e, ratings: { overall: 1200, coding: e.ratings.coding + 7, korean: 1200 } })) };
+      fakeNet({ failArena: (cat) => cat === 'coding' });
+      const r = await recommend.build({ prev: first, prevArena: before });
+      assert.deepStrictEqual(r.items.slice(0, 2).map((it) => [it.arena.overall, it.arena.coding, it.arena.korean]), [[1400, 1407, 1400], [1300, 1307, 1300]]);
+      assert.deepStrictEqual([r.sources.arena.ok, r.sources.arena.missed, r.sources.hf.ok, r.items.length], [true, 1, true, 3]);
+      assert.deepStrictEqual([stale(r, 5), stale(r, 21), recommend.partial(r), recommend.RETRY_MS], [false, true, true, 20 * 60000]);
+      assert.deepStrictEqual([stale(first, 21), recommend.partial(first), recommend.partial(null)], [false, false, false]);
+    });
+    await oka('파일 목록을 못 받아 빠진 모델은 "못 받은 것"으로 세어 곧 다시 받는다 · 없어진 저장소는 세지 않는다', async () => {
+      const missing = (status) => (id) => id === 'unsloth/Mystery-4B-GGUF' && status;
+      fakeNet({ failTree: missing(503) });
+      const r = await recommend.build({});
+      assert.deepStrictEqual([rankNames(r.items), r.sources.hf.missed, stale(r, 21)], ['Alpha-27B > Beta-9B', 1, true]);
+      fakeNet({ failTree: missing(404) });
+      const gone = await recommend.build({});
+      assert.deepStrictEqual([rankNames(gone.items), gone.sources.hf.missed, stale(gone, 21)], ['Alpha-27B > Beta-9B', 0, false]);
+    });
+    await oka('다시 받을 때: 그대로인 저장소의 파일 목록은 묻지 않고, 바뀐 저장소와 지난번에 못 받은 저장소만 묻는다(앱을 다시 켠 뒤에도)', async () => {
+      const [ALPHA, BETA] = ['unsloth/Alpha-27B-GGUF', 'unsloth/Beta-9B-GGUF'];
+      const touch = (i, days) => (MAIN[i] = { ...MAIN[i], lastModified: new Date(today - days * DAY).toISOString() });
+      let net = fakeNet();
+      const all = await recommend.build({});
+      assert.deepStrictEqual(net.trees.sort(), Object.keys(TREES).sort(), '처음에는 모두 묻는다');
+      net = fakeNet();
+      const same = await recommend.build({ prev: all });
+      assert.deepStrictEqual([net.trees, same.items, same.uncensored], [[], all.items, all.uncensored]);
+      // Beta 저장소에 새 파일이 올라왔다
+      touch(1, 2);
+      TREES[BETA] = [...TREES[BETA], { type: 'file', path: 'Beta-9B-Q6_K.gguf', size: Math.round((9e9 * 6.5) / 8) }];
+      net = fakeNet();
+      let r = await recommend.build({ prev: all });
+      assert.deepStrictEqual([net.trees, r.items[1].variants.map((v) => v.quant)], [[BETA], ['Q4_K_M', 'Q6_K', 'Q8_0']]);
+      // Alpha 도 바뀌었는데 이번에는 못 받았다: 지난 것을 쓰고, 다음번에 다시 묻는다
+      touch(0, 1);
+      fakeNet({ failTree: (id) => id === ALPHA });
+      recommend.init(tmp);
+      r = await recommend.refresh();
+      assert.deepStrictEqual([r.sources.hf.reused, r.items[0].variants], [1, all.items[0].variants]);
+      const file = require.resolve('../../src/main/recommend');
+      delete require.cache[file];
+      const again = require(file); // 앱을 다시 켰다: 저장해 둔 순위에서 이어 간다
+      again.init(tmp);
+      net = fakeNet();
+      r = await again.refresh();
+      assert.deepStrictEqual([net.trees, r.sources.hf.reused, r.items.length, r.uncensored.length], [[ALPHA], 0, 3, 2]);
+      net = fakeNet();
+      await again.refresh();
+      assert.deepStrictEqual(net.trees, []);
+    });
+    await oka('요청 제한에 걸리면: 나머지 목록까지 하나씩 물어보지 않고, 얼마 뒤에 될지 알린다', async () => {
+      const net = fakeNet({ limit: 240 });
+      await rejects(recommend.build({ prev: first }), /^Hugging Face 목록을 받지 못했습니다: 요청이 너무 많아 서버가 잠시 막았습니다\. 4분 뒤에 다시 해 주세요$/);
+      assert.ok(net.lists.length <= 8, net.lists.length + '번 물었다'); // 한꺼번에 묻는 넷씩, 두 목록
+    });
+    await oka('요청 제한이 1초쯤 걸렸다 풀리면: 그동안 물어보려던 모델들이 빠지지 않는다', async () => {
+      // 처음 받는 순위(지난 목록이 없다). 파일 목록을 일곱 번째 물을 때부터 1초 동안 막는다
+      const id = (i) => `unsloth/Model${String.fromCharCode(65 + i)}x-${8 + i}B-GGUF`;
+      const many = Array.from({ length: 20 }, (_, i) => ({ ...MAIN[0], id: id(i), gguf: { ...MAIN[0].gguf, total: (8 + i) * 1e9 }, tags: [] }));
+      fakeNet();
+      const plain = global.fetch;
+      let until = 0;
+      let n = 0;
+      let refused = 0;
+      global.fetch = async (url) => {
+        const m = /\/api\/models\/(.+)\/tree\/main$/.exec(String(url));
+        if (!m && /\/api\/models\?/.test(String(url)) && !/search=/.test(String(url))) return { ok: true, status: 200, text: async () => JSON.stringify(many) };
+        if (!m) return plain(url);
+        if (++n === 7) until = Date.now() + 1000;
+        const no = Date.now() < until;
+        await new Promise((r) => setTimeout(r, no ? 2 : 40)); // 막히기 전에 물은 것은 그 뒤에 답이 와서, 다음 모델을 물으려 한다
+        if (no) return refused++, { ok: false, status: 429, headers: new Headers({ RateLimit: '"api";r=0;t=1' }), text: async () => '' };
+        const at = many.findIndex((x) => x.id === m[1]);
+        return { ok: true, status: 200, text: async () => JSON.stringify([{ type: 'file', path: 'm-Q4_K_M.gguf', size: Math.round(((8 + at) * 1e9 * 4.8) / 8) }]) };
+      };
+      const r = await recommend.build({});
+      assert.ok(refused > 0);
+      assert.deepStrictEqual([r.items.filter((x) => /^Model/.test(x.name)).length, r.sources.hf.missed], [20, 0]);
+    });
+    await oka('이미 받는 중이면 새로 시작하지 않고 그것을 함께 기다린다', async () => {
+      const net = fakeNet();
+      const [a, b] = await Promise.all([recommend.refresh(), recommend.refresh()]);
+      assert.strictEqual(a, b);
+      assert.strictEqual(new Set(net.lists).size, net.lists.length, '같은 목록을 두 번 물었다');
+      assert.notStrictEqual(await recommend.refresh(), a); // 끝난 뒤에는 새로 받는다
+    });
+    await oka('갱신이 끝난 뒤에 늦게 온 진행 글은 넘기지 않는다(화면이 "받는 중"에 머물지 않게)', async () => {
+      // 코딩 점수를 받아 둔 적이 없는 PC: 코딩을 못 받으면 한국어 점수가 오기를 기다리지 않고 갱신이 끝난다
+      const dir = path.join(tmp, 'late');
+      fs.mkdirSync(dir);
+      const bare = { ...first.arena, entries: first.arena.entries.map((e) => ({ ...e, ratings: { overall: e.ratings.overall } })) };
+      fs.writeFileSync(path.join(dir, 'recommendations.json'), JSON.stringify({ ...first, arena: bare }));
+      const file = require.resolve('../../src/main/recommend');
+      delete require.cache[file];
+      const again = require(file);
+      again.init(dir);
+      let come;
+      const late = new Promise((r) => (come = r));
+      fakeNet({ failArena: (cat) => cat === 'coding' || (cat === 'korean' && late.then(() => false)) });
+      const said = [];
+      await again.refresh({ log: (m) => said.push(m) });
+      const before = said.slice();
+      come();
+      await new Promise((r) => setTimeout(r, 100));
+      assert.ok(before.length > 0 && !before.some((m) => /korean/.test(m)), before.join(' / '));
+      assert.deepStrictEqual(said, before);
     });
   } finally {
     global.fetch = realFetch;

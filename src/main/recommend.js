@@ -7,48 +7,22 @@
 // "이 PC 에서 돌아가는가"와 "어느 양자화 파일을 받을까"는 화면이 그 PC 의 메모리로 따로 계산한다(shared/fit.js).
 // 그래서 모델마다 받을 수 있는 양자화 파일을 전부 담아 둔다(variants).
 // electron에 의존하지 않으므로 node 스크립트에서도 그대로 쓸 수 있다.
-const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
+const request = require('./request');
 const templateCaps = require('./engine/caps');
 const { writeFileAtomic } = require('./atomic');
 
 const CACHE_VERSION = 10; // 10: 순위 = 성능 점수만(인기·최신 제외), 처음 올라온 날(createdAt)·만든 곳(maker) 추가
 const TTL_MS = 6 * 60 * 60 * 1000; // 6시간마다 자동 갱신
-const RETRY_MS = 20 * 60 * 1000; // 소스 하나를 못 받은 채로 만든 순위는 이만큼 지나면 다시 받아 본다(홈 화면을 열 때)
+const RETRY_MS = 20 * 60 * 1000; // 소스 하나를 못 받은 채로 만든 순위는 이만큼 지나면 다시 받아 본다(main.js 의 타이머)
 const MAX_ITEMS = 100; // 찾은 것은 거의 다 싣는다(작은 모델은 점수가 낮아 아래쪽에 있지만, 작은 PC 에서는 그것이 돌릴 수 있는 전부다)
 const MAX_UNCENSORED = 25;
 const MIN_PARAMS_B = 0.5; // 이보다 작은 모델은 대화용으로 쓰기 어렵다
 
 // ---------- 공통 유틸 ----------
-async function http(url, { timeout = 25000, json = false, headers = {}, retries = 0 } = {}) {
-  let lastErr;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), timeout);
-    try {
-      const res = await fetch(url, { headers: { 'User-Agent': UA, ...headers }, signal: ctrl.signal, redirect: 'follow' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return json ? await res.json() : await res.text();
-    } catch (e) {
-      lastErr = ctrl.signal.aborted ? new Error('응답 시간 초과') : e;
-      if (attempt < retries) await new Promise((r) => setTimeout(r, 1200));
-    } finally {
-      clearTimeout(t);
-    }
-  }
-  throw lastErr;
-}
-
-// 연결 오류를 화면에 보일 말로
-function netWhy(e) {
-  const code = e && e.cause && e.cause.code;
-  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'ENETUNREACH') return '인터넷에 연결되어 있지 않습니다';
-  if (e && e.message === 'fetch failed') return '서버에 연결하지 못했습니다' + (code ? ` (${code})` : '');
-  return String((e && e.message) || e);
-}
+const http = (url, timeout) => request.getJson(url, { timeout, tries: 4, patient: true }); // 뒤에서 하는 일이라 조금 더 기다린다(1 · 3 · 8초, 짧은 요청 제한)
 
 async function pool(items, limit, fn) {
   const out = new Array(items.length).fill(null);
@@ -110,35 +84,53 @@ function stripModded(name) {
 }
 
 // ---------- LMArena ----------
-async function fetchArena(log) {
+// 리더보드에는 다른 이름으로 실린 모델: 저장소 이름 → 리더보드 이름(모델 카드의 제목에서 확인한 것)
+const ARENA_NAMES = [[/^nemochonk-nano-95b/i, 'Mistral 5 Nano']];
+// 원본 모델의 이름과 크기(B) → 리더보드에서 찾을 열쇠(matchArena)
+function matchOf(baseName, paramsB) {
+  const [, name] = ARENA_NAMES.find(([re]) => re.test(baseName)) || [null, baseName];
+  const sp = splitNameSize(name);
+  return { k0: sp.key, kFull: norm(name), sizeB: sp.size || Math.round(paramsB) };
+}
+
+async function fetchArena(log, prev) {
   const cats = ['overall', 'coding', 'korean'];
   const byName = new Map();
+  const missed = [];
   let publishDate = '';
-  // 부문별로 동시에 받아온다. datasets-server가 가끔 느려서 요청마다 한 번씩 재시도.
+  const entryOf = (name) => {
+    let e = byName.get(name);
+    if (!e) byName.set(name, (e = { name, ...splitNameSize(name), ratings: {} }));
+    return e;
+  };
+  // 부문별로 동시에 받아온다. datasets-server 가 가끔 느려서 요청마다 몇 번씩 다시 해 본다(request.js).
   await Promise.all(
     cats.map(async (cat) => {
+      const got = [];
       let offset = 0;
+      try {
       for (let page = 0; page < 6; page++) {
         const where = `"category"='${cat}' AND "license"<>'Proprietary'`;
         const url =
           'https://datasets-server.huggingface.co/filter?dataset=lmarena-ai%2Fleaderboard-dataset&config=text&split=latest' +
           `&where=${encodeURIComponent(where)}&orderby=${encodeURIComponent('"rating" DESC')}&offset=${offset}&length=100`;
-        const j = await http(url, { json: true, timeout: 30000, retries: 1 });
+        const j = await http(url, 30000);
         const rows = j.rows || [];
         for (const { row } of rows) {
           if (!row || !row.model_name || !isFinite(row.rating)) continue;
-          let e = byName.get(row.model_name);
-          if (!e) {
-            const { key, size } = splitNameSize(row.model_name);
-            e = { name: row.model_name, key, size, ratings: {} };
-            byName.set(row.model_name, e);
-          }
-          e.ratings[cat] = Math.round(row.rating * 10) / 10;
+          got.push([row.model_name, Math.round(row.rating * 10) / 10]);
           if (row.leaderboard_publish_date > publishDate) publishDate = row.leaderboard_publish_date;
         }
         offset += rows.length;
         if (rows.length < 100 || offset >= (j.num_rows_total || 0)) break;
       }
+      } catch (e) {
+        const old = ((prev && prev.entries) || []).filter((x) => x.ratings[cat]);
+        if (!old.length) throw e;
+        missed.push(cat);
+        got.splice(0, got.length, ...old.map((x) => [x.name, x.ratings[cat]]));
+      }
+      for (const [name, v] of got) entryOf(name).ratings[cat] = v;
       log && log(`LMArena ${cat} 점수 수집`);
     })
   );
@@ -146,7 +138,8 @@ async function fetchArena(log) {
   if (!entries.length) throw new Error('리더보드 응답이 비어 있습니다');
   const top = {};
   for (const cat of cats) top[cat] = Math.max(0, ...entries.map((e) => e.ratings[cat] || 0));
-  return { entries, top, publishDate };
+  if (missed.length === cats.length) throw new Error('LMArena 에 연결하지 못했습니다');
+  return { entries, top, publishDate: publishDate || (prev && prev.publishDate) || '', missed: missed.length };
 }
 
 const NAME_SUFFIX = /^(it|instruct|chat|thinking|preview|exp|latest)*$/;
@@ -238,7 +231,7 @@ async function fetchHF(log, { uncensored = false, prev = null, stat = { reused: 
   let lastErr = null;
   const lists = await pool(urls, 4, async (u) => {
     try {
-      const j = await http(u, { json: true, timeout: 40000, retries: 1 });
+      const j = await http(u, 40000);
       if (!Array.isArray(j)) throw new Error('목록이 아닌 응답');
       return j;
     } catch (e) {
@@ -251,7 +244,7 @@ async function fetchHF(log, { uncensored = false, prev = null, stat = { reused: 
   const got = lists.filter(Boolean).length;
   if (stat) stat.missed = urls.length - got;
   if (got * 2 < urls.length) {
-    throw new Error((got ? `Hugging Face 목록을 ${urls.length}개 가운데 ${got}개만 받았습니다` : 'Hugging Face 에 연결하지 못했습니다') + (lastErr ? ': ' + netWhy(lastErr) : ''));
+    throw new Error((got ? `Hugging Face 목록을 ${urls.length}개 가운데 ${got}개만 받았습니다` : lastErr && lastErr.status === 429 ? 'Hugging Face 목록을 받지 못했습니다' : 'Hugging Face 에 연결하지 못했습니다') + (lastErr ? ': ' + lastErr.message : ''));
   }
   const all = new Map();
   for (const l of lists) for (const m of l || []) if (m && m.id && !all.has(m.id)) all.set(m.id, m);
@@ -318,17 +311,29 @@ async function fetchHF(log, { uncensored = false, prev = null, stat = { reused: 
     let vars;
     let hasProjector;
     let tree;
-    try {
-      tree = await http(`https://huggingface.co/api/models/${id}/tree/main`, { json: true, timeout: 20000, retries: 1 });
-      if (!Array.isArray(tree)) throw new Error('목록이 아닌 응답');
-    } catch (e) {
-      // 이 모델의 파일 목록을 이번에 받지 못했다(일시적인 오류나 요청 제한). 지난번에 받아 둔 양자화 목록이 있으면
-      // 그것을 쓴다 — 갱신할 때마다 연결 상태에 따라 모델이 목록에서 빠졌다 들어왔다 하며 순위 번호가 흔들리지 않게.
-      const old = prev && prev.get(`hf:${id}`);
-      if (!old || !Array.isArray(old.variants) || !old.variants.length) throw e;
+    const old = prev && prev.get(`hf:${id}`);
+    const kept = old && Array.isArray(old.variants) && old.variants.length > 0; // 지난번에 받아 둔 양자화 목록이 있는가
+    const reuse = () => {
       vars = old.variants.map((v) => ({ quant: v.quant, sizeBytes: v.sizeBytes }));
       hasProjector = (old.capabilities || []).includes('vision');
-      stat.reused++;
+    };
+    let filesAt = Date.parse(c.m.lastModified || '') || 0;
+    if (kept && filesAt && old.filesAt === filesAt) reuse(); // 그 뒤로 저장소가 그대로다: 다시 묻지 않는다(한 번 갱신에 145번 묻던 것이 크게 준다)
+    else {
+      try {
+        tree = await http(`https://huggingface.co/api/models/${id}/tree/main`, 20000);
+        if (!Array.isArray(tree)) throw new Error('목록이 아닌 응답');
+      } catch (e) {
+        // 이 모델의 파일 목록을 이번에 받지 못했다(일시적인 오류나 요청 제한). 받아 둔 것이 있으면 그것을 쓴다 —
+        // 갱신할 때마다 연결 상태에 따라 모델이 목록에서 빠졌다 들어왔다 하며 순위 번호가 흔들리지 않게.
+        filesAt = 0;
+        if (!kept) {
+          if (e.transient) stat.missed++; // 이번에는 빠진다: 6시간을 기다리지 않고 곧 다시 받게 한다
+          throw e;
+        }
+        reuse();
+        stat.reused++;
+      }
     }
     if (!vars) {
       const files = (tree || []).filter((f) => f.type === 'file' && /\.gguf$/i.test(f.path));
@@ -354,7 +359,6 @@ async function fetchHF(log, { uncensored = false, prev = null, stat = { reused: 
     const repoName = id.split('/')[1].replace(/[-_.]?(gguf|imatrix|i1)\b/gi, '');
     // 개조판은 원본 모델 이름으로 평가 점수를 찾는다
     const baseName = uncensored ? stripModded(c.base ? c.base.split('/')[1] : repoName) : c.base ? c.base.split('/')[1] : repoName;
-    const sp = splitNameSize(baseName);
     const tags = c.m.tags || [];
     const caps = [];
     if (hasProjector || c.m.pipeline_tag === 'image-text-to-text' || tags.includes('vision')) caps.push('vision');
@@ -378,11 +382,12 @@ async function fetchHF(log, { uncensored = false, prev = null, stat = { reused: 
       likes: c.m.likes || 0,
       createdAt: Date.parse(c.m.createdAt || '') || 0, // 이 GGUF 가 처음 올라온 날("출시 ○ 이내" 필터와 나이 계산의 기준)
       updatedAt: Date.parse(c.m.lastModified || c.m.createdAt || '') || 0,
+      filesAt, // 이 파일 목록을 읽었을 때의 마지막 수정일(그대로면 다시 묻지 않는다)
       maker: (c.base || id).split('/')[0], // 원본 모델을 만든 곳(원본 표시가 없으면 올린 곳)
       url: `https://huggingface.co/${id}`,
       arch: c.m.gguf?.architecture || '',
       pop01: c.pop01,
-      match: { k0: sp.key, kFull: norm(baseName), sizeB: sp.size || Math.round(c.params) },
+      match: matchOf(baseName, c.params),
       baseKey: norm(baseName),
       ...(uncensored ? { uncensored: true, original: baseName } : {}),
     };
@@ -438,14 +443,14 @@ async function build({ log, prevArena, prev } = {}) {
   const statU = { reused: 0 };
   // 동시에 받아온다. 리더보드를 못 받으면 지난번에 받아 둔 점수를 그대로 쓴다.
   const [a, h, u] = await Promise.allSettled([
-    fetchArena(log),
+    fetchArena(log, prevArena),
     fetchHF(log, { prev: byId(prev && prev.items), stat }),
     fetchHF(log, { uncensored: true, prev: byId(prev && prev.uncensored), stat: statU }),
   ]);
   let arena = null;
   if (a.status === 'fulfilled') {
     arena = a.value;
-    sources.arena = { ok: true, count: arena.entries.length, date: arena.publishDate };
+    sources.arena = { ok: true, count: arena.entries.length, date: arena.publishDate, missed: arena.missed };
   } else {
     arena = prevArena || null;
     sources.arena = { ok: false, error: String(a.reason?.message || a.reason), usedPrevious: !!arena };
@@ -525,11 +530,11 @@ async function cached() {
   return memo;
 }
 
+// 받지 못한 소스가 있던 갱신(지난번 점수·목록으로 메운 것)은 6시간을 기다리지 않고 곧 다시 해 본다
+const partial = (data) => !!(data && data.sources) && Object.values(data.sources).some((s) => s && (s.ok === false || s.missed > 0));
 function isStale(data) {
   if (!data || data.seed) return true;
-  // 받지 못한 소스가 있던 갱신(지난번 점수·목록으로 메운 것)은 6시간을 기다리지 않고 곧 다시 해 본다
-  const partial = !!data.sources && Object.values(data.sources).some((s) => s && (s.ok === false || s.missed > 0));
-  return Date.now() - (data.updatedAt || 0) > (partial ? RETRY_MS : TTL_MS);
+  return Date.now() - (data.updatedAt || 0) > (partial(data) ? RETRY_MS : TTL_MS);
 }
 
 // 리더보드를 못 받았을 때 쓸 지난 점수. 캐시 형식이 바뀐 뒤에도 쓸 수 있게 버전은 따지지 않는다.
@@ -550,7 +555,7 @@ async function refresh({ log } = {}) {
   inflight = (async () => {
     try {
       const prev = await cached();
-      const data = await build({ log, prevArena: await lastArena(), prev });
+      const data = await build({ log: (m) => inflight && log && log(m), prevArena: await lastArena(), prev });
       memo = data;
       if (cacheFile) {
         try {
@@ -565,4 +570,4 @@ async function refresh({ log } = {}) {
   return inflight;
 }
 
-module.exports = { init, cached, isStale, refresh, build, lastArena, TTL_MS, matchArena, splitNameSize, stripModded, scoreAll };
+module.exports = { init, cached, isStale, partial, refresh, build, lastArena, RETRY_MS, matchArena, matchOf, splitNameSize, stripModded, scoreAll };

@@ -6,8 +6,11 @@
 // 시험할 때는 SLUAGENT_FAKE_HW=<json 파일> 로 다른 PC 인 척한다: { gpus: [{ name, vendor, vramMB }], ramMB, cpu: { name, cores, threads } }
 const os = require('os');
 const fs = require('fs');
+const path = require('path');
 const { execFile } = require('child_process');
 const { POWERSHELL, findExe } = require('./sysbin');
+const { writeFileAtomicSync } = require('./atomic');
+const paths = require('./engine/paths');
 
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
@@ -72,20 +75,21 @@ function profile(raw) {
 }
 
 // 엔진 종류(variant)에 따라 모델을 올릴 그래픽카드. 없으면 null(= CPU 와 RAM 으로 돌린다).
-//   같은 제조사의 비슷한 크기 카드가 여러 장이면 합쳐서 센다.
+//   같은 제조사의 비슷한 크기 카드가 여러 장이면 합쳐서 센다(one: 가장 큰 한 장).
 function accelFor(p, variant) {
   if (!p || variant === 'cpu') return null;
   const ok = (p.gpus || []).filter((g) => g.usable && (variant !== 'cuda12' || g.vendor === 'nvidia'));
   if (!ok.length) return null;
   const top = ok[0];
   const group = ok.filter((g) => g.vendor === top.vendor && g.vramBytes >= top.vramBytes * 0.6);
-  return { name: top.name, vendor: top.vendor, vramBytes: group.reduce((s, g) => s + g.vramBytes, 0), count: group.length };
+  return { name: top.name, vendor: top.vendor, vramBytes: group.reduce((s, g) => s + g.vramBytes, 0), one: top.vramBytes, count: group.length };
 }
 
-// 모델이 들어갈 메모리 예산(shared/fit.js 의 fitOf 에 넘긴다)
+// 이미지 · 영상 · 소리 모델이 들어갈 메모리 예산(shared/mediafit.js 의 fitOf 에 넘긴다).
+//   이 엔진들은 대화 엔진과 달리 그래픽카드를 한 장만 쓴다(sd-server --help 의 --auto-fit: "otherwise select one GPU"): 합치지 않고 한 장으로 센다
 function budgetFor(p, variant) {
   const gpu = accelFor(p, variant);
-  return { mode: gpu ? 'gpu' : 'cpu', vramBytes: gpu ? gpu.vramBytes : 0, ramBytes: (p && p.ramBytes) || 0 };
+  return { mode: gpu ? 'gpu' : 'cpu', vramBytes: gpu ? gpu.one : 0, ramBytes: (p && p.ramBytes) || 0 };
 }
 
 // 프로그램은 전체 경로로 부른다(이름만 주면 현재 폴더의 같은 이름 파일이 먼저 실행된다 — sysbin.js)
@@ -130,11 +134,23 @@ function readFake() {
 }
 
 let memo = null;
+let changed = null; // engine/index.js 가 건다: 지난번에 알아 둔 것과 달라졌다
+// 지난번에 알아낸 것(<데이터 폴더>\hardware.json). 그래픽카드는 거의 바뀌지 않으므로 먼저 이것으로 시작하고, 뒤에서 다시 확인한다
+const keepFile = () => path.join(paths.home(), 'hardware.json');
+function readKept() {
+  try {
+    const p = JSON.parse(fs.readFileSync(keepFile(), 'utf8'));
+    return p && Array.isArray(p.gpus) && p.cpu && p.auto ? { ...p, ramBytes: os.totalmem() } : null;
+  } catch {
+    return null;
+  }
+}
 
 // 한 번만 알아낸다(앱을 켜 둔 채로 그래픽카드를 바꾸는 일은 없다)
 function detect() {
   if (!memo) {
-    memo = (async () => {
+    let sure = false; // PowerShell 이 제대로 답했는가
+    const probe = (async () => {
       const fake = readFake();
       if (fake) return profile(fake);
       let text = await runPowerShell(20000);
@@ -142,11 +158,24 @@ function detect() {
       // 여기서 "그래픽카드 없음" 으로 정해지면 앱을 다시 켤 때까지 그대로 간다(엔진 종류도 CPU 용으로 고른다).
       if (!text.trim()) text = await runPowerShell(45000);
       const raw = parse(text);
+      sure = !!raw.cpu;
       if (!raw.gpus.length) raw.gpus = await nvidiaFallback();
       return profile(raw);
     })();
+    const kept = process.env.SLUAGENT_FAKE_HW ? null : readKept();
+    memo = kept ? Promise.resolve(kept) : probe;
+    probe.then((p) => {
+      if (!sure) return; // 답을 못 받았다: 지난번에 알아낸 것을 그대로 믿는다
+      if (kept && JSON.stringify([kept.cpu, kept.gpus, kept.auto]) === JSON.stringify([p.cpu, p.gpus, p.auto])) return;
+      memo = Promise.resolve(p);
+      try {
+        paths.ensure(paths.home()); // 처음 켜는 것이면 아직 없다
+        writeFileAtomicSync(keepFile(), JSON.stringify(p));
+      } catch {}
+      if (kept && changed) changed();
+    }, () => {});
   }
   return memo;
 }
 
-module.exports = { detect, parse, profile, accelFor, budgetFor, MIN_ACCEL_BYTES };
+module.exports = { onChange: (fn) => (changed = fn), detect, parse, profile, accelFor, budgetFor, MIN_ACCEL_BYTES };

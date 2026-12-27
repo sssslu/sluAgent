@@ -13,11 +13,11 @@ const { execFile } = require('child_process');
 const paths = require('./paths');
 const specs = require('./engines.json');
 const engineRuntime = require('../engine/runtime');
-const { findExeDir, linkOrCopy } = engineRuntime;
-const { fetchFile, sha256File, renameRetry, sweep } = require('../engine/fetchfile');
+const { findExeDir, linkOrCopy, extract, firstRun, exitWhy, halfDone, checkRoom } = engineRuntime;
+const { fetchFile, sha256File, swapDir, sweep } = require('../engine/fetchfile');
 const { abortError, cancelled } = require('../abort');
-const { writeFileAtomic } = require('../atomic');
-const { TAR } = require('../sysbin');
+const { writeFileAtomic, readMark } = require('../atomic');
+const { journal } = require('../journal');
 
 const OK = '.ok.json';
 const IDS = Object.keys(specs);
@@ -50,14 +50,7 @@ async function variant(id) {
 
 const buildDir = (id, v) => path.join(paths.enginesDir(id), `${spec(id).tag}-${v}`);
 
-function readOk(dir) {
-  try {
-    const j = JSON.parse(fs.readFileSync(path.join(dir, OK), 'utf8'));
-    return j && typeof j === 'object' ? j : null;
-  } catch {
-    return null;
-  }
-}
+const readOk = (dir) => readMark(path.join(dir, OK));
 
 const sharedReady = (key) => fs.existsSync(path.join(paths.sharedDir(key), OK));
 
@@ -85,7 +78,7 @@ async function status(id) {
   if (job) return { ...base, state: 'installing', ...job.progress };
   const ok = readOk(dir);
   if (ok && fs.existsSync(path.join(dir, s.exe))) {
-    return { ...base, state: 'ready', exe: path.join(dir, s.exe), downloadBytes: 0, version: ok.version || '', devices: ok.devices || null, gpuMissing: v !== 'cpu' && Array.isArray(ok.devices) && !hasGpu(ok.devices) };
+    return { ...base, state: 'ready', exe: path.join(dir, s.exe), downloadBytes: 0, version: ok.version || '', devices: ok.devices || null, gpuMissing: v !== 'cpu' && Array.isArray(ok.devices) && !hasGpu(ok.devices), updateError: errors.get(id) };
   }
   const err = errors.get(id);
   return err ? { ...base, state: 'error', error: err } : { ...base, state: 'missing' };
@@ -98,21 +91,15 @@ async function statusAll() {
 }
 
 // 실행해 보고 출력과 종료 코드를 돌려준다(실패해도 던지지 않는다)
-function runOnce(file, args, { cwd, timeout = 30000, signal } = {}) {
+function runOnce(file, args, { cwd, signal } = {}) {
   return new Promise((resolve) => {
-    execFile(file, args, { cwd, timeout, signal, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
-      const out = String(stdout || '') + String(stderr || '');
-      if (!err) return resolve({ code: 0, out });
-      resolve({ code: typeof err.code === 'number' ? err.code : -1, out, error: err });
-    });
+    const done = (err, stdout, stderr) => resolve({ code: !err ? 0 : typeof err.code === 'number' ? err.code : -1, out: String(stdout || '') + String(stderr || '') });
+    try {
+      execFile(file, args, { cwd, timeout: 30000, signal, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, done);
+    } catch (e) {
+      done(e); // EBUSY · EPERM 은 콜백이 아니라 그 자리에서 던져진다
+    }
   });
-}
-
-async function extract(zip, dir, signal) {
-  await fsp.mkdir(dir, { recursive: true });
-  const r = await runOnce(TAR, ['-xf', zip, '-C', dir], { timeout: 10 * 60000, signal });
-  if (signal && signal.aborted) throw abortError();
-  if (r.code !== 0) throw new Error('압축을 풀지 못했습니다: ' + r.out.trim().slice(0, 300));
 }
 
 // "이름<TAB>설명" 줄들 → [{ name, description }]
@@ -141,6 +128,7 @@ async function doInstall(id, signal, report, force) {
   const root = paths.ensure(paths.enginesDir(id));
   const dl = paths.ensure(path.join(root, '.download'));
   const tmp = path.join(root, `.tmp-${s.tag}-${v}-${Date.now()}`);
+  await checkRoom(root, dl, vs.files.filter((f) => !(f.shared && !force && sharedReady(f.shared))));
   const fresh = []; // 이번에 새로 놓은 공용 런타임
   try {
     await fsp.mkdir(tmp, { recursive: true });
@@ -156,17 +144,16 @@ async function doInstall(id, signal, report, force) {
         // 지난번에 받아 둔 zip 이 온전하면 그대로 쓴다
         ready = (await fsp.stat(zip)).size === f.size && (await sha256File(zip, (n) => tell('verify', f.name, n), signal)) === f.sha256;
       } catch {}
-      if (!ready) await fetchFile({ url: baseUrl(id) + f.name, dest: zip, size: f.size, sha256: f.sha256, signal, onProgress: (p) => tell(p.phase, f.name, p.phase === 'download' ? p.completed : f.size) });
+      if (!ready) await fetchFile({ url: baseUrl(id) + f.name, dest: zip, size: f.size, sha256: f.sha256, signal, onProgress: (p) => tell(p.phase, f.name, p.phase === 'verify' ? f.size : p.completed) });
       tell('extract', f.name, f.size);
       if (sharedDir) {
         const stage = sharedDir + '.tmp';
-        await fsp.rm(stage, { recursive: true, force: true });
+        await sweep([stage]);
         await fsp.mkdir(path.dirname(sharedDir), { recursive: true });
         await extract(zip, stage, signal);
         await fsp.writeFile(path.join(stage, OK), JSON.stringify({ from: f.name, installedAt: Date.now() }), 'utf8');
         if (!sharedReady(f.shared)) fresh.push(sharedDir);
-        await fsp.rm(sharedDir, { recursive: true, force: true });
-        await renameRetry(stage, sharedDir);
+        await swapDir(stage, sharedDir, { signal });
       } else {
         await extract(zip, tmp, signal);
       }
@@ -186,10 +173,9 @@ async function doInstall(id, signal, report, force) {
     // 실제로 실행되는지 확인
     tell('check', s.exe, 0);
     const chk = s.check || { args: ['--version'] };
-    const r = await runOnce(path.join(exeDir, s.exe), chk.args, { cwd: exeDir, signal });
-    if (signal && signal.aborted) throw abortError();
+    const r = await firstRun(path.join(exeDir, s.exe), chk.args, { cwd: exeDir, signal });
     const ran = r.code === 0 || (chk.anyExit && r.code > 0 && r.code < 64 && r.out.trim().length > 0);
-    if (!ran) throw new Error('엔진이 실행되지 않습니다: ' + (r.out.trim() || String((r.error && r.error.message) || '')).slice(0, 300));
+    if (!ran) throw new Error('엔진이 실행되지 않습니다: ' + (exitWhy(r.code) + ' ' + r.out.trim().slice(0, 200)).trim());
     const version = chk.match ? (new RegExp(chk.match, 'i').exec(r.out) || [])[1] || '' : '';
     const ok = { tag: s.tag, variant: v, version, installedAt: Date.now() };
     if (v !== 'cpu' && s.listDevices) {
@@ -198,10 +184,9 @@ async function doInstall(id, signal, report, force) {
       if (d.code === 0) ok.devices = parseDevices(d.out);
     }
     await fsp.writeFile(path.join(exeDir, OK), JSON.stringify(ok), 'utf8');
-    await fsp.rm(final, { recursive: true, force: true });
-    await renameRetry(exeDir, final);
-    if (exeDir !== tmp) await fsp.rm(tmp, { recursive: true, force: true });
-    await fsp.rm(dl, { recursive: true, force: true }).catch(() => {});
+    await swapDir(exeDir, final, { signal });
+    if (exeDir !== tmp) await sweep([tmp]);
+    await sweep([dl]);
     return { id, build: s.tag, variant: v, version };
   } catch (e) {
     const alone = jobs.size < 2; // 다른 엔진도 설치하는 중이면 같이 쓰는 런타임은 건드리지 않는다
@@ -230,6 +215,8 @@ async function findDllDir(dir, depth = 0) {
   return null;
 }
 
+const note = (text) => journal(path.join(paths.logsDir(), 'install.log'), text);
+
 // 설치 시작(이미 진행 중이면 그 작업에 붙는다). onProgress({ id, phase, file, completed, total, percent })
 function install(id, { onProgress, signal, force = false } = {}) {
   spec(id);
@@ -242,8 +229,15 @@ function install(id, { onProgress, signal, force = false } = {}) {
     if (onProgress) onProgress(p);
   };
   job.promise = doInstall(id, signal, report, force)
+    .then((r) => {
+      note(`${spec(id).name} ${r.build} (${r.variant}) 을 설치했다`);
+      return r;
+    })
     .catch((e) => {
-      if (e.name !== 'AbortError' && !(signal && signal.aborted)) errors.set(id, String(e.message || e));
+      if (e.name !== 'AbortError' && !(signal && signal.aborted)) {
+        errors.set(id, String(e.message || e));
+        note(`${spec(id).name} 을 설치하지 못했다(${job.progress.phase}): ${errors.get(id)}`);
+      }
       throw e;
     })
     .finally(() => jobs.delete(id));
@@ -261,7 +255,7 @@ async function recheckGpu(id) {
   const d = await runOnce(st.exe, s.listDevices, { cwd: dir });
   const devices = d.code === 0 ? parseDevices(d.out) : [];
   const ok = readOk(dir);
-  if (!hasGpu(devices) || !ok || jobs.has(id)) return false;
+  if (!hasGpu(devices) || !ok || !ok.tag || jobs.has(id)) return false;
   await writeFileAtomic(path.join(dir, OK), JSON.stringify({ ...ok, devices }));
   return true;
 }
@@ -279,10 +273,13 @@ async function cleanupStale() {
     for (const e of entries) {
       if (!e.isDirectory() || e.name === '.download') continue;
       const dir = path.join(root, e.name);
-      const stale = e.name.startsWith('.tmp-') || !readOk(dir) || !e.name.startsWith(spec(id).tag + '-');
+      const stale = e.name.startsWith('.tmp-') || halfDone(dir, spec(id).exe) || !e.name.startsWith(spec(id).tag + '-');
       if (stale && !jobs.has(id)) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
   }
+  // 같이 쓰는 런타임을 바꾸다 만 것(swapDir) · 풀다 만 것
+  const shared = path.dirname(paths.sharedDir('x'));
+  for (const n of await fsp.readdir(shared).catch(() => [])) if (!jobs.size && (n.startsWith('.tmp-') || n.endsWith('.tmp'))) await fsp.rm(path.join(shared, n), { recursive: true, force: true }).catch(() => {});
 }
 
 module.exports = { IDS, spec, status, statusAll, install, recheckGpu, cleanupStale, variant, parseDevices, hasGpu };

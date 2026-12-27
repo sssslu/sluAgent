@@ -2,6 +2,7 @@ import { api, h, add, clear, patch, icon, fmtBytes, fmtCtx, timeAgo, fmtDuration
 import { store, navigate } from './app.js';
 import { createMonitor } from './monitor.js';
 import { prepare, release, docSub } from './attach.js';
+import { once } from './studio-queue.js';
 
 const CTX_OPTIONS = [
   [0, '자동 (앱 설정의 기본값 · 메모리에 맞춤)'],
@@ -23,6 +24,15 @@ function keptTexts() {
   } catch {
     return {};
   }
+}
+
+function keepText(id, text) {
+  const all = keptTexts();
+  if (text.trim()) all[id] = text;
+  else delete all[id];
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(all));
+  } catch {}
 }
 
 // 옆으로 넘치는 줄을 마우스 휠로 넘긴다(스크롤 막대는 숨겨 두었다)
@@ -71,6 +81,9 @@ function loadAgentDefaults() {
     return { enabled: false, cwd: '', web: false };
   }
 }
+
+// 이 모델을 돌릴 엔진이 아직 없는가. Strata 로 돌리는 모델은 설치할 때 엔진까지 함께 받는다
+const noEngine = (name) => store.backend.checked && !store.backend.canChat && !String(name).startsWith('strata/');
 
 // 'hf.co/소유자/Some-Model-GGUF:Q4_K_M' → 'Some-Model · Q4_K_M'
 export function shortModel(name) {
@@ -146,7 +159,7 @@ export function mountWorkspace(root, model) {
       h(
         'aside',
         { class: 'sessions' },
-        h('button', { class: 'btn primary block', onClick: () => newSession() }, icon('plus', 15), '새 대화'),
+        h('button', { class: 'btn primary block', onClick: () => newOnce() }, icon('plus', 15), '새 대화'),
         scopeBox,
         sessionList
       ),
@@ -270,7 +283,7 @@ export function mountWorkspace(root, model) {
     metaBox.appendChild(h('span', null, parts.join(' · ')));
     const caps = { tools: '도구 호출', vision: '이미지', thinking: '추론' };
     for (const c of modelInfo?.capabilities || []) if (caps[c]) metaBox.appendChild(h('span', { class: 'cap' }, caps[c]));
-    if (store.backend.checked && !store.backend.canChat) {
+    if (noEngine(model)) {
       metaBox.appendChild(h('button', { class: 'btn small warn', onClick: () => navigate('home') }, '엔진 설치 필요 — 모델 목록에서 내려받기'));
     } else if (store.installedLoaded && !m) {
       metaBox.appendChild(h('span', { class: 'tag bad' }, '이 모델은 현재 설치되어 있지 않습니다'));
@@ -307,7 +320,7 @@ export function mountWorkspace(root, model) {
           meta.web ? h('span', { class: 'tag accent mini', title: '웹 검색을 쓰는 대화' }, '웹') : null
         ),
         big && meta.preview ? h('div', { class: 'session-preview' }, meta.preview) : null,
-        h('div', { class: 'session-sub' }, `${timeAgo(meta.updatedAt)} · 메시지 ${meta.messageCount}개`),
+        h('div', { class: 'session-sub', 'data-at': String(meta.updatedAt || 0), 'data-count': String(meta.messageCount) }, `${timeAgo(meta.updatedAt)} · 메시지 ${meta.messageCount}개`),
         scope === 'all' && !big ? h('div', { class: 'session-model', title: meta.model }, shortModel(meta.model)) : null
       ),
       h(
@@ -384,7 +397,7 @@ export function mountWorkspace(root, model) {
       h(
         'div',
         { class: 'landing-inner' },
-        h('div', { class: 'landing-head' }, h('h2', { title: model }, shortModel(model)), h('button', { class: 'btn primary', onClick: () => newSession() }, icon('plus', 15), '새 대화 시작')),
+        h('div', { class: 'landing-head' }, h('h2', { title: model }, shortModel(model)), h('button', { class: 'btn primary', onClick: () => newOnce() }, icon('plus', 15), '새 대화 시작')),
         h('div', { class: 'side-label' }, list.length ? `최근 대화 ${list.length}개` : '최근 대화'),
         list.length
           ? h('div', { class: 'landing-list' }, list.slice(0, 30).map((m) => sessionRow(m, { big: true })))
@@ -449,7 +462,7 @@ export function mountWorkspace(root, model) {
       );
     }
     // [+] 는 탭 줄 오른쪽 끝에 붙여 둔다(탭이 많아 옆으로 밀려도 늘 보이게). 감싼 칸이 그 밑으로 지나가는 탭을 가린다
-    tabbar.appendChild(h('div', { class: 'tab-new-wrap' }, h('button', { class: 'tab-new', title: '새 대화 (Ctrl+T)', onClick: () => newSession() }, icon('plus', 14))));
+    tabbar.appendChild(h('div', { class: 'tab-new-wrap' }, h('button', { class: 'tab-new', title: '새 대화 (Ctrl+T)', onClick: () => newOnce() }, icon('plus', 14))));
     tabbar.hidden = order.length === 0;
   }
 
@@ -457,6 +470,7 @@ export function mountWorkspace(root, model) {
     activeId = id;
     if (tabs.get(id)) setModel(modelOf(tabs.get(id)));
     for (const [tid, tab] of tabs) tab.root.hidden = tid !== id;
+    if (tabs.get(id) && !tabs.get(id).drawn) renderMessages(tabs.get(id)); // 처음 볼 때 그린다
     renderTabs();
     // 고른 탭이 탭 줄 밖으로 밀려나 있으면 보이는 곳으로 가져온다
     tabbar.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -518,6 +532,7 @@ export function mountWorkspace(root, model) {
       return null;
     }
   }
+  const newOnce = once(() => newSession()); // 두 번 누르거나 길게 눌러도 하나만
 
   // ---------- 다른 모델에게 ----------
   // 답 하나를 두고: 같은 질문을 다른 모델에게 하거나, 이 답을 다른 모델에게 넘긴다(복사해서 붙여넣지 않아도 되게)
@@ -595,8 +610,9 @@ export function mountWorkspace(root, model) {
     const tab = tabs.get(id);
     if (!tab) return;
     if (tab.streaming) api.chat.stop(id).catch(() => {});
+    keepText(id, tab.input.value);
     // 한 번도 쓰지 않은 빈 대화는 닫을 때 정리
-    if (!tab.session.messages.length) {
+    if (!tab.session.messages.length && !tab.input.value.trim()) {
       api.sessions.remove(id).catch(() => {});
       metas = metas.filter((m) => m.id !== id);
     }
@@ -649,6 +665,8 @@ export function mountWorkspace(root, model) {
     if (s?.tokensPerSec) parts.push(`${s.tokensPerSec.toFixed(1)} tok/s`);
     if (m.elapsedMs) parts.push(fmtDuration(m.elapsedMs));
     if (s?.loadMs > 1500) parts.push(`모델 로드 ${fmtDuration(s.loadMs)}`);
+    // 모델을 올린 답에만 적는다(그 뒤로는 리소스 칸에 나온다)
+    if (s?.ssd && s.loadMs > 0) parts.push(`RAM이 모자라 ${fmtBytes(s.ssd, 0)}는 SSD에서 읽음(다른 프로그램을 닫고 모델을 내렸다 다시 올리면 빨라집니다)`);
     if (m.stopped) parts.push('중단됨');
     if (s?.answerNow) parts.push('생각이 길어 중간에 답으로 넘어감');
     // 생각은 다음 요청에 다시 보내지 않으므로, 생각이 있었던 답은 "계속"으로 이어 쓸 자리가 생긴다
@@ -735,6 +753,15 @@ export function mountWorkspace(root, model) {
     if (!disposed) drawStrips();
   }
 
+  // 그림이 든 대화인데 이 모델에 그림을 읽는 파일이 없다(다른 모델에서 옮겨 왔거나, 모델을 지웠다 다시 설치했다):
+  // 새로 붙인 것이 없어도 입력창 위에서 받을 수 있게 한다
+  function askVision(tab) {
+    if (!tab.session.messages.some((x) => (x.attachments || []).some(isMedia)) || visionOf(modelOf(tab)).state === 'ready') return;
+    tab.askedVision = true;
+    checkVision(modelOf(tab));
+    drawStrip(tab);
+  }
+
   async function pullVision(name) {
     visions.set(name, { ...visionOf(name), state: 'pulling', percent: 0 });
     drawStrips();
@@ -765,7 +792,7 @@ export function mountWorkspace(root, model) {
       return row(
         '',
         h('span', { class: 'spinner tiny' }),
-        h('span', null, `그림을 읽는 파일을 ${v.phase === 'verify' ? '확인하는' : '받는'} 중… ${Math.floor(v.percent || 0)}%${v.total ? ` (${fmtBytes(v.completed)} / ${fmtBytes(v.total)})` : ''}`),
+        h('span', null, `${v.phase === 'offline' ? '연결이 끊겨 기다리는' : v.phase === 'verify' ? '그림을 읽는 파일을 확인하는' : '그림을 읽는 파일을 받는'} 중… ${Math.floor(v.percent || 0)}%${v.total ? ` (${fmtBytes(v.completed)} / ${fmtBytes(v.total)})` : ''}`),
         h('button', { class: 'btn small ghost', type: 'button', onClick: () => api.attach.visionCancel(name).catch(() => {}) }, '취소')
       );
     }
@@ -954,6 +981,7 @@ export function mountWorkspace(root, model) {
   }
 
   function renderMessages(tab) {
+    tab.drawn = true;
     clear(tab.msgs);
     const list = tab.session.messages.filter((m) => m.role !== 'system');
     if (!list.length) {
@@ -1109,8 +1137,11 @@ export function mountWorkspace(root, model) {
     live.timer = null;
     if (live.thinking) {
       live.think.el.hidden = false;
-      live.think.body.textContent = live.thinking;
-      if (tab.pinned && !live.text) live.think.body.scrollTop = live.think.body.scrollHeight;
+      const box = live.think.body;
+      const atEnd = !live.seen || box.scrollHeight - box.scrollTop - box.clientHeight < 8; // 위로 올려 읽는 중이면 그 자리에 둔다(가려져 있던 동안에는 자리를 알 수 없다: 끝으로)
+      live.seen = box.clientHeight > 0;
+      box.firstChild.appendData(live.thinking.slice(box.firstChild.data.length));
+      if (tab.pinned && !live.text && atEnd) box.scrollTop = box.scrollHeight;
     }
     if (live.text) {
       if (!live.collapsed && live.thinking) {
@@ -1118,8 +1149,7 @@ export function mountWorkspace(root, model) {
         live.think.el.open = false;
         live.think.summary.textContent = `생각 과정 (${fmtDuration(Date.now() - live.startedAt)})`;
       }
-      const md = renderMarkdown(live.text);
-      live.host.replaceChildren(...md.childNodes);
+      patch(live.host, ...renderMarkdown(live.text).childNodes); // 달라진 곳만 바꾼다: 쓰는 중에도 앞의 코드를 [복사]하거나 글을 고를 수 있게
     }
     // 생각이 나온 뒤에 온 진행 문구("…답을 쓰는 중")는 답이 나올 때까지 둔다
     if (live.text || (live.thinking && !live.stickyStatus)) live.status.hidden = true;
@@ -1144,11 +1174,11 @@ export function mountWorkspace(root, model) {
     }
     const vision = visionOf(modelOf(tab));
     if (drafts.some(isMedia) && vision.state !== 'ready') {
-      const say = { pulling: '그림을 읽는 파일을 받는 중입니다. 다 받은 뒤에 보내세요.', checking: '이 모델이 그림을 볼 수 있는지 확인하는 중입니다. 잠시 뒤에 보내세요.', available: '이 모델이 그림을 보려면 추가 파일이 필요합니다. 입력창 위의 [받기]를 눌러 주세요.' };
+      const say = { pulling: '그림을 읽는 파일을 받는 중입니다. 다 받은 뒤에 보내세요.', checking: '이 모델이 그림을 볼 수 있는지 확인하는 중입니다. 잠시 뒤에 보내세요.', available: '이 모델이 그림을 보려면 추가 파일이 필요합니다. 입력창 위의 [받기]를 눌러 주세요.', unknown: '이 모델이 그림을 볼 수 있는지 확인하는 중입니다. 잠시 뒤에 보내세요.', error: '이 모델이 그림을 볼 수 있는지 확인하지 못했습니다. 입력창 위의 [다시 확인]을 눌러 주세요.' };
       toast(say[vision.state] || '이 모델은 그림을 볼 수 없습니다. 그림을 빼고 보내세요.', 'error', 5000);
       return;
     }
-    if (!store.backend.canChat) {
+    if (noEngine(modelOf(tab))) {
       toast('엔진이 아직 설치되지 않았습니다. 모델 목록 화면에서 엔진을 내려받으세요.', 'error', 5000);
       return;
     }
@@ -1157,6 +1187,7 @@ export function mountWorkspace(root, model) {
       return;
     }
     tab.input.value = '';
+    keepText(tab.id, ''); // 보낸 글이 다음에 입력창에 되살아나지 않게
     autoGrow(tab.input);
     tab.drafts = [];
     drawStrip(tab);
@@ -1209,7 +1240,7 @@ export function mountWorkspace(root, model) {
 
   async function regenerate(tab) {
     if (tab.streaming) return;
-    if (!store.backend.canChat) {
+    if (noEngine(modelOf(tab))) {
       toast('엔진이 아직 설치되지 않았습니다. 모델 목록 화면에서 엔진을 내려받으세요.', 'error', 5000);
       return;
     }
@@ -1230,11 +1261,7 @@ export function mountWorkspace(root, model) {
       endLive(tab);
       await reloadSession(tab);
       tab.msgs.appendChild(errorEl(e.message));
-      if (tab.session.messages.some((x) => (x.attachments || []).some(isMedia)) && visionOf(modelOf(tab)).state !== 'ready') {
-        tab.askedVision = true;
-        checkVision(modelOf(tab));
-        drawStrip(tab);
-      }
+      askVision(tab);
       updateComposer(tab);
       renderTabs();
       if (tab.pinned) scrollBottom(tab);
@@ -1419,7 +1446,10 @@ export function mountWorkspace(root, model) {
       attachFiles(tab, e.dataTransfer.files);
       input.focus();
     });
-    input.addEventListener('input', () => autoGrow(input));
+    input.addEventListener('input', () => {
+      autoGrow(input);
+      if (tab.pinned) scrollBottom(tab); // 입력창이 커지며 답의 끝을 가리지 않게
+    });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
@@ -1444,7 +1474,6 @@ export function mountWorkspace(root, model) {
       scrollBottom(tab);
     });
     tab.refreshAgent();
-    renderMessages(tab);
     if (tab.drafts.length) {
       if (tab.drafts.some(isMedia)) checkVision(modelOf(tab));
       drawStrip(tab);
@@ -1561,7 +1590,7 @@ export function mountWorkspace(root, model) {
           tab.session.messages.push(p.message);
           tab.msgs.appendChild(messageEl(tab, p.message));
         }
-        if (p.error) tab.msgs.appendChild(errorEl(p.error));
+        if (p.error) (tab.msgs.appendChild(errorEl(p.error)), askVision(tab));
         // 한 글자도 나오기 전에 멈추면 질문만 남는다: 왜 답이 없는지 알린다("다시 생성"이면 이전 답이 돌아와 있다)
         else if (p.stopped && !p.message && !p.restored) toast('오류가 발생했습니다: 답이 나오기 전에 중지되었습니다.', 'error', 5000);
         if (p.stats) {
@@ -1594,6 +1623,7 @@ export function mountWorkspace(root, model) {
       }
     }),
     store.subscribe((what) => {
+      if (what === 'update' && store.update?.state === 'installing') keepTexts(); // 곧 설치 프로그램이 앱을 끝낸다
       if (what === 'backend' || what === 'installed') renderMeta();
       if (what === 'installed') renderStrip();
     }),
@@ -1605,10 +1635,10 @@ export function mountWorkspace(root, model) {
       const k = e.key.toLowerCase();
       if (k === 't') {
         e.preventDefault();
-        newSession();
+        if (!e.repeat) newOnce();
       } else if (k === 'w') {
         e.preventDefault();
-        if (activeId) closeTab(activeId);
+        if (activeId && !e.repeat) closeTab(activeId);
       } else if (k === 'tab' && order.length > 1) {
         e.preventDefault();
         activate(order[(order.indexOf(activeId) + 1) % order.length]);
@@ -1617,7 +1647,7 @@ export function mountWorkspace(root, model) {
   };
   document.addEventListener('keydown', onKey);
   // 대화 밖(목록 · 사이드바)에 놓은 파일을 창이 열어 버리지 않게 한다
-  const noOpen = (e) => e.preventDefault();
+  const noOpen = (e) => [...(e.dataTransfer?.types || [])].includes('Files') && e.preventDefault();
   document.addEventListener('dragover', noOpen);
   document.addEventListener('drop', noOpen);
 
@@ -1668,7 +1698,12 @@ export function mountWorkspace(root, model) {
     else renderLanding();
   })();
 
+  const tick = setInterval(() => {
+    for (const el of root.querySelectorAll('.session-sub[data-at]')) el.textContent = `${timeAgo(Number(el.dataset.at))} · 메시지 ${el.dataset.count}개`;
+  }, 60000);
+
   return () => {
+    if ([...tabs.values()].some((t) => t.streaming)) toast('대화 화면을 나와서 쓰던 답을 멈췄습니다. 여기까지 쓴 것은 저장했습니다.', 'info', 6000);
     disposed = true;
     persistTabs();
     keepTexts();
@@ -1684,5 +1719,6 @@ export function mountWorkspace(root, model) {
       if (ready.length) keptFiles.set(tab.id, ready);
     }
     monitor.dispose();
+    clearInterval(tick);
   };
 }

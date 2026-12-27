@@ -78,7 +78,8 @@ const sameKind = (o, n) => o.nodeName === n.nodeName && (o.nodeName !== 'BUTTON'
 
 function syncAttrs(o, n) {
   for (const { name } of [...o.attributes]) if (name !== 'style' && !n.hasAttribute(name)) o.removeAttribute(name);
-  for (const { name, value } of n.attributes) if (name !== 'style' && o.getAttribute(name) !== value) o.setAttribute(name, value);
+  const keep = o.classList && o.classList.contains('copied'); // [복사됨] 표시가 떠 있는 동안에는 모양을 그대로 둔다
+  for (const { name, value } of n.attributes) if (name !== 'style' && !(keep && name === 'class') && o.getAttribute(name) !== value) o.setAttribute(name, value);
   if (o.style && o.style.cssText !== n.style.cssText) o.style.cssText = n.style.cssText; // 속성으로 넣으면 보안 정책(CSP)이 막는다
   for (const type of new Set([...Object.keys(o._on || {}), ...Object.keys(n._on || {})])) listen(o, type, (n._on && n._on[type]) || null);
 }
@@ -209,6 +210,14 @@ export const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).
 
 // ---------- 마크다운 ----------
 marked.setOptions({ gfm: true, breaks: true });
+// 서식에 쓰는 태그가 아니면(<package>, List<String> …) 글자 그대로 보인다. 그대로 두면 소독(DOMPurify)이 말없이 지운다 — 특히 답에
+// <script> 나 <style> 이라는 말이 나오면 그 뒤가 통째로 사라졌다. 서식 태그는 소문자일 때만(Box<A>, List<B> 의 A 와 B 는 서식이 아니다).
+// 할 일 표시(체크 상자)도 지워지므로 글자(☑ ☐)로 그린다
+const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const NOT_MD = // 서식 태그나 주석을 여는 것이 아닌 <
+  /<(?!!--|\/?(?:a|abbr|b|big|blockquote|br|caption|center|cite|code|dd|del|details|div|dl|dt|em|figcaption|figure|font|h[1-6]|hr|i|ins|kbd|li|mark|ol|p|pre|q|rp|rt|ruby|s|samp|small|span|strike|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|tr|tt|u|ul|wbr)(?=[\s/>]))/g;
+// walkTokens: marked 는 글에 <script> · <code> 가 나오면 그 뒤의 글을 태그로 풀리게 둔다 — 글은 언제나 글자로
+marked.use({ walkTokens: (t) => void (t.type === 'text' && t.escaped && (t.escaped = false)), renderer: { html: ({ text }) => (/^\s*<(script|style)\b/i.test(text) ? escapeHtml(text) : text.replace(NOT_MD, '&lt;')), checkbox: ({ checked }) => (checked ? '☑ ' : '☐ ') } });
 
 export function renderMarkdown(text) {
   const box = document.createElement('div');
@@ -239,7 +248,7 @@ export function renderMarkdown(text) {
     const wrap = document.createElement('div');
     wrap.className = 'codeblock';
     const btn = h('button', { class: 'code-copy', title: '코드 복사', type: 'button' }, icon('copy', 13), '복사');
-    btn.addEventListener('click', () => copyText(code ? code.textContent : pre.textContent, btn));
+    btn.addEventListener('click', () => copyText((code || pre).textContent.replace(/\n$/, ''), btn));
     pre.replaceWith(wrap);
     wrap.append(btn, pre);
   }

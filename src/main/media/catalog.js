@@ -28,24 +28,24 @@ function init(userData) {
 const recipeOf = (id) => RECIPES[id] || null;
 
 // 한 폴더의 파일 목록(크기 · sha256). 폴더 하나만 보므로 파일이 아주 많은 저장소에서도 한 번에 끝난다.
-async function listDir(repo, revision, dir) {
+async function listDir(repo, revision, dir, signal) {
   const sub = dir ? '/' + dir.split('/').map(encodeURIComponent).join('/') : '';
-  const tree = await hf.getJson(`${hf.base()}/api/models/${repo}/tree/${revision}${sub}`, repo);
+  const tree = await hf.getJson(`${hf.base()}/api/models/${repo}/tree/${revision}${sub}`, repo, signal);
   return hf.filesIn(tree);
 }
 
 // 저장소 하나의 정보를 한 번만 묻는다(같은 저장소를 여러 계열이 같이 쓴다)
-function lookup() {
+function lookup(signal) {
   const repos = new Map();
   const dirs = new Map();
   return {
     async repo(name) {
-      if (!repos.has(name)) repos.set(name, hf.getJson(`${hf.base()}/api/models/${name}`, name).then((i) => ({ revision: i.sha || 'main', gated: !!i.gated, downloads: i.downloads || 0, updatedAt: i.lastModified || '' })));
+      if (!repos.has(name)) repos.set(name, hf.getJson(`${hf.base()}/api/models/${name}`, name, signal).then((i) => ({ revision: i.sha || 'main', gated: !!i.gated, downloads: i.downloads || 0, updatedAt: i.lastModified || '' })));
       return repos.get(name);
     },
     async dir(name, dir) {
       const key = name + '|' + (dir || '');
-      if (!dirs.has(key)) dirs.set(key, this.repo(name).then((r) => listDir(name, r.revision, dir || '')));
+      if (!dirs.has(key)) dirs.set(key, this.repo(name).then((r) => listDir(name, r.revision, dir || '', signal)));
       return dirs.get(key);
     },
   };
@@ -265,7 +265,8 @@ function cached() {
   return memo;
 }
 
-const isStale = (data) => !data || !data.fetchedAt || Date.now() - data.fetchedAt > (data.failed ? RETRY_MS : TTL_MS);
+const partial = (data) => !!(data.failed || (data.arena && ((data.arena.ok === false && data.arena.error) || data.arena.missing)));
+const isStale = (data) => !data || !data.fetchedAt || Date.now() - data.fetchedAt > (partial(data) ? RETRY_MS : TTL_MS);
 
 // 새로 받는다. 한 계열도 확인하지 못했으면(인터넷이 안 됨) 예전 목록을 그대로 둔다.
 function refresh(opts = {}) {
@@ -297,4 +298,4 @@ function plan(it, quant, old) {
   return files;
 }
 
-module.exports = { init, cached, isStale, refresh, build, item, family, plan, recipeOf, visionSlot, lookup, dirOf, defaultsOf, fixedStepsOf, TTL_MS, SEED_FILE, VERSION };
+module.exports = { init, cached, isStale, partial, refresh, build, item, family, plan, recipeOf, visionSlot, lookup, dirOf, defaultsOf, fixedStepsOf, SEED_FILE, VERSION };

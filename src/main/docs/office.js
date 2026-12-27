@@ -109,7 +109,7 @@ const DOCX = { p: 'w:p', t: 'w:t', tr: 'w:tr', tc: 'w:tc', tab: 'w:tab', br: ['w
 const PPTX = { p: 'a:p', t: 'a:t', tr: 'a:tr', tc: 'a:tc', tab: 'a:tab', br: ['a:br'], skip: ['mc:Fallback'] };
 const HWPX = { p: 'hp:p', t: 'hp:t', tr: 'hp:tr', tc: 'hp:tc', tab: 'hp:tab', br: ['hp:lineBreak'], skip: ['hp:ctrl', 'hp:secPr'], as: { 'hp:nbSpace': ' ', 'hp:fwSpace': ' ' } };
 
-const docx = (zip) => tidy(paragraphs(zip.text('word/document.xml'), DOCX));
+const docx = (zip, part) => tidy(paragraphs(zip.text(part), DOCX));
 
 function pptx(zip) {
   const order = [];
@@ -255,7 +255,8 @@ function xlsx(zip) {
 // → { format, text }
 function extract(buf) {
   const zip = new Zip(buf);
-  if (zip.has('word/document.xml')) return { format: 'Word', text: docx(zip) };
+  const word = zip.has('word/document.xml') ? 'word/document.xml' : zip.names().find((n) => /^word\/document\d+\.xml$/i.test(n)); // Microsoft 365 는 document2.xml 로 저장하기도 한다
+  if (word) return { format: 'Word', text: docx(zip, word) };
   if (zip.has('xl/workbook.xml')) return { format: 'Excel', text: xlsx(zip) };
   if (zip.has('ppt/presentation.xml')) return { format: 'PowerPoint', text: pptx(zip) };
   if (zip.names().some((n) => /^Contents\/section\d+\.xml$/i.test(n))) return { format: '한글(hwpx)', text: hwpx(zip) };

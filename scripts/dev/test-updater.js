@@ -8,6 +8,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const assert = require('assert');
+const { EventEmitter } = require('events');
 const { listen, runner } = require('./media-fakes');
 
 const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'updater-test-' + Date.now());
@@ -16,6 +17,8 @@ process.env.SLUAGENT_HOME = path.join(tmp, 'home');
 for (const k of Object.keys(process.env)) if (/^SLUAGENT_UPDATE_/.test(k)) delete process.env[k];
 
 const updater = require('../../src/main/updater');
+const request = require('../../src/main/request');
+request._test.WAITS.splice(0, 3, 5, 5, 5); // 다시 물어보기까지 쉬는 시간을 줄인다
 const T = runner('test-updater');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
@@ -107,6 +110,13 @@ async function clean() {
       if (i >= 100) throw e;
       await sleep(100);
     }
+  }
+}
+const logged = (text) => fs.existsSync(path.join(updates(), 'log.txt')) && fs.readFileSync(path.join(updates(), 'log.txt'), 'utf8').includes(text);
+async function until(cond, ms = 15000) {
+  for (const t0 = Date.now(); !cond(); ) {
+    if (Date.now() - t0 > ms) throw new Error('기다리던 일이 일어나지 않는다: ' + cond + ' — ' + JSON.stringify(updater.status()));
+    await sleep(10);
   }
 }
 async function settle(ms = 4000) {
@@ -213,17 +223,18 @@ async function settle(ms = 4000) {
   await T.test('설치: 엔진을 먼저 내리고 → 설치 프로그램을 --updated --force-run 으로 띄우고 → 앱을 끝낸다', async () => {
     await clean();
     srv.release = release('0.7.1');
-    const c = context({ env: { SLUAGENT_UPDATE_API: srv.base + '/latest', SLUAGENT_UPDATE_FORCE: '1' }, allowTestSpawn: true }); // 진짜로 띄운다(whoami.exe)
+    const c = context({ env: { SLUAGENT_UPDATE_API: srv.base + '/latest', SLUAGENT_UPDATE_FORCE: '1' }, allowTestSpawn: true, graceMs: 0 }); // 진짜로 띄운다(whoami.exe — 바로 끝나므로 지켜보지 않는다)
     await updater.init(c);
     await updater.check({ manual: true });
     assert.strictEqual(updater.status().state, 'ready');
     if (!fs.existsSync(harmless)) return; // Windows 가 아니면 여기까지
     const [s, twice] = await Promise.allSettled([updater.install(), updater.install()]); // 두 번 눌러도 한 번만 띄운다
-    assert.deepStrictEqual([s.value.state, twice.status], ['installing', 'rejected']);
+    assert.deepStrictEqual([s.value.state, twice.value.state], ['installing', 'installing']);
     assert.deepStrictEqual(c.log, ['prepareQuit', 'quit']);
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(updates(), 'state.json'), 'utf8')).attempts, 1);
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(updates(), 'state.json'), 'utf8')).version, '0.7.1');
-    await assert.rejects(() => updater.install(), /준비되지 않았습니다/);
+    assert.strictEqual((await updater.install()).state, 'installing');
+    assert.deepStrictEqual(c.log, ['prepareQuit', 'quit'], '설치하는 중에 또 눌러도 다시 띄우지 않는다');
   });
 
   await T.test('시험용 주소로 받은 파일은 DRYRUN 을 주지 않아도 앱이 실행하지 않는다', async () => {
@@ -301,7 +312,7 @@ async function settle(ms = 4000) {
     assert.deepStrictEqual([fs.existsSync(file), fs.existsSync(path.join(updates(), 'dryrun.json')), c.log.length], [false, false, 0]);
   });
 
-  await T.test('되풀이 막기: 같은 버전의 설치가 두 번 안 되면 더 하지 않고 직접 받으라고 알린다', async () => {
+  await T.test('되풀이 막기: 같은 버전의 설치가 두 번 안 되면 저절로는 더 하지 않는다 · 단추를 누르면 또 해 본다', async () => {
     await clean();
     srv.release = release('0.7.1');
     for (const n of [1, 2]) {
@@ -318,8 +329,14 @@ async function settle(ms = 4000) {
     srv.hits.asset = 0;
     const s = await updater.check({ manual: false });
     assert.strictEqual(s.state, 'manual');
-    assert.match(s.error, /두 번 되지 않았습니다/);
-    assert.strictEqual(s.installAt, 0);
+    assert.match(s.error, /두 번 설치하려 했지만 끝나지 않았습니다/);
+    assert.deepStrictEqual([s.installAt, s.retry], [0, true]);
+    // [다시 해 보기]: 받아 둔 파일로 다시 설치할 수 있다(저절로 시작하지는 않는다)
+    srv.hits.asset = 0;
+    const r = await updater.check({ manual: true, download: true });
+    assert.deepStrictEqual([r.state, r.installAt, srv.hits.asset], ['ready', 0, 0]);
+    assert.strictEqual((await updater.install()).state, 'installing');
+    await updater.init(context());
     // 그 다음 버전이 나오면 다시 자동으로 한다
     srv.release = release('0.7.2');
     assert.strictEqual((await updater.check({ manual: false })).state, 'ready');
@@ -333,7 +350,8 @@ async function settle(ms = 4000) {
     for (const n of ['sluAgent-Setup-0.7.1.exe', 'sluAgent-Setup-0.7.0.exe', 'sluAgent-Setup-0.6.0.exe.part', 'sluAgent-Setup-0.6.0.exe.part.json', 'keep.txt']) fs.writeFileSync(path.join(updates(), n), 'x');
     const s = await updater.init(context({ version: '0.7.1' }));
     assert.strictEqual(s.updatedFrom, true);
-    assert.deepStrictEqual(fs.readdirSync(updates()).sort(), ['keep.txt']);
+    await until(() => logged('[0.7.1] 0.7.1 으로 업데이트했다'));
+    assert.deepStrictEqual(fs.readdirSync(updates()).sort(), ['keep.txt', 'log.txt']);
     // 설치 프로그램이 다시 켜 준 경우(--updated)
     await clean();
     assert.strictEqual((await updater.init(context({ version: '0.7.1', argv: ['x.exe', '--updated'] }))).updatedFrom, true);
@@ -415,6 +433,157 @@ async function settle(ms = 4000) {
     const n = srv.hits.api;
     await Promise.all([updater.check({ manual: true }), updater.check({ manual: true }), updater.check({ manual: true })]);
     assert.strictEqual(srv.hits.api, n + 1);
+  });
+
+  await T.test('켤 때 인터넷이 안 됐거나 받다가 끊기면: 조금 뒤에 저절로 다시 한다', async () => {
+    await clean();
+    srv.release = release('0.7.1');
+    let c = context({ retryMs: [60, 60] });
+    await updater.init(c);
+    srv.status = 500;
+    srv.hits.api = 0;
+    updater.start(5);
+    await until(() => srv.hits.api >= 3 && updater.status().state === 'idle');
+    srv.status = 200; // 인터넷이 돌아왔다
+    await until(() => updater.status().state === 'ready');
+    assert.strictEqual(updater.status().installAt, 0, '나중에 다시 해 보아 받은 것은 저절로 앱을 끄지 않는다(받아 두고 단추를 보인다)');
+    updater.dispose();
+    // 받기가 안 되면 까닭을 보이고(띠가 말없이 사라지지 않게) 이어서 받는다
+    await clean();
+    const bad = release('0.7.1');
+    srv.release = { ...bad, assets: [{ ...bad.assets[0], browser_download_url: srv.base + '/dl/none.exe' }] };
+    c = context({ retryMs: [60, 60] });
+    await updater.init(c);
+    updater.start(5);
+    await until(() => updater.status().state === 'error');
+    assert.match(updater.status().error, /새 버전 0\.7\.1 을 받지 못했습니다: .*조금 뒤에 이어서 받습니다/);
+    srv.release = bad;
+    await until(() => updater.status().state === 'ready');
+    updater.dispose();
+    // 다 받았는데 원본과 다르면 저절로 또 받지 않는다(30분마다 122MB 를 끝없이 받게 된다)
+    await clean();
+    const wrong = release('0.7.1');
+    srv.release = { ...wrong, assets: [{ ...wrong.assets[0], digest: 'sha256:' + 'a'.repeat(64) }] };
+    await updater.init((c = context({ retryMs: [30, 30] })));
+    srv.hits.asset = 0;
+    updater.start(5);
+    await until(() => updater.status().state === 'error');
+    await sleep(300);
+    assert.deepStrictEqual([srv.hits.asset, updater.status().state], [1, 'error']);
+    updater.dispose();
+    srv.release = wrong;
+    // 개발 실행(start 를 부르지 않음)은 저절로 다시 하지 않는다
+    await clean();
+    srv.status = 500;
+    await updater.init((c = context({ retryMs: [40] })));
+    await updater.check({ manual: false });
+    srv.status = 200;
+    srv.hits.api = 0;
+    await sleep(200);
+    assert.strictEqual(srv.hits.api, 0);
+  });
+
+  await T.test('받아 둔 것이 있으면 [지금 확인]이 안 되더라도 그대로 설치할 수 있다', async () => {
+    await clean();
+    srv.release = release('0.7.1');
+    await updater.init(context());
+    await updater.check({ manual: true });
+    srv.status = 500;
+    const s = await updater.check({ manual: true });
+    srv.status = 200;
+    assert.deepStrictEqual([s.state, /확인하지 못했습니다/.test(s.error)], ['ready', true]);
+    assert.strictEqual((await updater.install()).state, 'installing');
+  });
+
+  await T.test('[나중에]: 받아 둔 파일을 확인하는 중에 눌러도, 막 설치를 시작할 때 눌러도 듣는다', async () => {
+    await clean();
+    srv.release = release('0.7.1');
+    const c = context({ countdownMs: 40 });
+    await updater.init(c);
+    await updater.check({ manual: true }); // 지난번에 받아 둔 파일
+    await updater.init(c);
+    const p = updater.check({ manual: false });
+    updater.later();
+    assert.deepStrictEqual([(await p).state, updater.status().installAt], ['ready', 0]);
+    await sleep(150);
+    assert.deepStrictEqual([updater.status().state, fs.existsSync(path.join(updates(), 'dryrun.json'))], ['ready', false]);
+    // 예약한 설치가 막 시작됐을 때(설치할 자리를 보는 동안 누른다)
+    let go;
+    const gate = new Promise((r) => (go = r));
+    c.statfs = async () => (await gate, { bavail: 5000, bsize: 1 << 20 });
+    await updater.init(c);
+    await updater.check({ manual: false });
+    await until(() => updater.status().state === 'installing');
+    updater.later();
+    go();
+    await until(() => updater.status().state === 'ready');
+    assert.strictEqual(fs.existsSync(path.join(updates(), 'dryrun.json')), false);
+  });
+
+  await T.test('설치 프로그램 띄우기: 백신이 잡고 있으면 기다렸다가 · 뜨자마자 끝나면 앱을 끄지 않고 알린다', async () => {
+    await clean();
+    srv.release = release('0.7.1');
+    const env = { SLUAGENT_UPDATE_API: srv.base + '/latest', SLUAGENT_UPDATE_FORCE: '1' };
+    const child = (exit) => {
+      const e = new EventEmitter();
+      e.unref = () => {};
+      setImmediate(() => e.emit('spawn'));
+      if (exit !== undefined) setTimeout(() => e.emit('exit', exit), 20);
+      return e;
+    };
+    let calls = [];
+    let c = context({ env, allowTestSpawn: true, graceMs: 60, patienceMs: 10, spawn: (...a) => (calls.push(a), calls.length < 3 ? (() => { throw Object.assign(new Error('spawn EBUSY'), { code: 'EBUSY' }); })() : child()) });
+    await updater.init(c);
+    await updater.check({ manual: true });
+    assert.strictEqual((await updater.install()).state, 'installing');
+    assert.deepStrictEqual([calls.length, c.log], [3, ['prepareQuit', 'quit']]);
+    assert.deepStrictEqual([calls[2][1], calls[2][2].env.SLUAGENT_UPDATE_DIR, calls[2][2].cwd], [['--updated', '--force-run'], updates(), updates()]);
+    // 뜨자마자 끝났다
+    await clean();
+    c = context({ env, allowTestSpawn: true, graceMs: 300, spawn: () => child(5) });
+    await updater.init(c);
+    await updater.check({ manual: true });
+    const s = await updater.install();
+    assert.deepStrictEqual([s.state, /바로 끝났습니다\(코드 5\)/.test(s.error), c.log], ['ready', true, ['prepareQuit']]);
+    await until(() => logged('설치 프로그램을 띄우지 못했습니다'));
+  });
+
+  await T.test('임시 폴더에 자리가 없으면 설치하지 않고 까닭을 알린다(옛 버전을 치운 뒤에 자리가 모자라면 앱이 없어진다)', async () => {
+    await clean();
+    srv.release = release('0.7.1');
+    const c = context({ statfs: async () => ({ bavail: 300, bsize: 1 << 20 }) });
+    await updater.init(c);
+    await updater.check({ manual: true });
+    const s = await updater.install();
+    assert.deepStrictEqual([s.state, /디스크 공간이 부족해/.test(s.error), fs.existsSync(path.join(updates(), 'dryrun.json'))], ['ready', true, false]);
+    c.statfs = async () => ({ bavail: 5000, bsize: 1 << 20 });
+    await updater.init(c);
+    await updater.check({ manual: true });
+    assert.strictEqual((await updater.install()).state, 'installing');
+  });
+
+  await T.test('지난번 설치가 끝나지 않았으면: 설치 프로그램이 남긴 까닭을 읽는다', async () => {
+    await clean();
+    fs.mkdirSync(updates(), { recursive: true });
+    fs.writeFileSync(path.join(updates(), 'state.json'), JSON.stringify({ version: '0.7.1', attempts: 1 }));
+    fs.writeFileSync(path.join(updates(), 'installer.ini'), '[last]\r\nversion=0.7.1\r\nheld=resources\\app.asar\r\ncode=1\r\n');
+    let s = await updater.init(context());
+    assert.deepStrictEqual([s.unfinished, s.held, s.updatedFrom], ['0.7.1', '다른 프로그램이 resources\\app.asar 파일을 잡고 있었습니다', false]);
+    // 방금 설치 창에서 [취소]를 누르고 돌아온 것이면 곧바로 또 설치하려 들지 않는다
+    srv.release = release('0.7.1');
+    assert.deepStrictEqual([(await updater.check({ manual: false })).state, updater.status().installAt], ['ready', 0]);
+    // 한참 지난 일이면 다시 해 본다 · 자리가 모자랐던 것은 백신 탓으로 말하지 않는다
+    fs.writeFileSync(path.join(updates(), 'installer.ini'), '[last]\r\nversion=0.7.1\r\nheld=\r\ncode=3\r\n');
+    const old = new Date(Date.now() - 3600000);
+    fs.utimesSync(path.join(updates(), 'installer.ini'), old, old);
+    s = await updater.init(context());
+    assert.match(s.held, /드라이브에 자리가 모자랐습니다/);
+    assert.ok((await updater.check({ manual: false })).installAt > 0);
+    updater.dispose();
+    // 다른 버전의 기록은 믿지 않는다
+    fs.writeFileSync(path.join(updates(), 'state.json'), JSON.stringify({ version: '0.7.2', attempts: 2 }));
+    s = await updater.init(context());
+    assert.deepStrictEqual([s.unfinished, s.held], ['0.7.2', '']);
   });
 
   await T.test('받다가 끊긴 조각은 이어받는다', async () => {

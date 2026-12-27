@@ -11,7 +11,8 @@ const GiB = 1024 ** 3;
 
 (async () => {
   const hw = await hardware.detect();
-  const mine = hardware.budgetFor(hw, hw.auto);
+  const gpu = hardware.accelFor(hw, hw.auto);
+  const mine = { mode: gpu ? 'gpu' : 'cpu', vramBytes: gpu ? gpu.vramBytes : 0, ramBytes: hw.ramBytes };
   // 다른 사양에서는 어떻게 보일지도 같이 찍어 본다
   const views = [
     ['이 PC', mine],

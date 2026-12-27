@@ -3,7 +3,7 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
-const { writeFileAtomic } = require('./atomic');
+const { writeFileAtomic, readSteady } = require('./atomic');
 
 let dir = null;
 let index = null; // Map<id, meta> — 다 읽은 뒤에만 채워 넣는다
@@ -48,25 +48,27 @@ function metaOf(s) {
 
 // 저장된 대화를 모두 읽어 목록을 만든다. 읽는 도중에 온 요청은 같은 결과를 기다린다
 // (예전에는 빈 목록을 먼저 내놓고 채워서, 그 사이에 목록을 받은 화면이 "없는 대화" 로 알고 열린 탭을 지웠다).
+let damaged = 0; // 읽지 못한 대화 파일 수
 function loadIndex() {
   if (index) return Promise.resolve(index);
   if (!loading) {
     loading = (async () => {
       const map = new Map();
-      let files = [];
-      try {
-        files = await fsp.readdir(dir);
-      } catch {}
-      await Promise.all(
-        files
-          .filter((f) => f.endsWith('.json'))
-          .map(async (f) => {
-            try {
-              const s = JSON.parse(await fsp.readFile(path.join(dir, f), 'utf8'));
-              if (s && s.id && !gone.has(s.id)) map.set(s.id, metaOf(s));
-            } catch {}
-          })
-      );
+      const names = (await fsp.readdir(dir).catch(() => [])).filter((f) => f.endsWith('.json'));
+      // 한 번에 몇 개씩만 읽는다: 한꺼번에 열면 모든 대화의 글이 동시에 메모리에 올라오고, 푸는 동안 앱이 멈춘다
+      let i = 0;
+      const reader = async () => {
+        while (i < names.length) {
+          try {
+            const s = JSON.parse(await readSteady(path.join(dir, names[i++])));
+            if (!s || !s.id) damaged++;
+            else if (!gone.has(s.id)) map.set(s.id, metaOf(s));
+          } catch (e) {
+            if (e.code !== 'ENOENT') damaged++;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: 8 }, reader));
       index = map;
       return map;
     })();
@@ -93,10 +95,11 @@ async function counts() {
   return out;
 }
 
-async function get(id) {
-  const s = JSON.parse(await fsp.readFile(fileOf(id), 'utf8'));
-  return s;
+async function read(id) {
+  return JSON.parse(await fsp.readFile(fileOf(id), 'utf8'));
 }
+// 저장과 겹치지 않게 차례를 기다린다: Windows 에서는 읽는 중인 파일을 바꿔치기할 수 없어, 그 자리에 쓰다가 반쪽을 읽게 된다
+const get = (id) => locked(id, () => read(id));
 
 // 같은 대화에 대한 작업을 온 순서대로 하나씩 한다
 function locked(id, job) {
@@ -137,7 +140,7 @@ const save = (s) => locked(s.id, () => write(s));
 function edit(id, fn) {
   return locked(id, async () => {
     assertAlive(id);
-    const s = await get(id);
+    const s = await read(id);
     await fn(s);
     await write(s);
     return s;
@@ -206,5 +209,7 @@ function remove(id) {
 }
 
 const isGone = (id) => gone.has(id);
+// 읽지 못해 목록에 넣지 못한 대화 파일 수(정전 등으로 깨진 것). 예전에는 말없이 목록에서 사라졌다
+const unreadable = async () => (await loadIndex(), damaged);
 
-module.exports = { init, list, counts, get, save, edit, create, fork, update, remove, isGone, metaOf };
+module.exports = { init, list, counts, get, save, edit, create, fork, update, remove, isGone, unreadable, metaOf };
