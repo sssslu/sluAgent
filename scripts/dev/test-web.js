@@ -183,9 +183,9 @@ const server = http.createServer((req, res) => {
   const cases = { '<': rep('<'), '<!--': rep('<!-- x '), '<button ': rep('<button '), '<title ': rep('<title '), '<article ': rep('<article '), '<h1 ': rep('<h1 '), '<li ': rep('<li x '), '<script>': rep('<script>a'), '</p': rep('</p '), '<br ': rep('<br  ') };
   let worst = 0;
   for (const [name, input] of Object.entries(cases)) {
-    t = Date.now();
+    const c0 = process.cpuUsage(); // 흐른 시간이 아니라 쓴 시간: 다른 프로그램이 CPU 를 다 쓰고 있어도 같은 값이 나온다
     web.htmlToText(input);
-    const ms = Date.now() - t;
+    const ms = Math.round(process.cpuUsage(c0).user / 1000);
     worst = Math.max(worst, ms);
     assert(ms < 4000, `"${name}" 를 3MB 채운 페이지에 ${ms}ms 걸렸다`);
   }

@@ -88,6 +88,34 @@ const server = http.createServer((req, res) => {
   assert.strictEqual(log.length, 2);
   assert.ok(log[1].range > 0 && log[1].range <= 1500000, '두 번째 요청이 Range 로 이어받지 않았습니다: ' + JSON.stringify(log));
 
+  // 2-0) 체크섬은 받으면서 셈한다: 다 받은 파일을 처음부터 다시 읽는 것은, 이번에 다 보지 못한 조각이거나 셈이 다를 때뿐이다
+  {
+    const real = fs.createReadStream;
+    let reads = 0;
+    fs.createReadStream = (file, ...rest) => (String(file).endsWith('.part') && reads++, real(file, ...rest));
+    const again = async (what, want, run) => {
+      reads = 0;
+      await run();
+      assert.strictEqual(reads, want, what);
+    };
+    const at = (name) => path.join(dir, name);
+    const get = (query, name, sha256 = SHA) => fetchFile({ url: `http://127.0.0.1:${server.address().port}/sum${query}`, dest: at(name), size: DATA.length, sha256, retryDelay: 5 });
+    try {
+      await again('그냥 받기', 0, () => get('?sum=1', 's1'));
+      await again('끊겼다가 이어받기', 0, () => get('?sum=2&drop=2000000', 's2'));
+      await again('이어받기를 모르는 서버(처음부터 다시 보낸다)', 0, () => get('?sum=3&drop=2000000&norange=1', 's3'));
+      await again('앱을 껐다 켜서 이어받기', 1, async () => {
+        fs.writeFileSync(at('s4.part'), DATA.subarray(0, 3000000));
+        fs.writeFileSync(at('s4.part.json'), JSON.stringify({ url: 'x', size: DATA.length, sha256: SHA }));
+        await get('?sum=4', 's4');
+      });
+      await again('원본과 다른 파일', 1, () => assert.rejects(() => get('?sum=5', 's5', '0'.repeat(64)), /체크섬 불일치/));
+      for (const n of ['s1', 's2', 's3', 's4']) assert.ok(fs.readFileSync(at(n)).equals(DATA), n);
+    } finally {
+      fs.createReadStream = real;
+    }
+  }
+
   // 2-1) 받을 때마다 끊기지만 조금씩 나아간다 → 횟수(6번)를 넘겨도 끝까지 받는다
   await run('b2.bin', '?drop=300000&always=1', { retryDelay: 5 });
   assert.ok(same('b2.bin') && log.length > 6, '요청 ' + log.length + '번');
@@ -351,7 +379,8 @@ const server = http.createServer((req, res) => {
   }
 
   fs.rmSync(dir, { recursive: true, force: true });
-  console.log('OK: 내려받기 14가지 상황 확인 (정상, 끊김 이어받기, Range 무시, 잘못된 위치, 체크섬, 404/401, 429, 취소 후 이어받기, 남의 조각, 연결 실패 안내, 보안 인증서, 받을 자리, 잠긴 폴더, 새 폴더로 바꿔 놓기)');
+
+  console.log('OK: 내려받기 19가지 상황 확인 (정상, 끊김 이어받기, Range 무시, 잘못된 위치, 체크섬, 404/401, 429, 취소 후 이어받기, 남의 조각, 연결 실패 안내, 보안 인증서, 받을 자리, 잠긴 폴더, 새 폴더로 바꿔 놓기)');
 })().catch((e) => {
   console.error('FAIL:', e);
   fs.rmSync(dir, { recursive: true, force: true });

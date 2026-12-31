@@ -188,6 +188,36 @@ ok('엔진: 맞지 않는 그림 파일이면 까닭을 알리고, 글만 든 �
   assert.ok(/글 2자/.test((await ask(SEES, [{ role: 'user', content: '글만' }])).text));
   delete process.env.FAKE_MM_BAD;
 });
+ok('그림을 볼 수 있게 짧은 컨텍스트로 올라가 있을 때: 글만 묻는 것은 그대로 답하고, 넘치면 제 길이로 다시 올려 답한다', async () => {
+  const server = require('../../src/main/engine/server');
+  const store = require('../../src/main/engine/store');
+  const m = await store.get(SEES);
+  const was = { vramBytes: server.cfg.vramBytes, kv: m.meta.kvElemsPerToken };
+  // 글만이면 16K, 그림을 읽는 파일까지면 8K 로 잡히게 카드의 크기를 맞춘다
+  const need = 16384 * 6000;
+  m.meta.kvElemsPerToken = 6000 / (34 / 32);
+  server.configure({ vramBytes: (need + 700 * 1048576 + m.size + m.vision.size * 0.75) / 0.9 });
+  try {
+    await server.unload(SEES);
+    await ask(SEES, [pic]);
+    assert.strictEqual(server.loaded()[0].contextLength, 8192);
+    const pid = server.pids()[0];
+    assert.match((await ask(SEES, [{ role: 'user', content: '가'.repeat(2000) }])).text, /글 2000자/);
+    assert.strictEqual(server.pids()[0], pid, '다시 올리지 않는다');
+    // 1만 토큰은 8K 를 넘고, 7천 토큰은 들어가지만 답이 천 토큰 만에 끊긴다(제 길이로는 다 쓴다)
+    for (const chars of [20000, 14000]) {
+      await ask(SEES, [pic]);
+      assert.strictEqual(server.loaded()[0].contextLength, 8192);
+      assert.match((await ask(SEES, [{ role: 'user', content: '가'.repeat(chars) }])).text, new RegExp(`글 ${chars}자`));
+      assert.strictEqual(server.loaded()[0].contextLength, 16384);
+    }
+    await assert.rejects(() => ask(SEES, [{ role: 'user', content: '가'.repeat(40000) }]), { code: 'context' }); // 제 길이에도 넘치면 예전처럼 알린다
+  } finally {
+    m.meta.kvElemsPerToken = was.kv;
+    server.configure({ vramBytes: was.vramBytes });
+    await server.unload(SEES);
+  }
+});
 ok('모델을 제거하면 그림 파일도 함께 사라진다', async () => {
   const dir = engine.store.dirOf(SEES);
   assert.ok(fs.existsSync(path.join(dir, 'mmproj.gguf')));
@@ -195,6 +225,7 @@ ok('모델을 제거하면 그림 파일도 함께 사라진다', async () => {
   await engine.remove(SEES);
   assert.ok(!fs.existsSync(dir));
 });
+
 
 (async () => {
   let bad = 0;

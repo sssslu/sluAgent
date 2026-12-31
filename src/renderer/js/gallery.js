@@ -4,6 +4,7 @@
 import { api, h, clear, patch, icon, fmtBytes, fmtNum, toast, confirmDialog } from './util.js';
 
 const PAGE = 48;
+const MANY = 100; // 이보다 많이 한꺼번에 바꾸면 하는 동안 알린다
 const UNDO_MS = 10000; // 휴지통으로 옮긴 것을 바로 되돌릴 수 있는 동안
 const VIEWS = [
   ['all', '전체', ''],
@@ -42,6 +43,8 @@ export function mountGallery({ K, cell, open, onGone, cls = '', sizes = false })
   let loaded = false;
   let seq = 0;
   let typing = 0;
+  const doing = []; // 많은 것을 한꺼번에 바꾸는 일들 [{ text }]
+  let working = ''; // 그동안 보일 말
   const picked = new Set(); // 고른 것들의 id(아직 불러오지 않은 것도 들어 있을 수 있다)
   let anchor = ''; // Shift 로 이어 고를 때의 시작점
   let undo = { at: 0, ids: [] }; // 방금 잇달아 휴지통으로 옮긴 것들
@@ -136,8 +139,8 @@ export function mountGallery({ K, cell, open, onGone, cls = '', sizes = false })
     const all = data.total > 0 && picked.size >= data.total;
     patch(
       tools,
-      h('button', { class: 'btn small ghost', type: 'button', 'data-act': 'pick-all', disabled: !data.total, onClick: all ? unpick : pickAll }, icon('check', 13), all ? '고르기 풀기' : `모두 고르기 (${fmtNum(data.total)})`),
-      want.view === 'trash' && data.total ? h('button', { class: 'btn small ghost danger-text', type: 'button', 'data-act': 'empty-trash', onClick: emptyTrash }, icon('trash', 13), `휴지통 비우기 (${fmtBytes(data.trashBytes)})`) : null,
+      h('button', { class: 'btn small ghost', type: 'button', 'data-act': 'pick-all', disabled: !data.total || !!working, onClick: all ? unpick : pickAll }, icon('check', 13), all ? '고르기 풀기' : `모두 고르기 (${fmtNum(data.total)})`),
+      want.view === 'trash' && data.total ? h('button', { class: 'btn small ghost danger-text', type: 'button', 'data-act': 'empty-trash', disabled: !!working, onClick: emptyTrash }, icon('trash', 13), working || `휴지통 비우기 (${fmtBytes(data.trashBytes)})`) : null,
       h('span', { class: 'grow' }),
       sizes ? h('div', { class: 'seg gal-size', role: 'group', 'aria-label': '크기' }, SIZES.map(([id, label]) => h('button', { class: 'seg-btn' + (size === id ? ' on' : ''), type: 'button', 'data-size': id, onClick: () => setSize(id) }, label))) : null,
       h('button', { class: 'btn small ghost', type: 'button', title: '결과가 저장된 폴더를 엽니다', onClick: () => api.media.openOutputs(kind).catch((e) => toast(e.message, 'error')) }, icon('folder', 14), '폴더 열기')
@@ -224,16 +227,16 @@ export function mountGallery({ K, cell, open, onGone, cls = '', sizes = false })
 
   function renderBar() {
     const n = picked.size;
-    bar.hidden = !n;
+    bar.hidden = !n && !working;
     box.classList.toggle('picking', n > 0);
-    if (!n) return void clear(bar);
+    if (!n) return void clear(bar).append(...(working ? [h('strong', { class: 'gal-count' }, working)] : []));
     const ids = [...picked];
-    const act = (name, label, ic, fn, c = '') => h('button', { class: 'btn small ' + c, type: 'button', 'data-act': name, onClick: fn }, icon(ic, 13), label);
+    const act = (name, label, ic, fn, c = '') => h('button', { class: 'btn small ' + c, type: 'button', 'data-act': name, disabled: !!working, onClick: fn }, icon(ic, 13), label);
     const fav = want.view === 'favorite';
     const arch = want.view === 'archived';
     patch(
       bar,
-      h('strong', { class: 'gal-count' }, `${fmtNum(n)}${unit} 고름`),
+      h('strong', { class: 'gal-count' }, working || `${fmtNum(n)}${unit} 고름`),
       want.view === 'trash'
         ? [act('restore', '되살리기', 'undo', () => restore(ids)), act('purge', '영구 삭제', 'trash', () => purge(ids), 'danger')]
         : [
@@ -257,12 +260,26 @@ export function mountGallery({ K, cell, open, onGone, cls = '', sizes = false })
       return null;
     }
   };
+  // 고른 것이 많으면(수백 장이면 몇 초) 하는 동안 단추를 막고 그렇게 적어 둔다: 말없이 있으면 안 눌린 줄 알고 또 누른다
+  const many = async (ids, text, fn, what) => {
+    if (ids.length < MANY) return tried(fn, what);
+    const me = { text: `${fmtNum(ids.length)}${unit} ${text}` };
+    doing.push(me); // 하는 사이에 알림의 [되돌리기]로 또 하나가 겹칠 수 있다: 다 끝나야 단추를 풀어 준다
+    const show = () => ((working = doing.length ? doing.at(-1).text : ''), renderTop(), renderBar());
+    show();
+    try {
+      return await tried(fn, what);
+    } finally {
+      doing.splice(doing.indexOf(me), 1);
+      show();
+    }
+  };
   const drop = (ids) => {
     for (const id of ids) picked.delete(id);
   };
   // 표시를 바꾸고 목록을 새로 읽는다. told: 몇 개를 바꿨는지 알린다. trash · restore · purge 는 하지 못했으면 false
   async function flag(ids, change, told = false) {
-    const n = await tried(() => api.media.mark(kind, ids, change), '바꾸지 못했습니다');
+    const n = await many(ids, '바꾸는 중…', () => api.media.mark(kind, ids, change), '바꾸지 못했습니다');
     if (n === null) return;
     if (told) {
       const what = 'favorite' in change ? (change.favorite ? '즐겨찾기에 넣었습니다' : '즐겨찾기에서 뺐습니다') : change.archived ? '보관했습니다' : '보관을 풀었습니다';
@@ -272,7 +289,7 @@ export function mountGallery({ K, cell, open, onGone, cls = '', sizes = false })
     await load();
   }
   async function trash(ids) {
-    const n = await tried(() => api.media.mark(kind, ids, { trashed: true }), '휴지통으로 옮기지 못했습니다');
+    const n = await many(ids, '옮기는 중…', () => api.media.mark(kind, ids, { trashed: true }), '휴지통으로 옮기지 못했습니다');
     if (n === null) return false;
     drop(ids);
     onGone(ids);
@@ -287,7 +304,7 @@ export function mountGallery({ K, cell, open, onGone, cls = '', sizes = false })
     await load();
   }
   async function restore(ids, quiet = false) {
-    const n = await tried(() => api.media.mark(kind, ids, { trashed: false }), '되살리지 못했습니다');
+    const n = await many(ids, '되살리는 중…', () => api.media.mark(kind, ids, { trashed: false }), '되살리지 못했습니다');
     if (n === null) return false;
     drop(ids);
     if (!quiet) toast(`${count(n, '을', '를')} 되살렸습니다`, 'ok');
@@ -297,7 +314,7 @@ export function mountGallery({ K, cell, open, onGone, cls = '', sizes = false })
   async function purge(ids) {
     const ok = await confirmDialog({ title: '영구 삭제', message: `${count(ids.length, '을', '를')} 완전히 지웁니다. 되돌릴 수 없습니다.`, confirmLabel: '영구 삭제', danger: true });
     if (!ok) return false;
-    const r = await tried(() => api.media.purge(kind, ids), '지우지 못했습니다');
+    const r = await many(ids, '지우는 중…', () => api.media.purge(kind, ids), '지우지 못했습니다');
     if (!r) return false;
     drop(ids);
     if (r.locked) toast(`${count(r.locked, '은', '는')} 다른 프로그램이 쓰는 중이라 지우지 못했습니다. 닫은 뒤에 다시 지워 주세요.`, 'error', 8000);

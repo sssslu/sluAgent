@@ -124,11 +124,13 @@ const starts = path.join(tmp, 'starts.txt');
 const startsOf = () => (fs.existsSync(starts) ? fs.readFileSync(starts, 'utf8').trim().split('\n').filter(Boolean) : []).map((l) => l.split(' ')).map(([pid, , ctx]) => ({ pid: Number(pid), ctx: Number(ctx) }));
 const extra = new Set(); // 시험이 따로 띄운 프로세스(끝에 PID 로 정리한다)
 
-function addModel(name) {
+// extra: 기록에 더 적을 것. 그림을 읽는 파일의 크기(vision)를 주면 그 파일도 놓는다
+function addModel(name, { meta, vision, ...extra } = {}) {
   const dir = store.dirOf(name);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, store.MODEL_FILE), 'not a real model');
-  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ name, size: 1000, sha256: '', link: 'copy', source: { kind: 'local' }, addedAt: Date.now(), meta: { contextLength: 131072, kvElemsPerToken: 1000, capabilities: ['completion'] } }));
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ name, size: 1000, sha256: '', link: 'copy', source: { kind: 'local' }, addedAt: Date.now(), meta: { contextLength: 131072, kvElemsPerToken: 1000, capabilities: ['completion'], ...meta }, ...(vision ? { vision: { size: vision, sha256: 'x' } } : {}), ...extra }));
+  if (vision) fs.writeFileSync(path.join(dir, 'mmproj.gguf'), 'not a real file');
   store.invalidate();
 }
 
@@ -155,6 +157,58 @@ process.exitCode = 1; // 풀리지 않은 약속이 있으면 node 는 조용히
   await until(() => !alive(pid1), '내린 프로세스가 끝남');
   assert.deepStrictEqual([server.loaded(), JSON.parse(fs.readFileSync(pidFile(), 'utf8'))], [[], []]);
   ok('올리고, 다시 쓰고, 내린다(프로세스와 기록이 함께 사라진다)');
+
+  // 되돌아갈 자리(-ctxcp)는 RAM 에 맞춘다: 섞어 쓰는 27B 모델은 하나가 150MB 라, 엔진 기본값(32개)이면 4.7GB 까지 늘어난다
+  const kept = [];
+  for (const gb of [16, 32, 64]) {
+    server.configure({ ramBytes: gb * 1024 ** 3 });
+    (await server.acquire(A)).release();
+    kept.push((/-ctxcp (\d+)/.exec(fs.readFileSync(path.join(paths.logsDir(), 'server-last.log'), 'utf8')) || [])[1]);
+    await server.unload(A);
+  }
+  server.configure({ ramBytes: 32 * 1024 ** 3 });
+  assert.deepStrictEqual(kept, ['8', '16', undefined]);
+  ok('RAM 이 적은 PC 에서는 되돌아갈 자리를 덜 떠 두게 한다');
+
+  // 끝내기: 바로 끝내고, 그것이 안 되면 taskkill 로
+  const { ChildProcess } = require('child_process');
+  const kill = ChildProcess.prototype.kill;
+  (await server.acquire(A)).release();
+  const pidK = server.pids()[0];
+  ChildProcess.prototype.kill = function (sig) {
+    this._handle.kill = () => -4048; // EPERM
+    try {
+      return kill.call(this, sig);
+    } finally {
+      delete this._handle.kill;
+    }
+  };
+  await server.unload(A);
+  ChildProcess.prototype.kill = kill;
+  assert.ok(!alive(pidK));
+  ok('엔진을 바로 끝내지 못하면 taskkill 로 끝낸다');
+
+  // 12GB 카드에서 글만이면 16K, 그림을 읽는 파일까지 올리면 8K 로 잡히는 모델(Gemma 3 12B Q4_K_M 의 크기)
+  const P = 'test/sees:1';
+  addModel(P, { size: 7.3e9, vision: 854e6, meta: { kvElemsPerToken: 170000 } });
+  server.configure({ vramBytes: 12 * 1024 ** 3 });
+  fs.rmSync(starts, { force: true });
+  const got = [];
+  for (const vision of [false, true, false, true, false]) {
+    const l = await server.acquire(P, { vision });
+    got.push([l.ctx, !!l.short]);
+    l.release();
+  }
+  assert.deepStrictEqual(got, [[16384, false], [8192, false], [8192, true], [8192, false], [8192, true]]);
+  assert.strictEqual(startsOf().length, 2, '글과 그림을 오갈 때마다 다시 올리지 않는다');
+  // 생각하는 모델은 자리에 맞춰 생각을 줄인다: 짧은 것을 빌려주지 않고 제 길이로 올린다
+  (await server.acquire(P, { vision: true })).release();
+  lease = await server.acquire(P, { roomy: true });
+  assert.deepStrictEqual([lease.ctx, !!lease.short], [16384, false]);
+  lease.release();
+  await server.unload(P);
+  server.configure({ vramBytes: 16 * 1024 ** 3 });
+  ok('그림이 든 대화와 글뿐인 대화를 오가도 모델을 다시 올리지 않는다');
 
   console.log('메모리가 모자랄 때');
   process.env.FAKE_OOM_ABOVE = '20000';
@@ -195,6 +249,19 @@ process.exitCode = 1; // 풀리지 않은 약속이 있으면 node 는 조용히
   delete process.env.FAKE_CTX;
   await server.unload(A);
   ok('직접 고른 길이는 낮추지 않고 오류로 알리고, 엔진이 스스로 짧게 잡은 경우도 다시 올리지 않는다');
+
+  // PC 의 메모리가 바닥나면 Windows 가 엔진을 로그 한 줄 없이 끝낸다. 예전에는 "모델을 올리지 못했습니다: " 로 끝나 까닭을 알 수 없었다
+  for (const code of [0xc000012d, 0xc0000017 | 0]) assert.deepStrictEqual([server.explainExit([], code).ram, /RAM.*바닥나/.test(server.explainExit([], code).message)], [true, true]);
+  assert.match(server.explainExit([], 1).message, /까닭을 남기지 않고 끝났습니다 \(코드 1\)/);
+  assert.match(server.explainExit([], 0xc0000005).message, /코드 0xc0000005/);
+  assert.match(server.explainExit(['0.1 E something error here'], 1).message, /something error here/);
+  // 그래픽카드 탓이 아니므로, 카드에 여유를 더 두고(그만큼 RAM 을 더 쓴다) 다시 올리지 않는다
+  process.env.FAKE_DIE = '0xC000012D';
+  fs.rmSync(starts, { force: true });
+  await assert.rejects(() => server.acquire(A, { numCtx: 16384 }), /RAM.*바닥나/);
+  assert.strictEqual(startsOf().length, 1);
+  delete process.env.FAKE_DIE;
+  ok('로그 없이 끝난 엔진: 메모리가 바닥난 것이면 그렇게, 아니면 코드를 알린다');
 
   console.log('올리는 중에');
   process.env.FAKE_LOAD_MS = '9000'; // 다 올라가기 전에 끝나는지 본다: 바쁜 PC 에서도 넉넉하게

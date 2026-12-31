@@ -56,8 +56,9 @@ export function patch(box, ...children) {
   return box;
 }
 
-function syncChildren(old, next) {
-  const have = [...old.childNodes];
+//   from: 앞의 이만큼은 건드리지 않는다
+function syncChildren(old, next, from = 0) {
+  const have = [...old.childNodes].slice(from);
   const want = [...next.childNodes];
   want.forEach((n, i) => {
     const o = have[i];
@@ -259,6 +260,65 @@ export function renderMarkdown(text) {
     wrap.appendChild(table);
   }
   return box;
+}
+
+// 쓰는 중인 답을 그린다. 다 쓰인 앞부분(끝난 문단 · 표 · 코드)은 그대로 두고, 아직 바뀔 수 있는 끝부분만 다시 변환한다.
+// 예전에는 한 조각이 올 때마다 글 전체를 다시 변환해서, 그리는 일이 답 길이의 제곱으로 늘었다(2만 8천 자에 8초, 6천 자에 0.6초).
+//   draw(지금까지의 글), left(): 다시 그려야 하는 끝부분의 길이, reset(): 처음부터
+// 다 쓴 답은 renderMarkdown 으로 한 번에 다시 그리므로, 뒤에 나온 것이 앞을 바꾸는 드문 글(링크 정의)도 끝에는 맞게 보인다.
+export function liveMarkdown(box) {
+  let done = 0; // 이 글자까지는 다 그렸다
+  let kept = 0; // 거기까지의 요소 수
+  let rest = 0;
+  let wait = 0; // 나눌 수 없었으면 끝부분이 이만큼 길어질 때까지 다시 해 보지 않는다(그릴 때마다 견주면 통째로 그리는 것보다 느리다)
+  return {
+    draw(text) {
+      const tail = text.slice(done);
+      const view = renderMarkdown(tail);
+      const nodes = view.childNodes.length; // 아래에서 옮겨 심으면 줄어든다
+      syncChildren(box, view, kept);
+      rest = tail.length;
+      if (rest < wait) return;
+      const cut = settledLength(tail);
+      if (!cut) return;
+      // 나눠서 그린 것이 이어서 그린 것과 요소 수가 다르면(서로 얽힌 글) 나누지 않는다
+      const front = renderMarkdown(tail.slice(0, cut)).childNodes.length;
+      if (front + renderMarkdown(tail.slice(cut)).childNodes.length !== nodes) return void (wait = rest * 2);
+      wait = 0;
+      done += cut;
+      kept += front;
+      rest -= cut;
+    },
+    left: () => rest,
+    reset() {
+      done = kept = rest = wait = 0;
+      box.replaceChildren();
+    },
+  };
+}
+
+// 뒤에 무엇이 더 와도 바뀌지 않는 앞부분의 길이. 마지막 덩어리(이어질 수 있는 문단 · 목록 · 닫히지 않은 코드)는 넣지 않는다.
+// HTML 은 뒤의 덩어리까지 감쌀 수 있어(<div> … </div>) 거기서 멈춘다
+function settledLength(text) {
+  let tokens;
+  try {
+    tokens = marked.lexer(text);
+  } catch {
+    return 0;
+  }
+  const before = (i) => {
+    while (i >= 0 && tokens[i].type === 'space') i--;
+    return i;
+  };
+  let last = before(tokens.length - 1);
+  // 바로 앞의 것 하나도 아직일 수 있다. 목록: 마지막의 "10" 이 "10." 이 되면 문단이 아니라 그 목록의 다음 줄이 된다.
+  // 빈 줄 없이 붙은 글: 마지막의 "#" 이 "#여행" 이 되면 제목이 아니라 그 문단(인용 · 표)의 다음 줄이 된다.
+  // 그보다 앞의 것은 끝났다: 바로 앞의 것이 어디서 시작하는지는 더 바뀌지 않는다
+  const i = before(last - 1);
+  if (i >= 0 && (tokens[i].type === 'list' || (i === last - 1 && /^(paragraph|text|blockquote|table)$/.test(tokens[i].type)))) last = i;
+  let front = '';
+  for (let i = 0; i < last && tokens[i].type !== 'html'; i++) front += tokens[i].raw;
+  return text.startsWith(front) ? front.length : 0; // 변환기가 줄바꿈 등을 바꿔 읽어 길이를 알 수 없으면 나누지 않는다
 }
 
 export async function copyText(text, btn) {

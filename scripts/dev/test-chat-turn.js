@@ -1,13 +1,13 @@
 // 확인: 대화 한 차례를 처음부터 끝까지(src/main/main.js) — 컨텍스트에 맞춰 줄이기, 승인 묻기와 기다리기, 끊긴 도구 호출,
 // 저장하지 못한 답, 빈 답과 다시 생성, 붙인 문서 재기.
 // 진짜 main.js 를 창 없이 돌리고 모델이 할 말은 시험이 정한다(main-harness.js). 엔진은 가짜고 인터넷 · GPU 를 쓰지 않는다.
-//   node scripts/dev/test-chat-turn.js
+//   node scripts/dev/test-chat-turn.js [이름에 든 글자]
 //   SLUAGENT_TEST_SRC=<다른 판의 폴더> 를 주면 그 판으로 돌린다(0.10.0 에서는 거의 다 실패해야 한다)
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const assert = require('assert');
-const { start } = require('./main-harness');
+const { start, main } = require('./main-harness');
 
 const tmp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'sluAgent-dev', 'chat-turn-test-' + process.pid);
 const A = 'test/model-a:1';
@@ -170,7 +170,7 @@ ok('짧은 호출이 아주 많은 대화: 답할 자리가 남으면 오래된 
   assert.ok(last.tokens > last.ctx * 0.8 && last.tokens < last.ctx - 1024, '시험이 보려던 길이가 아니다: ' + last.tokens);
   assert.deepStrictEqual([d.error, argsOf(last).length], [null, 285]);
 });
-ok('오래된 것을 줄이는 자리는 여섯 번에 한 번만 옮긴다: 그 사이에는 앞부분이 그대로라 엔진이 다시 읽지 않는다', async () => {
+ok('자리가 넉넉하면 오래된 결과도 줄이지 않는다: 앞부분이 그대로라 엔진이 다시 읽지 않는다', async () => {
   const c = await open({ agent: true, ctx: 131072 });
   c.put('in.txt', lines(60, 40));
   app.approve = () => 'always';
@@ -180,7 +180,105 @@ ok('오래된 것을 줄이는 자리는 여섯 번에 한 번만 옮긴다: 그
   assert.ok(d.error === null && app.requests.length === 21, d.error);
   const same = (r, before) => JSON.stringify(r.messages.slice(0, before.messages.length)) === JSON.stringify(before.messages);
   const moved = app.requests.flatMap((r, i) => (i && !same(r, app.requests[i - 1]) ? [i] : [])); // 앞부분이 달라진 요청(그때까지의 도구 결과 수)
-  assert.deepStrictEqual(moved, [12, 18]);
+  assert.deepStrictEqual(moved, []);
+});
+
+// 이미 읽은 글인데 앞부분이 달라져 엔진이 다시 읽어야 하는 토큰 수(요청마다 앞의 요청과 견준다)
+const tokensOf = (m) => Math.ceil(((m.content || '') + (m.tool_calls ? JSON.stringify(m.tool_calls.map((c) => c.function)) : '')).length / 2) + 8;
+function reread(list) {
+  let again = 0;
+  let needed = 0;
+  let worst = 0;
+  list.forEach((r, i) => {
+    const before = i ? list[i - 1].messages : [];
+    let p = 0;
+    while (p < before.length && p < r.messages.length && JSON.stringify(before[p]) === JSON.stringify(r.messages[p])) p++;
+    const read = r.messages.slice(p).reduce((n, m) => n + tokensOf(m), 0);
+    const fresh = r.messages.slice(before.length).reduce((n, m) => n + tokensOf(m), 0);
+    needed += fresh;
+    again += read - fresh;
+    worst = Math.max(worst, read - fresh);
+  });
+  return { again, needed, worst };
+}
+// 웹에서 찾아 읽고 답하기를 여러 번: 검색 결과와 페이지의 길이(글자)
+async function webChat(ctx, search, page, questions, answer = 300) {
+  const c = await open({ ctx });
+  await app.call('sessions:update', c.id, { agent: { enabled: false, cwd: '', web: true } });
+  app.approve = () => 'always'; // 페이지를 여는 것은 허락을 묻는다
+  const tools = main('tools');
+  const real = tools.execute;
+  tools.execute = async (name) => ({ ok: true, text: '가'.repeat(name === 'web_search' ? search : page) });
+  try {
+    for (let q = 0; q < questions; q++) {
+      play(use('web_search', { query: '질문 ' + q }), use('web_fetch', { url: 'https://example.com/' + q }), { content: '답 '.repeat(answer / 2) });
+      const d = await app.say(c.id, `${q}번째로 궁금한 것`);
+      assert.strictEqual(d.error, null);
+    }
+  } finally {
+    tools.execute = real;
+  }
+  return app.requests.filter((r) => !r.over);
+}
+ok('웹에서 여러 번 찾아 읽는 대화: 이미 읽은 것을 거듭 다시 읽지 않는다', async () => {
+  // SHOW='[[24576,3000,9000]]' 처럼 주면 그 경우만 재서 보여 준다(다른 판과 견줄 때: SLUAGENT_TEST_SRC)
+  const show = process.env.SHOW && JSON.parse(process.env.SHOW);
+  for (const [ctx, search, page] of show || [[32768, 3000, 9000], [32768, 2000, 6000]]) {
+    app.requests.length = 0;
+    const r = reread(await webChat(ctx, search, page, 10));
+    if (show) console.log('     ', ctx, search, page, JSON.stringify(r));
+    else assert.ok(r.again < r.needed * 0.95, JSON.stringify([ctx, search, page, r])); // 0.12.0 에서는 1.4 ~ 1.6 배
+  }
+});
+
+// 도구를 쓴 지난 대화를 만들어 넣는다. sizes: 결과마다 글자 수
+const past = (c, sizes) =>
+  app.sessions.edit(c.id, (s) => {
+    s.messages.push({ role: 'user', content: '찾아봐 줘' });
+    sizes.forEach((n, i) => s.messages.push({ role: 'assistant', content: '', toolCalls: [{ id: 'p' + i, name: 'web_search', args: { query: 'q' + i } }] }, { role: 'tool', name: 'web_search', callId: 'p' + i, content: '가'.repeat(n), ok: true }));
+    s.messages.push({ role: 'assistant', content: '찾았습니다.' });
+  });
+const sentTo = (r) => r.messages.filter((m) => m.role === 'tool').map((m) => m.content.length);
+ok('반까지 줄일 수 없거나 파일을 붙인 대화는, 최근 여섯 개를 그대로 두고 앞의 것만 줄인다', async () => {
+  const web = { agent: { enabled: false, cwd: '', web: true } };
+  const short = await open({ ctx: 16384 });
+  await app.call('sessions:update', short.id, web);
+  await past(short, Array(8).fill(3000));
+  play({ content: '네.' });
+  assert.strictEqual((await app.say(short.id, '그래서?')).error, null);
+  assert.deepStrictEqual(sentTo(app.requests.at(-1)).map((n) => n >= 3000), [false, false, true, true, true, true, true, true]);
+  const file = await open({ ctx: 32768 });
+  await app.call('sessions:update', file.id, web);
+  await past(file, Array(11).fill(5000));
+  play({ content: '네.' });
+  const text = '문서의 한 줄입니다.\n'.repeat(330);
+  assert.strictEqual((await app.say(file.id, '그래서?', { attachments: [{ kind: 'file', name: '문서.txt', format: 'TXT', text, total: text.length }] })).error, null);
+  assert.deepStrictEqual(sentTo(app.requests.at(-1)).map((n) => n >= 5000), Array.from({ length: 11 }, (_, i) => i >= 5));
+});
+ok('메모리가 모자라 짧게 올라갔을 때 줄인 결과는, 제 길이로 다시 올라가면 도로 다 보낸다', async () => {
+  await app.call('models:unload', A);
+  process.env.FAKE_OOM_ABOVE = '20000';
+  const c = await open({ ctx: 0 });
+  await app.call('sessions:update', c.id, { agent: { enabled: false, cwd: '', web: true } });
+  await past(c, [9000, 9000, 2000, 2000, 2000]);
+  play({ content: '네.' }, { content: '네.' });
+  assert.strictEqual((await app.say(c.id, '하나')).error, null);
+  assert.deepStrictEqual(sentTo(app.requests.at(-1)).map((n) => n >= 9000), [false, false, false, false, false]);
+  delete process.env.FAKE_OOM_ABOVE;
+  await app.call('models:unload', A);
+  assert.strictEqual((await app.say(c.id, '둘')).error, null);
+  assert.deepStrictEqual(sentTo(app.requests.at(-1)), [9000, 9000, 2000, 2000, 2000]);
+});
+ok('컨텍스트 길이를 늘리면 바로 다음 말부터, 줄여 보내던 결과를 도로 다 보낸다', async () => {
+  const c = await open({ ctx: 16384 });
+  await app.call('sessions:update', c.id, { agent: { enabled: false, cwd: '', web: true } });
+  await past(c, [9000, 9000, 9000, 2000, 2000]);
+  play({ content: '네.' }, { content: '네.' });
+  assert.strictEqual((await app.say(c.id, '하나')).error, null);
+  assert.ok(sentTo(app.requests.at(-1))[0] < 9000);
+  await app.call('sessions:update', c.id, { numCtx: 32768 });
+  assert.strictEqual((await app.say(c.id, '둘')).error, null);
+  assert.deepStrictEqual(sentTo(app.requests.at(-1)), [9000, 9000, 9000, 2000, 2000]);
 });
 
 // ---------- 승인 ----------
@@ -384,7 +482,7 @@ ok('읽지 못하는 대화 파일이 있으면 켤 때 알린다(지우지 않�
   fs.writeFileSync(damaged, Buffer.alloc(300)); // 저장하는 순간 전원이 나가면 크기만 맞고 속은 0 인 파일이 남기도 한다
   try {
     app = await start({ dir: tmp, models: [A, B], vramMB: 24576 });
-    for (const [name, fn] of tests) {
+    for (const [name, fn] of tests.filter(([n]) => n.includes(process.argv[2] || ''))) {
       try {
         await fn();
         console.log('  ok  ' + name);

@@ -6,13 +6,14 @@ const tools = require('./tools');
 const web = require('./web');
 const settings = require('./settings');
 const engine = require('./engine');
-const { buildMessages, shrinkFiles } = require('./messages');
+const { buildMessages, shrinkFiles, nextCut } = require('./messages');
 const attachments = require('./attachments');
 const docs = require('./docs');
 const Fit = require('../shared/fit');
 const sessions = require('./sessions');
 const monitor = require('./monitor');
 const recommend = require('./recommend');
+const stale = require('./stale');
 const migrate = require('./migrate');
 const hardware = require('./hardware');
 const media = require('./media');
@@ -43,7 +44,7 @@ if (!primary) {
   // 그래픽카드·RAM 을 알아내는 데 1~2초 걸린다. 창이 뜨기 전에 시작해 둔다.
   hardware.detect().catch(() => {});
   // 창을 닫고 만드는 중이었으면 그 창이 다시 나온다. 끄는 중(엔진을 내리는 몇 초)이면 다 끈 뒤에 새로 켠다 — 업데이트를 설치하러 끄는 중이면 설치 프로그램이 켠다
-  app.on('second-instance', () => (quitting ? (reopen = updater.status().state !== 'installing') : background.show()));
+  app.on('second-instance', () => (quitting || closing ? askReopen() : background.show()));
 }
 // 알림이 이 앱의 이름으로 뜨게(설치 파일이 만든 바로가기의 이름과 같아야 한다)
 if (app.isPackaged) app.setAppUserModelId('local.sluagent.app');
@@ -95,7 +96,8 @@ function createWindow() {
   });
   // 만드는 중에 창을 닫으면 물어본다(창만 닫고 계속 만들지, 앱을 끌지). 화면이 대답하지 않으면 그냥 끈다
   win.on('close', (e) => {
-    if (quitting || !background.working()) return;
+    if (quitting) return;
+    if (!background.working()) return void (closing = true);
     e.preventDefault();
     background.show(); // 작업 표시줄에서 닫으면 창이 최소화되어 있을 수 있다: 묻는 것이 보이게
     clearTimeout(closeTimer);
@@ -210,6 +212,7 @@ const approvals = new Map(); // callId -> { sessionId, resolve }
 const autoApprove = new Map(); // sessionId -> Set('write' | 'command' | 'web')  (앱을 끄면 초기화)
 const MAX_AGENT_STEPS = 30;
 const fileCaps = new Map(); // sessionId -> { key, ctx, cap }  붙인 파일을 지난 차례에 얼마나 줄였는가
+const cuts = new Map(); // sessionId -> { key, ctx, cut }  앞에서부터 몇 개의 도구 결과를 줄여 보내고 있는가
 const LET_GO_MS = 60000; // 승인을 이만큼 기다리면 모델을 놓아준다
 
 function titleFrom(text) {
@@ -420,7 +423,10 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
     let error = null;
     let produced = false; // 이번 차례에 저장한 답이 있는가
     let release = () => {};
-    // 컨텍스트가 넘칠 때 도구 결과를 줄이는 단계(messages.js): 그대로 → 최근 여섯만 그대로 → 둘이나 셋 → 둘 → 하나 → 그것도 넘친 만큼 줄임(fit) → 오래된 호출은 통째로 뺌.
+    // 컨텍스트가 찰 때 도구 결과를 줄이는 법. 먼저 앞의 것 몇 개(cut)를 한 번에 줄여 보낼 글을 컨텍스트의 반으로 만들고, 다시 찰 때까지 그 자리를 그대로 둔다:
+    // 줄이는 자리가 옮겨지면 엔진이 거기서부터 다시 읽어야 한다(예전에는 컨텍스트가 차면 요청마다 하나씩 옮겨서, 웹에서 여러 번 찾아 읽는
+    // 대화가 필요한 것보다 1.5배를 더 읽었다). 그래도 넘치거나 파일 · 그림을 붙인 대화면 아래 단계를 차례로 밟는다:
+    // 그대로 → 최근 여섯만 그대로 → 둘이나 셋 → 둘 → 하나 → 그것도 넘친 만큼 줄임(fit) → 오래된 호출은 통째로 뺌.
     // 한 단계씩 다 거쳐야 fit 을 "가장 최근 것만 남은 요청"에서 셈한다(건너뛰면 다른 결과의 몫까지 그 하나에서 빼서, 다 들어갈 것도 앞부분만 보낸다).
     // 끝의 두 단계가 없으면, 최근 결과 한두 개가 컨텍스트보다 큰 대화나 도구를 아주 많이 쓴 대화는 무엇을 보내도 계속 같은 오류로 끝난다.
     const TRIMS = [undefined, { exact: true }, { keepRecent: 2, trimTo: 600 }, { keepRecent: 2, trimTo: 600, exact: true }, { keepRecent: 1, trimTo: 600 }, { keepRecent: 1, trimTo: 600, fit: true }, { keepRecent: 1, trimTo: 600, fit: true, keepCalls: 8 }];
@@ -430,10 +436,16 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
     // (내려갔으면 읽어 둔 것도 없고, 다시 올리면서 컨텍스트 길이가 달라졌을 수 있다)
     const capKey = JSON.stringify([s.numCtx, engine.config(), s.messages.flatMap((m) => attachments.filesOf((m.attachments || []).filter((a) => a.kind === 'file')))]);
     const memo = fileCaps.get(sessionId);
-    const up = memo && memo.key === capKey ? (await engine.loaded().catch(() => []))[0] : null;
-    let fileCap = up && up.name === s.model && up.contextLength === memo.ctx ? memo.cap : 0;
+    const known = cuts.get(sessionId);
+    const up = memo || known ? (await engine.loaded().catch(() => []))[0] : null;
+    const upCtx = up && up.name === s.model ? up.contextLength : 0;
+    let fileCap = memo && memo.key === capKey && upCtx === memo.ctx ? memo.cap : 0;
     const carried = fileCap; // 지난 차례에서 가져온 것(이번 차례에 줄인 것이 아니다)
     let lastMediaOnly = false;
+    // 다시 올렸거나 올릴 것이면(길이 · 설정이 달라졌다) 읽어 둔 것도 없다: 처음부터 다시 정한다. "다시 생성"으로 도구 결과가 줄어 최근 두 개까지 줄이게 되었어도
+    const toolCount = (list) => list.filter((m) => m.role === 'tool').length;
+    const cutKey = JSON.stringify([s.numCtx, engine.config()]);
+    if (known && (known.key !== cutKey || known.ctx !== upCtx || known.cut > toolCount(s.messages) - 2)) cuts.delete(sessionId);
     const images = new Map();
     try {
       // 여러 단계(도구 호출)를 도는 동안 모델이 내려가거나 바뀌지 않게 붙잡아 둔다
@@ -470,6 +482,9 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
         const mediaTurns = cur.messages.filter(attachments.hasMedia).length;
         // 도구 결과가 있으면 미리 세어 본다(그림은 어림이 커서, 그림이 있는 대화는 예전처럼 넘칠 때만 줄인다)
         let precheck = texts.size > 0 || (!mediaTurns && cur.messages.some((m) => m.role === 'tool'));
+        // 그림이나 붙인 파일이 있는 대화는 쓰지 않는다: 그림은 미리 셀 수 없고, 파일은 따로 줄인다(위의 fileCaps)
+        const byCut = !texts.size && !mediaTurns;
+        const cutNow = () => (byCut ? (cuts.get(sessionId) || { cut: 0 }).cut : -1);
         let trim = Math.min(tight, TRIMS.length - 1);
         let fit = 3000; // 가장 최근 도구 결과까지 줄일 때 남길 글자 수
         const counted = []; // 줄인 단계마다 미리 세어 본 것 { n: 토큰, fit }
@@ -478,7 +493,7 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
         for (let tries = 0; ; tries++) {
           let messages = [];
           try {
-            messages = await attachments.fill(sessionId, buildMessages(cur, mode, { ...TRIMS[trim], recentTo: TRIMS[trim]?.fit ? fit : 0, texts, fileCap, lastMediaOnly }), images);
+            messages = await attachments.fill(sessionId, buildMessages(cur, mode, { ...(TRIMS[trim] || { cut: cutNow() }), recentTo: TRIMS[trim]?.fit ? fit : 0, texts, fileCap, lastMediaOnly }), images);
             result = await engine.chat({ model: cur.model, messages, tools: toolSchema, think, numCtx, precheck }, handlers, ctrl.signal);
             break;
           } catch (e) {
@@ -504,6 +519,15 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
               lastMediaOnly = true;
               continue;
             }
+            if (over && e.pre && !trim && byCut) {
+              // 반까지 줄일 수 없으면 최근 여섯만 그대로 둔다. 이것도 다시 찰 때까지 그 자리에 둔다
+              const next = nextCut(cur, mode, cutNow(), messages, e, JSON.stringify(toolSchema || '').length) || toolCount(cur.messages) - 6;
+              if (next > cutNow()) {
+                cuts.set(sessionId, { key: cutKey, ctx: e.ctx, cut: next });
+                handlers.onStatus('대화가 길어 오래된 도구 결과를 줄여서 다시 보내는 중…');
+                continue;
+              }
+            }
             // 오래된 호출까지 빼는 것은 마지막 수단: 앞 단계 가운데 답할 자리가 남는 것이 있으면 그것을 보낸다
             const spare = e.pre && trim + 2 === TRIMS.length && counted.some((c) => c && c.n <= e.ctx - 1024);
             if (over && !spare && trim + 1 < TRIMS.length && cur.messages.some((m) => m.role === 'tool')) {
@@ -512,7 +536,8 @@ async function runChat({ sessionId, content, regenerate, attachments: attached }
               const chars = messages.reduce((n, m) => n + String(m.content || '').length + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0), JSON.stringify(toolSchema || '').length);
               const newest = String((messages.findLast((m) => m.role === 'tool') || {}).content || '').length;
               fit = TRIMS[trim]?.fit ? 3000 : Math.max(3000, Math.floor(newest - (e.promptTokens - e.ctx * 0.7) * (chars / e.promptTokens)) || 0);
-              trim += trim || e.pre ? 1 : 2; // 엔진이 거절한 것이면 겨우 들어갈 단계(최근 여섯)는 건너뛴다
+              // "최근 여섯만 그대로"는 건너뛴다: 엔진이 거절한 것이면 겨우 들어갈 단계이고, 이미 그만큼 줄였으면 해 보나 마나다
+              trim += trim || (e.pre && Math.max(0, cutNow()) < toolCount(cur.messages) - 6) ? 1 : 2;
               continue;
             }
             // 미리 세어 본 것뿐이고 더 줄일 것이 없다: 답할 자리가 천 토큰은 남는 것 가운데 가장 덜 줄인 것을(없으면 가장 줄인 것을) 보내 본다
@@ -908,6 +933,7 @@ function registerIpc() {
     const done = await sessions.remove(id);
     autoApprove.delete(id);
     fileCaps.delete(id);
+    cuts.delete(id);
     send('sessions:changed', { removed: id });
     return done;
   });
@@ -1158,6 +1184,7 @@ app.whenReady().then(async () => {
       setAuto: (on) => settings.set('autoUpdate', !!on),
     })
     .catch(() => {});
+  await stale.clean().catch(() => {}); // 창이 뜨기 전에: 이어받기를 누른 조각을 지우는 일이 없게(볼 것이 몇 개뿐이라 0.01초쯤이다)
   registerIpc();
   createWindow();
   // 설치한 앱(또는 시험용 주소를 준 실행)에서만 켤 때마다 확인한다 — 개발 실행이 켤 때마다 GitHub 를 부르지 않게
@@ -1180,9 +1207,20 @@ app.on('window-all-closed', () => {
 
 // 종료 정리: 진행 중인 작업을 멈추고, 엔진 프로세스(올린 모델)를 끝낸 뒤에 실제로 끝낸다.
 let quitting = false;
+let closing = false; // 창이 닫히는 중이다(다 닫히면 끄기 시작한다). 이때 다시 켠 것에게 없어질 창을 보여 주면 아무것도 뜨지 않는다
 let reopen = false; // 끄는 중에 다시 켰다
+let ending = false; // 정리가 끝나 곧 없어진다
+const relaunch = () => app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--updated') }); // 이 앱이 끝난 뒤에 켜진다
+function askReopen() {
+  if (reopen || updater.status().state === 'installing') return;
+  reopen = true;
+  // 정리가 끝난 뒤 프로세스가 사라지기까지 0.1초쯤은 아직 잠금을 쥐고 있다: 그때 다시 켠 것도 여기로 온다.
+  // 예전에는 이때 온 것을 적어만 두고 아무도 보지 않아서, 닫자마자 다시 켜면 가끔 아무것도 뜨지 않았다(scripts/dev/reopen.js).
+  if (ending) relaunch();
+}
 const finish = (end) => {
-  if (reopen) app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--updated') });
+  ending = true;
+  if (reopen) relaunch();
   end();
 };
 app.on('before-quit', (e) => {

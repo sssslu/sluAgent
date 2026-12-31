@@ -89,15 +89,19 @@ async function start(opts) {
     };
     proc.on('close', onExit);
     proc.on('exit', (code) => setTimeout(() => onExit(code), 1500));
+    // 띄우지 못했을 때만 끝난 것이다(끝내기를 Windows 가 막아도 이리로 온다)
     proc.on('error', (e) => {
       s.log.push('spawn error: ' + e.message);
-      onExit(-1);
+      if (!proc.pid) onExit(-1);
     });
   });
+  // 따로 띄우는 프로세스가 없는 엔진들이라 바로 끝낸다. 예전에는 taskkill 에만 기대서, 메모리가 바닥나 그것을 띄우지 못하면 엔진이 그래픽카드
+  // 메모리를 쥔 채 남았다(띄우는 데만 0.3초, 바쁜 PC 에서는 몇 초가 걸리기도 한다). 1초 안에 끝나지 않을 때만 taskkill 을 쓴다
   s.stop = async () => {
     s.killed = true;
     if (s.exited) return;
-    if (s.pid) await killTree(s.pid);
+    if (proc.kill()) await Promise.race([s.exitPromise, sleep(1000)]);
+    if (!s.exited && s.pid) await killTree(s.pid);
     await Promise.race([s.exitPromise, sleep(5000)]);
   };
   if (s.pid) running.record(s.pid, exe);
@@ -133,7 +137,7 @@ async function stopAll() {
 // 앱이 끝나는 순간(정리할 시간이 없을 때)에 쓴다
 function killAllSync() {
   for (const s of live) {
-    if (!s.exited && s.pid) killTree(s.pid, true);
+    if (!s.exited && s.pid && !s.proc.kill()) killTree(s.pid, true);
   }
 }
 

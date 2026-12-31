@@ -422,8 +422,7 @@ async function addModel(itemId, quant = 'Q8_0') {
     j = await make({ model: KOKORO, mode: 'tts', text: 'x' });
     assert.strictEqual(j.status, 'error');
     assert.ok(/연결이 끊겼습니다|엔진이 도중에 끝났습니다/.test(j.error), j.error);
-    await sleep(100);
-    assert.deepStrictEqual(media.pids(), []);
+    await until(() => !media.pids().length, '도중에 끝난 엔진을 기록에서 뺀다');
     delete process.env.FAKE_AUDIO_FAIL;
     j = await make({ model: KOKORO, mode: 'tts', text: 'x' });
     assert.strictEqual(j.status, 'done', j.error);
@@ -453,8 +452,7 @@ async function addModel(itemId, quant = 'Q8_0') {
     const j = await finish();
     assert.strictEqual(j.status, 'cancelled');
     assert.ok(Date.now() - t0 < 10000, '중지가 요청이 끝날 때까지 기다렸다');
-    await sleep(150);
-    assert.ok(!alive(pid), '엔진이 계속 계산하고 있다');
+    await until(() => !alive(pid), '중지한 엔진이 끝난다', 5000);
     assert.ok(!media.busy());
     process.env.FAKE_AUDIO_MS = '60';
     const k = await make({ model: KOKORO, mode: 'tts', text: 'after' });
@@ -516,8 +514,7 @@ async function addModel(itemId, quant = 'Q8_0') {
     // 대화가 답하는 중이면 끝나기를 기다렸다가 시작한다
     chat.busyNow = true;
     await media.generate({ model: KOKORO, mode: 'tts', text: 'x' });
-    await sleep(100);
-    assert.match(media.job().text, /대화 모델의 답이 끝나기를 기다리는 중/);
+    await until(() => /대화 모델의 답이 끝나기를 기다리는 중/.test(media.job().text), '대화가 끝나기를 기다린다고 알린다');
     chat.busyNow = false;
     assert.strictEqual((await finish()).status, 'done');
     // 시작은 했지만 아직 대화 모델을 내리는 중(엔진이 돌기 전)일 때도 가져가지 못한다

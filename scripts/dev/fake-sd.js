@@ -161,17 +161,16 @@ function view(j) {
   if (t < 4) return { ...base, status: 'generating', progress: pr('loading', 1, (t - 1) * 100, 309, 'tensors') };
   if (j.badLora) return { ...base, status: 'failed', progress: pr('loading', 1, 309, 309, 'tensors'), error: { code: 'generation_failed', message: `cannot inspect LoRA '${j.badLora}'` } };
   t -= 4;
+  // 만들다 실패하기: 두 단계를 그린 뒤로는 언제 물어도 실패다(PC 가 바빠 늦게 물었다고 다 만든 것이 되지 않게)
+  if (t >= 2 && j.steps > 2) {
+    if (FAIL === 'oom') return { ...base, status: 'failed', progress: pr('sampling', 1, 2, j.steps, 'steps'), error: { code: 'generation_failed', message: 'CUDA error: out of memory' } };
+    if (FAIL === 'oom-exit' || FAIL === 'exit') {
+      console.error(FAIL === 'exit' ? '[E] fake: crashing on purpose' : '[E] fake: failed to allocate CUDA0 buffer');
+      process.exit(3);
+    }
+  }
   for (let pass = 1; pass <= j.count; pass++) {
     if (t < j.steps) {
-      if (FAIL === 'oom' && t >= 2) return { ...base, status: 'failed', progress: pr('sampling', pass, t, j.steps, 'steps'), error: { code: 'generation_failed', message: 'CUDA error: out of memory' } };
-      if (FAIL === 'oom-exit' && t >= 2) {
-        console.error('[E] fake: failed to allocate CUDA0 buffer');
-        process.exit(3);
-      }
-      if (FAIL === 'exit' && t >= 2) {
-        console.error('[E] fake: crashing on purpose');
-        process.exit(3);
-      }
       const want = j.body.preview && j.body.preview !== 'none';
       return { ...base, status: 'generating', progress: pr('sampling', pass, t + 1, j.steps, 'steps'), preview: want && t >= 1 ? { pass, step: t, total_steps: j.steps, b64_json: png(32, 32, t).toString('base64') } : null };
     }

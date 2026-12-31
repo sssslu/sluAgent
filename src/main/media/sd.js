@@ -15,6 +15,9 @@ const { request, bytesOf } = require('./http');
 // pollMs: 작업 상태를 읽는 간격(시험에서 줄인다)
 // lowVram(m, p): 이 모델로 부탁한 크기를 만들 때 그래픽카드 메모리에 한꺼번에 다 들어가지 않는가 — 그러면 엔진을 메모리를 아끼는 방식으로 띄운다
 const cfg = { idleSeconds: 300, pollMs: 400, lowVram: null };
+// 보낸 지 ms 가 지난 작업을 다음에 볼 때까지. 금방 끝나는 그림은 더 자주 본다: 늘 0.4초마다 보면 다 된 그림을 평균 0.2초 늦게 알아채고,
+// 그동안 대기열의 다음 그림도 시작하지 못한다
+const pace = (ms) => Math.min(cfg.pollMs, Math.max(60, ms * 0.05));
 let srv = null; // { s, port, key, sig, offload, formats }
 let starting = null;
 let active = 0; // 만드는 중인 작업 수
@@ -78,7 +81,7 @@ async function ensure(signal, { offload = false } = {}) {
     const key = crypto.randomBytes(24).toString('hex');
     const keyFile = path.join(paths.runDir(), 'sd-key.txt');
     fs.writeFileSync(keyFile, key + '\n', { mode: 0o600 });
-    const args = ['--model-dir', 'models/sd', '--listen-ip', '127.0.0.1', '--listen-port', String(port), '--api-key-file', 'run/sd-key.txt', '--output-dir', 'run/sd-out', '--no-media-view', '--weight-residency-ttl', String(cfg.idleSeconds > 0 ? Math.round(cfg.idleSeconds) : -1), ...(offload ? ['--offload-to-cpu'] : [])];
+    const args = ['--model-dir', 'models/sd', '--listen-ip', '127.0.0.1', '--listen-port', String(port), '--api-key-file', 'run/sd-key.txt', '--output-dir', 'run/sd-out', '--completed-ttl-seconds', '240', '--no-media-view', '--weight-residency-ttl', String(cfg.idleSeconds > 0 ? Math.round(cfg.idleSeconds) : -1), ...(offload ? ['--offload-to-cpu'] : [])];
     const mine = { s: null, port, key, sig, offload: !!offload, formats: null };
     mine.s = await proc.start({
       id: 'sd',
@@ -296,6 +299,7 @@ async function make(m, p, offload, { onProgress, signal } = {}) {
   let lastPreview = '';
   let cancelSent = 0;
   let misses = 0;
+  const sentAt = Date.now();
   for (;;) {
     if (signal && signal.aborted) {
       if (!cancelSent) {
@@ -339,10 +343,10 @@ async function make(m, p, offload, { onProgress, signal } = {}) {
       }
     }
     if (onProgress && !(signal && signal.aborted)) onProgress(ev);
-    await proc.sleep(cfg.pollMs);
+    await proc.sleep(pace(Date.now() - sentAt));
   }
 }
 
 const mode = () => (srv && !srv.s.exited ? { offload: srv.offload, formats: srv.formats } : null);
 
-module.exports = { configure, ensure, stop, busy, pids, logTail, generate, buildBody, pickFormat, hasSound, mode, percentOf, explainExit, explainFail, explainSubmit, STAGE };
+module.exports = { pace, configure, ensure, stop, busy, pids, logTail, generate, buildBody, pickFormat, hasSound, mode, percentOf, explainExit, explainFail, explainSubmit, STAGE };

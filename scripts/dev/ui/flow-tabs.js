@@ -40,7 +40,7 @@
   const model = () => $('.ws-model').title;
   const chip = (n) => $$('.model-chip').find((c) => c.dataset.model === n);
   const tabs = () => $$('.tabbar .tab').map((t) => t.textContent.trim());
-  const idle = () => until(() => chat() && !chat().classList.contains('streaming'));
+  const idle = () => until(() => chat() && !chat().classList.contains('streaming'), 60000); // 바쁜 PC 에서는 엔진이 뜨는 데만 몇십 초가 걸린다
   const answers = () => $$('.msg.assistant:not(.live) .md', chat()).map((e) => e.textContent.trim());
   const send = async (text) => {
     input().value = text;
@@ -139,6 +139,19 @@
   await w(80);
   const all = $$('.session').length;
   ok('모든 대화: 모델 이름과 함께', all === (await window.api.sessions.list()).length && $$('.session-model').length === all, [all]);
+  // 답을 받아도 다른 줄은 갈아 끼우지 않는다(그 순간 누르던 클릭이 사라진다). 답을 받은 대화는 맨 위로 온다
+  const before = $$('.session');
+  const count = () => Number($('.session.active .session-sub').dataset.count);
+  const had = count();
+  const mine = $('.session.active').title;
+  const moved = new Set(); // 목록에서 한 번이라도 빠진 줄
+  const watch = new MutationObserver((list) => list.forEach((m) => m.removedNodes.forEach((e) => moved.add(e))));
+  watch.observe($('.session-list'), { childList: true });
+  await send('목록이 그대로인가');
+  await until(() => count() > had);
+  watch.disconnect();
+  const others = [...moved].filter((e) => e.title !== mine);
+  ok('답을 받으면 그 대화의 줄만 새로 그리고 맨 위로 올린다', moved.size && !others.length && $$('.session').filter((e) => before.includes(e)).length === all - 1 && $$('.session').length === all && $$('.session')[0].classList.contains('active'), [moved.size, others.length, all, count(), had]);
   $('[data-scope=model]').click();
   await w(80);
   ok('이 모델: 지금 모델의 것만', $$('.session').length === (await window.api.sessions.list(A)).length && !$('.session-model'));

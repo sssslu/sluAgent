@@ -168,11 +168,13 @@ async function remove(name) {
 async function ask({ model, messages, tools, think, numCtx, precheck, onCpu }, { onChunk, onStatus }, signal) {
   await init();
   const big = strata.knows(model);
+  if (!big) await store.learnMemory(model);
   const m = await home(model).get(model);
   const toggle = !!(m.meta && m.meta.thinkingToggle);
   if (!toggle) think = undefined; // 끌 수 없는 모델에 끄라는 설정이 남아 있으면 생각 예산도 주지 않게 된다(생각만 하다 끊긴다)
   const hasImages = messages.some((x) => (x.media || []).some((p) => p.url));
-  const acquire = () => server.acquire(model, { numCtx, vision: hasImages, onCpu, onStatus, signal, held: true }); // main.js 가 대화마다 hold 로 붙잡아 둔다
+  const thinks = !!(m.meta && (m.meta.capabilities || []).includes('thinking'));
+  const acquire = () => server.acquire(model, { numCtx, vision: hasImages, roomy: thinks && think !== false, onCpu, onStatus, signal, held: true }); // main.js 가 대화마다 hold 로 붙잡아 둔다
   let lease = await acquire();
   if (big && !lease.loadMs && !(await strata.alive(lease, { signal, onStatus }))) {
     // 엔진 본체가 멈췄거나 앞의 질문을 놓지 않는다: 새로 올린다
@@ -192,9 +194,10 @@ async function ask({ model, messages, tools, think, numCtx, precheck, onCpu }, {
       e.code = 'no-tools';
       throw e;
     }
-    if (precheck) {
+    if (precheck || lease.short) {
       const n = await (big ? strata.promptSize(lease, messages, tools, think) : Think.promptSize((text) => chatApi.countTokens(lease, text), messages, tools));
-      if (n > lease.ctx * 0.8) throw chatApi.contextError(n, lease.ctx, true);
+      // 짧은 것을 빌려 쓰는 중이면(short) 답할 자리가 넉넉할 때만: 겨우 들어가면 제 길이로는 다 썼을 답이 중간에 끊긴다
+      if (n > lease.ctx * (lease.short ? 0.25 : 0.8)) throw chatApi.contextError(n, lease.ctx, true);
     }
     if (onStatus) onStatus(hasImages ? (lease.eyes === 'cpu' ? '그림을 읽는 중… 그래픽카드로는 읽을 수 없어 CPU로 읽습니다(한 장에 20초~1분)' : '그림을 읽는 중…') : lease.loadMs ? '응답을 기다리는 중…' : '');
     // Ollama 에서 가져온 모델에 기본 시스템 프롬프트가 있었다면, 대화에 시스템 메시지가 없을 때만 쓴다
@@ -206,7 +209,7 @@ async function ask({ model, messages, tools, think, numCtx, precheck, onCpu }, {
       ctx: lease.ctx,
       messages: msgs,
       tools,
-      thinks: !!(m.meta && (m.meta.capabilities || []).includes('thinking')),
+      thinks,
       toggle: toggle && !big,
       think,
       request: (o, cb, sig) => api.chat(lease, { messages: o.messages, tools, think: o.think, thinkingToggle: toggle, sampling: m.defaults && m.defaults.sampling, reasoningBudget: o.budget, budgetMessage: o.budgetMessage }, cb, sig, onStatus),
@@ -221,16 +224,23 @@ async function ask({ model, messages, tools, think, numCtx, precheck, onCpu }, {
     // 엔진이 도구 호출에 붙인 id: Strata 는 이것을 돌려받아야 읽어 둔 것을 다시 쓴다(strata/chat.js)
     r.toolCalls = (r.toolCalls || []).map(({ id, ...c }) => (big && id ? { ...c, engineId: id } : c));
     if (r.stats) r.stats.loadMs = lease.loadMs || 0;
+    if (lease.short && r.stats && r.stats.doneReason === 'length') lease.retire(); // 그래도 답이 길어 끊겼으면, 이어서 물을 때는 제 길이로 올린다
     if (r.stats && lease.place && lease.place.ssd) r.stats.ssd = lease.place.ssd; // 메모리가 모자라 SSD 에서 읽은 몫(느린 까닭)
     return r;
   } catch (e) {
+    // 그림을 볼 수 있게 짧은 컨텍스트로 올라가 있던 것에 글만 물었는데 자리가 모자란다: 제 길이로 다시 올려서 묻는다(줄여 보내기 전에)
+    if (e && e.code === 'context' && lease.short && !(signal && signal.aborted)) {
+      lease.retire();
+      lease.release();
+      return await ask({ model, messages, tools, think, numCtx, precheck, onCpu }, { onChunk, onStatus }, signal);
+    }
     // 답하던 중에 엔진이 스스로 끝났으면 로그에서 까닭을 찾아 알린다
     const gone = !!e && e.code === 'engine-gone';
     const why = gone ? await lease.died() : null;
     if (e && e.code === 'context') e.mediaTokens = Think.imageTokens(messages); // 줄여 보낸 그림의 몫(main.js 가 파일을 얼마나 줄일지 정한다)
     const first = gone && lease.retire();
     if (big) throw Object.assign(why && why.kind !== 'other' ? new Error('엔진이 답하는 중에 멈췄습니다. ' + why.message) : e, gone && hasImages && !lease.dropped() ? { eyes: lease.eyes, first } : {});
-    if (why) throw new Error(why.kind === 'oom' ? `엔진이 답하는 중에 멈췄습니다: ${server.cfg.vramBytes > 0 ? '그래픽카드 ' : ''}메모리가 모자랍니다. 메모리를 쓰는 다른 프로그램(게임 등)을 닫거나 컨텍스트 길이를 줄이고 다시 보내세요.` : '엔진이 답하는 중에 멈췄습니다. 다시 보내면 모델을 새로 올립니다.');
+    if (why) throw new Error(why.kind === 'oom' ? `엔진이 답하는 중에 멈췄습니다: ${why.ram ? 'PC의 ' : server.cfg.vramBytes > 0 ? '그래픽카드 ' : ''}메모리가 모자랍니다. 메모리를 쓰는 다른 프로그램(게임 등)을 닫거나 컨텍스트 길이를 줄이고 다시 보내세요.` : '엔진이 답하는 중에 멈췄습니다. 다시 보내면 모델을 새로 올립니다.');
     throw e;
   } finally {
     lease.release();

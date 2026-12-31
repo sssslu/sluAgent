@@ -102,13 +102,14 @@ function shrinkFiles(lengths, cap, promptTokens, ctx, allChars, mediaTokens = 0)
 
 // 오래된 도구 결과는 컨텍스트를 아끼려고 줄여서 보낸다.
 //   keepRecent: 줄이지 않고 그대로 두는 최근 도구 결과 수(적어도 이만큼. exact 면 꼭 이만큼), trimTo: 줄일 때 남기는 글자 수,
+//   cut: 앞에서부터 줄일 도구 결과의 수. 주면 keepRecent 대신 이것을 따른다(main.js 가 대화마다 기억해 둔다)
 //   recentTo: 최근 것도 이 길이로 자른다(0 = 자르지 않음)
 //   texts · fileCap: 붙인 파일의 글(userParts), lastMediaOnly: 그림은 가장 최근에 붙인 것만 보낸다
 //   keepCalls: 이 수보다 오래된 도구 호출은 결과와 함께 통째로 뺀다(마지막 수단)
 // 오래된 호출에 든 긴 글(예전에 쓴 파일의 내용 등)도 결과처럼 줄인다. 그대로 두면 파일 몇 개를 쓴 대화는 무엇을 보내도 계속 넘친다.
 const shortArgs = (args, n) => Object.fromEntries(Object.entries(args || {}).map(([k, v]) => [k, typeof v === 'string' && v.length > n ? omitted(v.length) : v]));
 
-function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500, recentTo = 0, texts = null, fileCap = 0, lastMediaOnly = false, keepCalls = Infinity, exact = false } = {}) {
+function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500, recentTo = 0, texts = null, fileCap = 0, lastMediaOnly = false, keepCalls = Infinity, exact = false, cut = -1 } = {}) {
   const out = [];
   const sys = [mode.files || mode.web ? toolPrompt(mode, s.agent.cwd) : '', (s.system || '').trim()].filter(Boolean).join('\n\n');
   if (sys) out.push({ role: 'system', content: sys });
@@ -117,7 +118,7 @@ function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500, recentTo = 0, t
   // 줄이는 자리는 keepRecent 개마다 한 번씩만 옮긴다. 도구를 쓸 때마다 하나씩 옮기면 보낼 글의 앞부분이 매번 달라져서,
   // 엔진이 이미 읽어 둔 것을 쓰지 못하고 거의 전부를 다시 읽는다.
   const old = Math.max(0, toolIdx.length - keepRecent);
-  const cutAt = exact || !keepRecent ? old : Math.floor(old / keepRecent) * keepRecent;
+  const cutAt = cut >= 0 ? Math.min(cut, toolIdx.length) : exact || !keepRecent ? old : Math.floor(old / keepRecent) * keepRecent;
   const recent = new Set(toolIdx.slice(cutAt));
   const idAt = (i) => s.messages[i].callId;
   const answered = new Set(toolIdx.map(idAt));
@@ -166,4 +167,22 @@ function buildMessages(s, mode, { keepRecent = 6, trimTo = 1500, recentTo = 0, t
   return out;
 }
 
-module.exports = { buildMessages, shrinkFiles };
+// 보낼 글이 컨텍스트의 반이 되려면 앞에서부터 몇 개의 도구 결과를 줄여야 하는가 → 개수. 거기까지 줄일 수 없으면 0
+//   messages: 지금 cut 개를 줄여 만든 글이고, 그것이 promptTokens 토큰이었다(글자 수에 비례한다고 본다). 최근 두 개는 그대로 둔다
+//   toolChars: 함께 보내는 도구 목록의 글자 수
+function nextCut(s, mode, cut, messages, { promptTokens, ctx }, toolChars = 0) {
+  const size = (list) => list.reduce((n, m) => n + String(m.content || '').length + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0), toolChars);
+  const now = size(messages);
+  const fits = (n) => (promptTokens * size(buildMessages(s, mode, { cut: n }))) / now <= ctx * 0.5;
+  let hi = s.messages.filter((m) => m.role === 'tool').length - 2;
+  let lo = cut + 1;
+  if (!(now > 0) || hi < lo || !fits(hi)) return 0;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (fits(mid)) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
+module.exports = { buildMessages, shrinkFiles, nextCut };

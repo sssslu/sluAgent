@@ -321,6 +321,31 @@ ok('그래픽카드 없음: RAM 에 맞춘다', () => {
   server.configure({ ramBytes: 8 * GiB }); // 남는 것이 없어도 가장 짧은 단계로는 시도한다
   assert.strictEqual(server.pickCtx(META14, 3.0 * GB, 0).ctx, 8192);
 });
+ok('레이어마다 하는 일이 다른 모델: 실제로 쌓이는 몫으로 셈해 더 길게 잡고, 넘치게 하지는 않는다', () => {
+  const MiB = 1048576;
+  const E4B = { contextLength: 131072, kvElemsPerToken: 84 * 1024, mixed: { full: 8192, sliding: 20480, window: 1024, state: 0, inRam: 2856 * MiB } }; // Gemma 4 E4B Q8_0(7.46GiB)
+  server.configure({ kvType: 'q8_0', defaultCtx: 0, vramBytes: 8 * GiB, ramBytes: 16 * GiB });
+  const pick = (meta, size) => server.pickCtx(meta, size, 0).ctx;
+  assert.deepStrictEqual([pick({ ...E4B, mixed: null }, 7.46 * GiB), pick(E4B, 7.46 * GiB)], [16384, 32768]);
+  server.configure({ vramBytes: 12 * GiB });
+  assert.deepStrictEqual([pick({ ...E4B, mixed: null }, 7.46 * GiB), pick(E4B, 7.46 * GiB)], [16384, 32768]);
+  // Qwen3.8 27B(13.3GB)는 16GB 카드에 겨우 들어간다: 컨텍스트를 늘리면 레이어가 CPU 로 밀려 느려진다
+  const Q27 = { contextLength: 262144, kvElemsPerToken: 131072, mixed: { full: 32768, sliding: 0, window: 0, state: 151 * MiB, inRam: 521 * MiB } };
+  server.configure({ vramBytes: 16 * GiB, ramBytes: 32 * GiB });
+  assert.strictEqual(pick(Q27, 13.3 * GB), 8192);
+  // 넉넉한 카드에서는 어느 쪽으로 셈해도 가장 길게. 새 셈이 더 짧아도 예전보다 짧아지지는 않는다
+  server.configure({ vramBytes: 24 * GiB });
+  assert.strictEqual(pick(Q27, 13.3 * GB), 32768);
+  assert.strictEqual(pick({ ...Q27, mixed: { ...Q27.mixed, state: 20 * GiB } }, 13.3 * GB), 32768);
+  // 다 올라가지 않아 16K 로 잡던 크기: 새 셈으로 8K 가 겨우 들어간다고 줄이지 않는다(Gemma 4 31B 의 모양)
+  const G31 = { contextLength: 131072, kvElemsPerToken: 450560, mixed: { full: 40960, sliding: 409600, window: 1536, state: 0, inRam: 0 } };
+  server.configure({ kvType: 'q8_0' });
+  assert.deepStrictEqual([19.0, 19.2, 19.4].map((g) => pick(G31, g * GiB)), [16384, 16384, 16384]);
+  assert.strictEqual(pick(G31, 17 * GiB), 32768);
+  // 그래픽카드가 없으면 되돌아갈 자리(창의 KV 를 통째로 떠 둔다)의 몫도 남긴다
+  server.configure({ vramBytes: 0, ramBytes: 32 * GiB });
+  assert.strictEqual(pick(G31, 17 * GiB), 8192);
+});
 ok('대화에서 직접 고른 값은 그대로 둔다', () => {
   const p = server.pickCtx(META14, 9.0 * GB, 65536);
   assert.deepStrictEqual([p.ctx, p.explicit], [65536, true]);

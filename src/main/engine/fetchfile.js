@@ -185,8 +185,29 @@ async function swapDir(from, final, { signal } = {}) {
   await sweep([old]);
 }
 
+// 받으면서 체크섬을 셈한다: 다 받은 뒤에 파일을 처음부터 다시 읽지 않아도 된다(하드디스크에서는 30GB 를 다시 읽는 데 몇 분이 걸렸다).
+// 조각의 앞부분부터 빠짐없이 본 것만 믿는다. 앱을 껐다 켜서 이어받은 것처럼 못 본 부분이 있으면 셈을 버리고, 예전처럼 파일을 읽어 확인한다.
+function tally() {
+  let hash = crypto.createHash('sha256');
+  let seen = 0;
+  return {
+    // 이제 have 바이트 뒤부터 온다(0 = 처음부터 다시)
+    from(have) {
+      if (!have) [hash, seen] = [crypto.createHash('sha256'), 0];
+      else if (have !== seen) hash = null;
+    },
+    add(b) {
+      if (!hash) return;
+      hash.update(b);
+      seen += b.length;
+    },
+    // length 바이트짜리 파일의 체크섬. 셈하지 못했으면 ''
+    digest: (length) => (hash && seen === length ? hash.copy().digest('hex') : ''),
+  };
+}
+
 // 한 번의 연결로 받을 수 있는 만큼 받는다. 끝까지 받았으면 true.
-async function attempt({ url, part, size, headers, onBytes, signal }) {
+async function attempt({ url, part, size, headers, onBytes, signal, sum }) {
   let have = 0;
   try {
     have = (await fsp.stat(part)).size;
@@ -239,6 +260,7 @@ async function attempt({ url, part, size, headers, onBytes, signal }) {
     } else {
       have = 0; // 200 이면 서버가 처음부터 보낸다
     }
+    if (sum) sum.from(have);
     out = fs.createWriteStream(part, { flags: append ? 'a' : 'w' });
     // 파일 쓰기 오류: 적어 두고 받던 연결을 끊는다(아래의 읽기·기다리기가 그 자리에서 풀린다).
     // 예전에는 "쓰기 오류가 나면 거절되는 약속" 하나를 만들어 두고 조각을 읽을 때마다 Promise.race 로 견주었는데,
@@ -262,6 +284,7 @@ async function attempt({ url, part, size, headers, onBytes, signal }) {
         const chunk = await reader.read();
         if (chunk.done) break;
         arm();
+        if (sum) sum.add(chunk.value);
         have += chunk.value.length;
         // 디스크가 받는 속도를 못 따라가면 비워질 때까지 기다린다(쓰기 오류나 중지가 오면 바로 풀린다)
         if (!out.write(chunk.value)) await once(out, 'drain', { signal: ctrl.signal });
@@ -325,12 +348,13 @@ async function download({ url, dest, size = 0, sha256 = '', headers, onProgress,
 
   // 받은 양이 늘고 있으면 몇 번이 끊겨도 계속한다. 예전에는 횟수를 파일 전체에 대고 세어서, 큰 모델을 밤새 받다가
   // 여섯 번 끊기거나 인터넷이 20초쯤 끊기면 그만두었다.
+  const sum = sha256 ? tally() : null;
   let best = await sizeOf(part);
   const began = best;
   let movedAt = Date.now();
   for (let tryNo = 1; ; tryNo++) {
     try {
-      await attempt({ url, part, size, headers, signal, onBytes: (n) => report('download', n) });
+      await attempt({ url, part, size, headers, signal, sum, onBytes: (n) => report('download', n) });
       break;
     } catch (e) {
       if (e.name === 'AbortError' || !e.retry) throw e;
@@ -347,8 +371,9 @@ async function download({ url, dest, size = 0, sha256 = '', headers, onProgress,
 
   if (sha256) {
     report('verify', 0);
-    const got = await sha256File(part, (n) => report('verify', n), signal);
-    if (got !== String(sha256).toLowerCase()) {
+    const right = String(sha256).toLowerCase();
+    // 받으면서 셈한 것이 맞으면 된 것이다. 아니면(셈하지 못했거나 다르면) 파일을 읽어서 정한다
+    if (sum.digest(await sizeOf(part)) !== right && (await sha256File(part, (n) => report('verify', n), signal)) !== right) {
       await fsp.rm(part, { force: true });
       await fsp.rm(side, { force: true });
       throw Object.assign(new FetchError('받은 파일이 원본과 다릅니다(체크섬 불일치). 다시 시도하세요.'), { spoiled: true }); // spoiled: 다 받았는데 다르다(또 받아도 같을 수 있다)

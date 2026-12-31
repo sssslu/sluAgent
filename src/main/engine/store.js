@@ -115,6 +115,16 @@ async function show(name) {
   };
 }
 
+// 예전 버전으로 설치한 모델에는 섞어 쓰는 모델의 메모리(gguf.js 의 mixedMemory)가 적혀 있지 않다: 머리말에서 한 번 읽어 적어 둔다(0.02초쯤)
+async function learnMemory(name) {
+  const m = (await load()).get(name);
+  if (!m || !m.meta || 'mixed' in m.meta) return;
+  try {
+    m.meta.mixed = (await gguf.describe(fileOf(m))).mixed;
+    await writeFileAtomic(path.join(dirOf(name), 'manifest.json'), JSON.stringify(m, null, 2));
+  } catch {} // 읽지 못하면 예전처럼 셈한다
+}
+
 // 엔진이 모델을 올린 뒤 알려 준 도구 지원 여부로 기록을 바로잡는다.
 // (가져올 때는 템플릿 글자만 보고 판별하므로 틀릴 수 있다. 엔진의 판정이 실제 동작이다.)
 async function setToolsSupport(name, supported) {
@@ -165,6 +175,7 @@ async function describeFile(file) {
     contextLength: d.contextLength,
     blockCount: d.blockCount,
     kvElemsPerToken: d.kvElemsPerToken,
+    mixed: d.mixed,
     capabilities: c.capabilities,
     thinkingToggle: c.thinkingToggle,
     hasTemplate: !!d.chatTemplate,
@@ -367,4 +378,4 @@ async function findBySha(sha256) {
   return null;
 }
 
-module.exports = { list, get, has, show, add, remove, scanOllama, importOllama, findBySha, describeFile, setToolsSupport, setVision, findVision, idOf, dirOf, invalidate, MODEL_FILE };
+module.exports = { list, get, has, show, add, remove, scanOllama, importOllama, findBySha, describeFile, learnMemory, setToolsSupport, setVision, findVision, idOf, dirOf, invalidate, MODEL_FILE };

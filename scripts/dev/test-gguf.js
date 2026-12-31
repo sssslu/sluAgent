@@ -33,7 +33,7 @@ const str = (s) => {
 const TYPE = { u32: [4, u32], i32: [5, num(4, 'writeInt32LE')], f32: [6, num(4, 'writeFloatLE')], bool: [7, (v) => Buffer.from([v ? 1 : 0])], str: [8, str], u64: [10, u64], f64: [12, num(8, 'writeDoubleLE')] };
 const kv = (key, type, v) => Buffer.concat([str(key), u32(TYPE[type][0]), TYPE[type][1](v)]);
 const arr = (key, type, list) => Buffer.concat([str(key), u32(9), u32(TYPE[type][0]), u64(list.length), ...list.map(TYPE[type][1])]);
-const tensor = (name, dims) => Buffer.concat([str(name), u32(dims.length), ...dims.map(u64), u32(0), u64(0)]);
+const tensor = (name, dims, offset = 0) => Buffer.concat([str(name), u32(dims.length), ...dims.map(u64), u32(0), u64(offset)]);
 const file = (kvs, tensors = []) => Buffer.concat([Buffer.from('GGUF'), u32(3), u64(tensors.length), u64(kvs.length), ...kvs, ...tensors]);
 
 const TEMPLATE = '{% if tools %}<tool_call>{% endif %}{{ messages }}<think>';
@@ -98,11 +98,39 @@ async function readsRight() {
     contextLength: 40960,
     blockCount: 4,
     kvElemsPerToken: 16 * (64 + 64), // 레이어마다의 KV 헤드 수를 더한 값 × (K 64 + V 64)
+    mixed: null, // 레이어가 모두 같은 일을 하는 모델
     chatTemplate: TEMPLATE,
     headerBytes: HEAD.length,
     version: 3,
   });
   console.log(`  ✓ 값을 그대로 읽는다(어휘 ${VOCAB.length}개, 머리말 ${(HEAD.length / 1048576).toFixed(1)}MB)`);
+}
+
+// 레이어마다 하는 일이 다른 모델: 레이어 수로 셈하면 KV 캐시가 실제의 4~10배가 된다. 값은 진짜 모델의 머리말에서 옮긴 것이다
+async function mixedModels() {
+  const f = path.join(tmp, 'mixed.gguf');
+  const put = (kvs, tensors) => fs.writeFileSync(f, Buffer.concat([file(kvs, tensors), Buffer.alloc(64)]));
+  const MiB = 1048576;
+  const at32k = (elems) => (elems * 32768 * (34 / 32)) / MiB; // q8_0
+  // Qwen3.8 27B(섞어 쓰는 모델): 64 레이어 가운데 네 번째마다 하나만 KV 를 쌓는다. 65번째는 미리 짐작하는 레이어라 쓰지 않는다
+  const qwen = (extra = []) => [kv('general.architecture', 'str', 'qwen35'), kv('qwen35.block_count', 'u32', 65), kv('qwen35.embedding_length', 'u32', 5120), kv('qwen35.attention.head_count', 'u32', 24), kv('qwen35.attention.head_count_kv', 'u32', 4), kv('qwen35.attention.key_length', 'u32', 256), kv('qwen35.attention.value_length', 'u32', 256), kv('qwen35.nextn_predict_layers', 'u32', 1), kv('qwen35.ssm.conv_kernel', 'u32', 4), kv('qwen35.ssm.state_size', 'u32', 128), kv('qwen35.ssm.inner_size', 'u32', 6144), ...extra];
+  const blocks = Array.from({ length: 65 }, (_, i) => tensor(`blk.${i}.${i % 4 === 3 || i === 64 ? 'attn_k' : 'ssm_in'}.weight`, [8, 8], 1000 * MiB + i * 64));
+  put(qwen([kv('qwen35.full_attention_interval', 'u32', 4)]), [tensor('token_embd.weight', [8, 8], 0), tensor('output.weight', [8, 8], 500 * MiB), ...blocks]);
+  const q = (await gguf.describe(f)).mixed;
+  assert.deepStrictEqual([q.full, q.sliding, at32k(q.full), Math.round(q.state / MiB), q.inRam], [16 * 4 * 512, 0, 1088, 151, 500 * MiB]);
+  // 얼마나 섞였는지 적혀 있지 않으면 모르는 모양이다: 예전처럼 셈한다
+  put(qwen(), blocks);
+  assert.strictEqual((await gguf.describe(f)).mixed, null);
+
+  // Gemma 4 E4B(창을 두는 모델): 42 레이어, 여섯에 하나만 전부 기억하고, 뒤의 18개는 앞의 것을 같이 쓴다. 엔진 로그의 값은 272 + 21MiB 였다
+  const swa = Array.from({ length: 42 }, (_, i) => i % 6 !== 5);
+  put(
+    [kv('general.architecture', 'str', 'gemma4'), kv('gemma4.block_count', 'u32', 42), kv('gemma4.embedding_length', 'u32', 2560), kv('gemma4.attention.head_count', 'u32', 8), kv('gemma4.attention.head_count_kv', 'u32', 2), kv('gemma4.attention.key_length', 'u32', 512), kv('gemma4.attention.value_length', 'u32', 512), kv('gemma4.attention.key_length_swa', 'u32', 256), kv('gemma4.attention.value_length_swa', 'u32', 256), kv('gemma4.attention.sliding_window', 'u32', 512), kv('gemma4.attention.shared_kv_layers', 'u32', 18), arr('gemma4.attention.sliding_window_pattern', 'bool', swa)],
+    [tensor('per_layer_token_embd.weight', [8, 8], 0), tensor('token_embd.weight', [8, 8], 2856 * MiB), ...Array.from({ length: 42 }, (_, i) => tensor(`blk.${i}.attn_k.weight`, [8, 8], 3600 * MiB + i * 64))]
+  );
+  const g = (await gguf.describe(f)).mixed;
+  assert.deepStrictEqual([at32k(g.full), Math.round((g.sliding * g.window * (34 / 32)) / MiB), g.window, g.state, g.inRam], [272, 21, 1024, 0, 2856 * MiB]);
+  console.log('  ✓ 레이어마다 하는 일이 다른 모델: 실제로 쌓이는 만큼만 센다(진짜 엔진 로그의 값과 같다)');
 }
 
 // 어휘 하나마다 약속(await)을 기다리면, 모델을 훑는 동안 앱이 0.5~1초씩 멈칫한다. 시간은 PC 마다 다르므로 횟수를 센다
@@ -198,6 +226,7 @@ async function compareWithOllama(root) {
 (async () => {
   fs.mkdirSync(tmp, { recursive: true });
   await readsRight();
+  await mixedModels();
   await skipsVocab();
   await refusesBroken();
   if (REAL) await compareWithOllama(REAL);

@@ -1,4 +1,4 @@
-import { api, h, add, clear, patch, icon, fmtBytes, fmtCtx, timeAgo, fmtDuration, clock, renderMarkdown, copyText, toast, confirmDialog, promptDialog, modal } from './util.js';
+import { api, h, add, clear, patch, icon, fmtBytes, fmtCtx, timeAgo, fmtDuration, clock, renderMarkdown, liveMarkdown, copyText, toast, confirmDialog, promptDialog, modal } from './util.js';
 import { store, navigate } from './app.js';
 import { createMonitor } from './monitor.js';
 import { prepare, release, docSub } from './attach.js';
@@ -348,6 +348,28 @@ export function mountWorkspace(root, model) {
     return row;
   }
 
+  // 왼쪽 목록의 줄은 보이는 것이 달라진 것만 새로 만든다. 답이 끝나거나 다른 탭을 누를 때마다 통째로 갈아 끼우면,
+  // 그 순간 누르던 줄이 사라져 클릭이 먹지 않고, 대화가 수백 개면 그때마다 멈칫한다.
+  let rows = new Map(); // 대화 id → { key, el }
+  function drawRows(list) {
+    const next = new Map();
+    for (const m of list) {
+      const tab = tabs.get(m.id);
+      const key = JSON.stringify([m.title, m.model, m.updatedAt, m.messageCount, !!m.agent && agentOk(), !!m.web, m.id === activeId, !!tab, !!tab?.streaming, scope]);
+      const had = rows.get(m.id);
+      next.set(m.id, had && had.key === key ? had : { key, el: sessionRow(m) });
+    }
+    // 없어질 줄을 먼저 뺀다: 그래야 그대로인 줄은 제자리에서 움직이지 않는다(뺐다가 다시 넣어도 누르던 클릭이 사라진다)
+    const keep = new Set([...next.values()].map((r) => r.el));
+    for (const el of [...sessionList.children]) if (!keep.has(el)) el.remove();
+    let at = sessionList.firstChild;
+    for (const { el } of next.values()) {
+      if (el === at) at = at.nextSibling;
+      else sessionList.insertBefore(el, at);
+    }
+    rows = next;
+  }
+
   const mine = () => metas.filter((m) => m.model === model);
   function renderSessions() {
     clear(scopeBox).append(
@@ -371,13 +393,9 @@ export function mountWorkspace(root, model) {
         )
       )
     );
-    clear(sessionList);
     const list = scope === 'all' ? metas : mine();
-    if (!list.length) {
-      sessionList.appendChild(h('div', { class: 'side-empty' }, '아직 대화가 없습니다.'));
-    } else {
-      for (const m of list) sessionList.appendChild(sessionRow(m));
-    }
+    drawRows(list);
+    if (!list.length) sessionList.appendChild(h('div', { class: 'side-empty' }, '아직 대화가 없습니다.'));
     renderLanding();
   }
 
@@ -1121,15 +1139,14 @@ export function mountWorkspace(root, model) {
     const el = h('div', { class: 'msg assistant live' }, think.el, host, status);
     tab.msgs.querySelector('.chat-empty')?.remove();
     tab.msgs.appendChild(el);
-    tab.live = { el, think, host, status, text: '', thinking: '', timer: null, collapsed: false, startedAt: Date.now() };
+    tab.live = { el, think, md: liveMarkdown(host), status, text: '', thinking: '', timer: null, collapsed: false, startedAt: Date.now() };
     if (!follow) return;
     tab.pinned = true;
     scrollBottom(tab);
   }
 
-  // 받는 중인 답을 다시 그리는 간격. 그릴 때마다 글 전체를 다시 변환하므로, 답이 길어질수록 간격을 벌린다
-  // (늘 0.07초마다 그리면 긴 답의 끝에서는 화면이 버벅이고 그리는 일이 받는 일을 따라가지 못한다).
-  const liveDelay = (live) => Math.min(400, 70 + Math.floor(live.text.length / 150));
+  // 받는 중인 답을 다시 그리는 간격. 다시 그릴 끝부분(liveMarkdown)이 길수록 벌린다 — 아주 긴 코드 하나를 쓰는 중이면 그 전체를 매번 다시 그린다
+  const liveDelay = (live) => Math.min(400, 70 + Math.floor(live.md.left() / 150));
 
   function renderLive(tab) {
     const live = tab.live;
@@ -1149,7 +1166,7 @@ export function mountWorkspace(root, model) {
         live.think.el.open = false;
         live.think.summary.textContent = `생각 과정 (${fmtDuration(Date.now() - live.startedAt)})`;
       }
-      patch(live.host, ...renderMarkdown(live.text).childNodes); // 달라진 곳만 바꾼다: 쓰는 중에도 앞의 코드를 [복사]하거나 글을 고를 수 있게
+      live.md.draw(live.text); // 달라진 곳만 바꾼다: 쓰는 중에도 앞의 코드를 [복사]하거나 글을 고를 수 있게
     }
     // 생각이 나온 뒤에 온 진행 문구("…답을 쓰는 중")는 답이 나올 때까지 둔다
     if (live.text || (live.thinking && !live.stickyStatus)) live.status.hidden = true;
@@ -1499,7 +1516,7 @@ export function mountWorkspace(root, model) {
         // 지금까지 본문으로 보여 준 것이 사실은 생각이었다: 지우고 생각 칸을 다시 편다(글은 p.thinking 에 실려 온다)
         const live = tab.live;
         live.text = '';
-        live.host.replaceChildren();
+        live.md.reset();
         live.collapsed = false;
         live.think.el.open = true;
         live.think.summary.textContent = '생각하는 중…';

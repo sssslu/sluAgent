@@ -236,7 +236,12 @@ ok('taskkill 이 먹지 않아도 엔진은 끝낸다 · 내리다가 오류가 
   await app.say(c.id, '둘');
   was = pid();
   broken = 1;
+  // 엔진은 먼저 바로 끝내 본다(engine/server.js 의 swift): 그것도 taskkill 도 안 되는 때를 만든다
+  const { ChildProcess } = require('child_process');
+  const kill = ChildProcess.prototype.kill;
+  ChildProcess.prototype.kill = () => false;
   await app.call('models:unload', L);
+  ChildProcess.prototype.kill = kill;
   assert.ok(alive(was));
   await app.call('models:unload', L);
   assert.ok(!alive(was));
@@ -694,7 +699,8 @@ ok('그래픽카드를 알아내느라 엔진이 늦어도 순위는 바로 보�
   }
   const left = [...starts().map((s) => s.start), ...bodies().filter((p) => p !== process.pid)];
   await app.stop();
-  const alone = left.filter(alive);
+  // 이름까지 본다: 바쁜 PC 에서는 끝난 프로세스의 번호를 그새 다른 프로그램이 쓴다
+  const alone = (await stillThere(left.map((pid) => ({ pid, exe: path.basename(process.execPath) })))).map((p) => p.pid);
   console.log(alone.length ? `  FAIL 앱을 끈 뒤에 남은 프로세스: ${alone}` : '  ok   앱을 끄면 엔진과 본체가 모두 끝난다');
   if (alone.length) failed++;
   console.log(`${failed ? '실패' : 'OK'}: ${tests.length + 1 - failed}/${tests.length + 1}`);

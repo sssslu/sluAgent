@@ -5,6 +5,7 @@
 //   FAKE_OOM_ABOVE   이 값보다 큰 컨텍스트로 띄우면 진짜 엔진처럼 "out of memory" 를 찍고 끝난다
 //   FAKE_CTX         /props 가 알려 줄 컨텍스트(없으면 받은 값 그대로)
 //   FAKE_STARTS      띄울 때마다 한 줄씩 적을 파일(몇 번, 어떤 컨텍스트로 띄웠는지 시험이 본다)
+//   FAKE_DIE         이 코드로 말없이 끝난다(Windows 가 메모리가 바닥나 끝낸 것처럼: 0xC000012D)
 //   FAKE_MM_BAD      1 이면 --mmproj 를 받았을 때 "맞지 않는 파일" 오류를 찍고 끝난다
 //   FAKE_CHAT_LOG    받은 대화 요청을 한 줄씩(JSON) 적을 파일. 그림은 형식과 크기만 적는다
 //   FAKE_CHAT_MS     답을 조각마다 늦추는 시간. 기본 20
@@ -29,6 +30,8 @@ const oomAbove = Number(process.env.FAKE_OOM_ABOVE || 0);
 const mmproj = arg('--mmproj');
 if (process.env.FAKE_STARTS) fs.appendFileSync(process.env.FAKE_STARTS, `${process.pid} ${arg('-m')} ${ctx}${mmproj ? ' ' + mmproj : ''}\n`);
 console.error(`fake engine: model ${arg('-m')}, ctx ${ctx}, port ${port}`);
+
+if (process.env.FAKE_DIE) process.exit(Number(process.env.FAKE_DIE));
 
 // 진짜 엔진처럼 상대 경로의 파일이 실제로 있어야 한다
 if (mmproj && (process.env.FAKE_MM_BAD === '1' || !fs.existsSync(mmproj))) {

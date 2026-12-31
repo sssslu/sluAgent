@@ -109,7 +109,22 @@ function get(port, key, pathname, { timeout = 3000, firstEvent = false } = {}) {
 //   VRAM 에 다 올라가지 않는 모델(일부는 어차피 CPU 로 간다)은 VRAM + RAM 에 들어가면 16K 로 한다. 예전에는 이런 모델이
 //   무조건 가장 짧은 8K 가 됐는데, 큰 모델일수록 대화 몇 번에 다 차 버렸다. KV 캐시가 GPU 자리를 조금 더 차지해
 //   약간 느려지지만(32K 는 그 폭이 커서 고르지 않는다) 더 길게 쓰고 싶으면 대화 설정에서 직접 고르면 된다.
+//   레이어마다 하는 일이 다른 모델(meta.mixed — gguf.js)은 실제로 쌓이는 몫과 엔진이 정말 쓸 수 있는 VRAM 으로 다시 셈해서, 더 길게
+//   잡을 수 있으면 그렇게 한다. 0.3GiB 는 남긴다: 계산 버퍼가 모델마다 다르고, 넘치면 레이어가 CPU 로 밀려 답이 느려진다.
 const SPILL_CTX = 16384;
+function pickMixed(mixed, fileSize, max) {
+  const bytes = KV_BYTES[cfg.kvType] || 2;
+  const ram = cfg.ramBytes || os.totalmem();
+  const point = mixed.state + bytes * mixed.sliding * mixed.window; // 되돌아갈 자리 하나(아래의 checkpoints)
+  const room =
+    cfg.vramBytes > 0
+      ? Fit.usableVram(cfg.vramBytes) - (fileSize - mixed.inRam) - mixed.state - 300 * 1024 * 1024
+      : Fit.usableRam(ram) - fileSize - 700 * 1024 * 1024 - mixed.state - point * (checkpoints(ram) || 32);
+  return CTX_TIERS.find((c) => c <= max && bytes * (mixed.full * c + mixed.sliding * Math.min(c, mixed.window)) <= room) || 0;
+}
+// 엔진은 대화를 되돌릴 때 쓰려고 지나온 자리마다 상태를 RAM 에 떠 둔다(기본 32개). 섞어 쓰는 27B 모델은 하나가 150MB 라 긴 대화에서
+// 4.7GB 까지 늘어난다: RAM 이 적은 PC 에서는 덜 떠 두게 한다. 8개보다 줄이면 앞을 고쳤을 때 대화를 처음부터 다시 읽는다. 0 = 엔진 기본값
+const checkpoints = (ram) => (ram <= 20 * Fit.GiB ? 8 : ram <= 40 * Fit.GiB ? 16 : 0);
 function pickCtx(meta, fileSize, numCtx) {
   const max = (meta && meta.contextLength) || 131072;
   if (numCtx > 0) return { ctx: Math.min(numCtx, max), auto: false, explicit: true };
@@ -118,8 +133,11 @@ function pickCtx(meta, fileSize, numCtx) {
   const ram = Fit.usableRam(cfg.ramBytes || os.totalmem());
   const room = cfg.vramBytes > 0 ? cfg.vramBytes * 0.9 : ram;
   const budget = room - fileSize - 700 * 1024 * 1024;
-  for (const c of CTX_TIERS) if (c <= max && perToken * c <= budget) return { ctx: c, auto: true };
-  if (cfg.vramBytes > 0 && SPILL_CTX <= max && perToken * SPILL_CTX <= budget + ram) return { ctx: SPILL_CTX, auto: true, spill: true };
+  const plain = CTX_TIERS.find((c) => c <= max && perToken * c <= budget) || 0;
+  const mixed = meta && meta.mixed ? pickMixed(meta.mixed, fileSize, max) : 0;
+  const spill = !plain && cfg.vramBytes > 0 && SPILL_CTX <= max && perToken * SPILL_CTX <= budget + ram;
+  if (Math.max(plain, mixed) >= (spill ? SPILL_CTX : 1)) return { ctx: Math.max(plain, mixed), auto: true };
+  if (spill) return { ctx: SPILL_CTX, auto: true, spill: true };
   return { ctx: Math.min(CTX_TIERS[CTX_TIERS.length - 1], max), auto: true };
 }
 
@@ -175,7 +193,9 @@ function readPlacement(s, line) {
 }
 
 // 준비되기 전에 프로세스가 끝났을 때, 로그 끝부분으로 원인을 설명한다
-function explainExit(log) {
+// Windows 가 메모리가 바닥나 프로세스를 끝냈거나 띄우지 못했다(로그 한 줄 없이 끝난다): STATUS_NO_MEMORY · INSUFFICIENT_RESOURCES · COMMITMENT_LIMIT
+const NO_MEMORY = new Set([0xc0000017, 0xc000009a, 0xc000012d]);
+function explainExit(log, code) {
   const tail = log.slice(-40).join('\n');
   if (/mismatch between text model|wrong mmproj|failed to load multimodal model|failed to load mmproj/i.test(tail) && !/out of memory|failed to allocate|unable to allocate|bad_alloc/i.test(tail)) {
     return { kind: 'vision', message: '그림을 읽는 추가 파일이 이 모델이나 엔진 버전과 맞지 않아 올리지 못했습니다. 그림을 뺀 새 대화는 그대로 쓸 수 있습니다.' };
@@ -183,6 +203,7 @@ function explainExit(log) {
   const arch = /unknown (?:model )?architecture:?\s*'?([\w.-]+)'?/i.exec(tail);
   if (arch) return { kind: 'arch', message: `이 엔진 버전(${runtime.tag})이 지원하지 않는 모델 형식입니다 (아키텍처: ${arch[1]}). 엔진을 새 버전으로 올려야 합니다.` };
   if (/couldn't bind HTTP server socket/i.test(tail)) return { kind: 'port', message: '엔진이 포트를 열지 못했습니다.' };
+  if (NO_MEMORY.has(code >>> 0)) return { kind: 'oom', ram: true, message: 'PC의 메모리(RAM)가 바닥나 Windows가 엔진을 끝냈습니다. 다른 프로그램을 닫거나 더 작은 모델을 쓰세요.' };
   if (/out of memory|failed to allocate|unable to allocate|bad_alloc|not enough memory|insufficient memory/i.test(tail)) {
     return { kind: 'oom', message: '메모리가 부족해 모델을 올리지 못했습니다. 컨텍스트 길이를 줄이거나 GPU 를 쓰는 다른 프로그램을 닫아 보세요.' };
   }
@@ -192,7 +213,7 @@ function explainExit(log) {
   // 엔진이 남긴 가장 구체적인 오류 줄을 그대로 보여 준다
   const detail = (/error loading model:\s*(.+)/i.exec(tail) || [])[1];
   const last = detail || (log.filter((l) => / E |error/i.test(l)).slice(-1)[0] || log.slice(-1)[0] || '').replace(/^[\d.]+\s+\w\s+/, '');
-  return { kind: 'other', message: '모델을 올리지 못했습니다: ' + last.slice(0, 300) };
+  return { kind: 'other', message: '모델을 올리지 못했습니다: ' + (last.slice(0, 300) || `엔진이 까닭을 남기지 않고 끝났습니다 (코드 ${code >>> 0 > 0xffff ? '0x' + (code >>> 0).toString(16) : code}).`) };
 }
 
 // 띄운 엔진의 기록(비정상 종료하면 다음 실행 때 정리한다)
@@ -225,6 +246,12 @@ function stop(s) {
   }
   return (s && s.ending) || ending;
 }
+// 따로 띄우는 프로세스가 없는 엔진은 바로 끝낸다. taskkill 은 띄우는 데만 0.3초쯤 걸린다(바쁜 PC 에서는 1초 넘게).
+// 1초 안에 끝나지 않으면 부르는 쪽이 taskkill 로 다시 한다
+async function swift(s) {
+  if (!s.single || s.exited || !s.proc.kill()) return;
+  await Promise.race([s.exitPromise, pause(1000)]);
+}
 async function end(s) {
   const ready = s.state === 'ready' && !s.exited && !s.retired;
   s.state = 'stopping';
@@ -236,6 +263,7 @@ async function end(s) {
     s.proc.stdin.end();
     await Promise.race([s.exitPromise, pause(s.stopMs * 0.7)]);
   }
+  await swift(s);
   // taskkill 을 쓸 수 없으면(막혀 있거나 메모리가 바닥남) 직접 끝낸다. Strata 의 본체는 서버가 끝나면 Windows 가 함께 끝낸다
   if (!s.exited && !(await killTree(s.proc.pid))) s.proc.kill();
   await Promise.race([s.exitPromise, pause(Math.max(1000, until - Date.now()))]);
@@ -251,8 +279,9 @@ const unloaded = () => Object.assign(new Error('모델을 올리는 중에 내�
 //   explain(log, 종료 코드): 스스로 끝났을 때 까닭을 찾는다 → { kind, message }
 //   kids():  엔진이 따로 띄운 프로세스들 [{ pid, exe }](엔진 본체가 손자 프로세스일 때). stopMs: 끝내고 나서 사라지기를 기다리는 시간
 //   stdin:   'pipe' 면 입력을 이어 둔다(이 앱이 사라지거나 입력을 끊으면 엔진이 알아채고 스스로 끝난다)
+//   single:  따로 띄우는 프로세스가 없는 엔진(바로 끝내도 된다)
 //   more:    서버 기록에 더할 것(api · tail 등)
-function hatch({ name, m, ctx, exe, args, cwd, env, port, key, vision = false, shown, onLine, explain = explainExit, kids = () => [], stopMs = 5000, stdin = 'ignore', more }) {
+function hatch({ name, m, ctx, exe, args, cwd, env, port, key, vision = false, single = false, shown, onLine, explain = explainExit, kids = () => [], stopMs = 5000, stdin = 'ignore', more }) {
   const logFile = path.join(paths.ensure(paths.logsDir()), 'server-last.log');
   let logStream = null;
   try {
@@ -263,7 +292,7 @@ function hatch({ name, m, ctx, exe, args, cwd, env, port, key, vision = false, s
   const proc = spawn(exe, args, { cwd, env, windowsHide: true, stdio: [stdin, 'pipe', 'pipe'] });
   if (proc.stdin) proc.stdin.on('error', () => {});
   // launchCtx: 엔진에 넘긴 컨텍스트 길이, askedCtx: 요청이 바란 길이(메모리가 모자라 낮춰 올렸으면 launchCtx 보다 크다)
-  const s = { name, file: m.file, fileSize: m.size, proc, port, key, ctx, launchCtx: ctx, askedCtx: ctx, state: 'loading', exited: false, killed: false, log: [], leases: 0, expiresAt: 0, memGpu: 0, memHost: 0, gpuLayers: null, toolsSupported: null, vision, explain, kids, stopMs, ...more };
+  const s = { name, file: m.file, fileSize: m.size, proc, port, key, ctx, launchCtx: ctx, askedCtx: ctx, state: 'loading', exited: false, killed: false, log: [], leases: 0, expiresAt: 0, memGpu: 0, memHost: 0, gpuLayers: null, toolsSupported: null, vision, single, explain, kids, stopMs, ...more };
   let partial = '';
   let logBytes = 0;
   const onData = (d) => {
@@ -309,9 +338,10 @@ function hatch({ name, m, ctx, exe, args, cwd, env, port, key, vision = false, s
     // 출력까지 닫힌 뒤('close')에 끝난 것으로 본다. 닫히지 않는 경우를 대비해 잠깐만 기다린다.
     proc.on('close', onExit);
     proc.on('exit', (code) => setTimeout(() => onExit(code), 1500));
+    // 띄우지 못했을 때만 끝난 것이다. 끝내기(kill)를 Windows 가 막아도 이리로 온다: 그때는 아직 돌고 있다
     proc.on('error', (e) => {
       s.log.push('spawn error: ' + e.message);
-      onExit(-1);
+      if (!proc.pid) onExit(-1);
     });
   });
   if (proc.pid) running.record(proc.pid, exe);
@@ -336,6 +366,7 @@ async function awaitReady(s, { signal, onStatus }, { limitMs = LOAD_TIMEOUT_MS, 
       const why = s.explain(s.log, s.code);
       const e = new Error(why.message);
       e.kind = why.kind;
+      e.ram = !!why.ram;
       throw e;
     }
     if (Date.now() - t0 > limitMs) {
@@ -385,11 +416,13 @@ async function launch(name, m, ctx, run, opts) {
   // 일부가 CPU 로 넘어가는 모델은 -lm none 일 때 훨씬 빨랐고(37 → 62 tok/s), 전부 GPU 에 올라가는 모델은 속도가 같고 더 빨리 올라갔다.
   if (run.gpu) args.push('-fitt', String(run.fitTarget), '-lm', 'none');
   if (run.gpu && run.devices) args.push('--device', run.devices.join(','));
+  const keep = checkpoints(cfg.ramBytes || os.totalmem());
+  if (keep) args.push('-ctxcp', String(keep));
   // 그림을 읽는 파일. 메모리를 1GB 쯤 더 쓰므로 그림이 있는 대화에서만 올린다. 엔진이 이 몫까지 넣어 GPU 에 올릴 양을 정한다
   if (run.visionFile) args.push('--mmproj', path.relative(path.dirname(m.file), run.visionFile) || run.visionFile);
   args.push(...cfg.extraArgs);
   // 작업 폴더를 모델 폴더로 두고 파일 이름만 넘긴다(인자에 한글 경로가 들어가지 않게)
-  const s = hatch({ name, m, ctx, exe, args: [...cfg.preArgs, ...args], cwd: path.dirname(m.file), env: cleanEnv(key), port, key, vision: !!run.visionFile, shown: `${path.basename(exe)} ${args.join(' ')}`, onLine: readPlacement });
+  const s = hatch({ name, m, ctx, exe, args: [...cfg.preArgs, ...args], cwd: path.dirname(m.file), env: cleanEnv(key), port, key, vision: !!run.visionFile, single: true, shown: `${path.basename(exe)} ${args.join(' ')}`, onLine: readPlacement });
   await awaitReady(s, opts);
   await readProps(s);
   // 메모리 사용량
@@ -431,7 +464,8 @@ async function start(name, m, pick, opts) {
     } catch (e) {
       if (e.kind === 'port' && ++portTries < 3) continue;
       if (e.kind === 'oom' && !(opts.signal && opts.signal.aborted)) {
-        if (run.gpu && !widened) {
+        // 그래픽카드에 여유를 더 두면 그만큼 RAM 으로 간다: RAM 이 바닥난 것이면 바로 컨텍스트를 줄인다
+        if (run.gpu && !widened && !e.ram) {
           widened = true;
           run.fitTarget += 1024;
           if (opts.onStatus) opts.onStatus('GPU 메모리가 빠듯해 여유를 더 두고 다시 올리는 중…');
@@ -566,7 +600,16 @@ async function acquire(name, opts = {}) {
   const { pick: pickFor, start: begin } = drivers[m.engine || 'llama'];
   if (opts.vision && !m.visionFile) throw Object.assign(new Error('이 모델이 그림을 보려면 추가 파일이 필요합니다. 입력창 위의 [받기]를 눌러 주세요.'), { code: 'no-vision' });
   let pick = pickFor(m, opts);
-  if (usable(name, pick, opts)) return leaseOf(cur, 0);
+  // 그림을 읽는 파일까지 올리면 컨텍스트가 한 단계 짧아질 수 있다. 글만 묻는 요청은 그것도 그대로 쓴다 — 예전에는 그림이 든 대화와 글뿐인
+  // 대화를 오갈 때마다 모델을 내리고 다시 올렸다. 자리가 모자라면 그때 제 길이로 다시 올린다(short — engine/index.js).
+  // roomy: 넉넉한 자리가 필요한 요청(생각하는 모델 — 자리에 맞춰 생각을 줄이므로, 짧은 것을 쓰면 말없이 덜 생각하고 답한다)
+  const ready = () => {
+    if (usable(name, pick, opts)) return leaseOf(cur, 0);
+    if (opts.vision || opts.roomy || pick.explicit || !m.visionFile || !(cur && cur.vision) || !usable(name, pickFor(m, { ...opts, vision: true }), opts)) return null;
+    return { ...leaseOf(cur, 0), short: true };
+  };
+  const now = ready();
+  if (now) return now;
 
   if (active > 0 && opts.onStatus) opts.onStatus('앞선 요청이 모델을 올리는 중이라 기다립니다…');
   const { turn, done } = enqueue();
@@ -583,7 +626,8 @@ async function acquire(name, opts = {}) {
     }
     if (opts.signal && opts.signal.aborted) throw abortError();
     pick = pickFor(m, opts); // 기다리는 사이에 설정이나 엔진 종류가 바뀌었을 수 있다
-    if (usable(name, pick, opts)) return leaseOf(cur, 0);
+    const then = ready();
+    if (then) return then;
     // 지금 올라가 있는 것을 쓰는 요청이 끝나기를 기다린다. 다른 모델이면 그 모델을 붙잡은 에이전트 실행도 기다린다.
     while (cur && !cur.exited && (cur.leases > 0 || (cur.name !== name && heldBusy(cur.name)))) {
       const change = cur.retired || (opts.onCpu && cur.eyes === 'gpu') ? '모델을 새로 올립니다' : opts.vision && !cur.vision ? '그림을 볼 수 있게 다시 올립니다' : '더 큰 컨텍스트로 다시 올립니다';
@@ -676,7 +720,8 @@ async function shutdown() {
     // 끝나기를 기다리는 동안 이 서버를 새 요청에 내주지 않는다
     s.state = 'stopping';
     s.killed = true;
-    killTree(s.proc.pid, true);
+    await swift(s);
+    if (!s.exited) killTree(s.proc.pid, true);
     await Promise.race([s.exitPromise, new Promise((r) => setTimeout(r, 3000))]);
     await gone(s, Date.now() + 5000);
   }

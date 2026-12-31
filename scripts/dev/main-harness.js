@@ -149,7 +149,12 @@ async function start({ dir, models: names, vramMB = 16384 }) {
   let opened;
   let failed;
   const ready = new Promise((resolve, reject) => ([opened, failed] = [resolve, reject]));
+  let win;
   class BrowserWindow extends EventEmitter {
+    constructor() {
+      super();
+      win = this;
+    }
     webContents = Object.assign(new EventEmitter(), { send, setWindowOpenHandler() {} });
     isDestroyed = () => false;
     loadFile = () => opened();
@@ -167,6 +172,7 @@ async function start({ dir, models: names, vramMB = 16384 }) {
       exit() {},
     }),
     BrowserWindow,
+    powerSaveBlocker: { start: () => 1, stop() {} },
     ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), on() {} },
     Menu: { setApplicationMenu() {} },
     nativeTheme: {},
@@ -195,6 +201,8 @@ async function start({ dir, models: names, vramMB = 16384 }) {
   return Object.assign(app, {
     call,
     next,
+    electron,
+    win,
     engine: main('engine'),
     sessions: main('sessions'),
     // 엔진을 띄운 횟수(모델을 몇 번 올렸는가)

@@ -489,6 +489,17 @@ api.on('update:state', (s) => {
   store.emit('update');
 });
 
+// 켤 때 한 번 알릴 것: 예전 이름(OllamaCover)으로 쓰던 대화를 가져왔다 · 읽지 못한 대화 파일이 있다
+async function showNotices() {
+  for (const n of (await api.notices().catch(() => null)) || []) {
+    if (n.kind === 'unreadable') toast(`대화 파일 ${n.count}개를 읽지 못해 목록에 보이지 않습니다. 파일은 지우지 않았습니다(${n.dir}).`, 'error', 15000);
+    if (n.kind !== 'migrated') continue;
+    if (n.sessions) toast(`예전 OllamaCover 의 대화 ${n.sessions}개를 가져왔습니다. 모델을 가져오면 이어서 쓸 수 있습니다.`, 'ok', 9000);
+    if (n.failed) toast(`대화 ${n.failed}개는 복사하지 못했습니다. 다음에 앱을 열 때 다시 시도합니다.`, 'error', 9000);
+    refreshSessionCounts();
+  }
+}
+
 function boot() {
   navigate('home');
   api.update
@@ -500,7 +511,11 @@ function boot() {
       if (s && s.updatedFrom) toast(`sluAgent ${s.current} 로 업데이트했습니다.`, 'ok', 7000);
     })
     .catch(() => {});
-  refreshInstalled();
+  // 내 모델이 먼저 뜨게, 대화를 다 훑는 두 가지(대화 수 · 읽지 못한 대화)는 그 뒤에 묻는다
+  refreshInstalled().finally(() => {
+    refreshSessionCounts();
+    showNotices();
+  });
   // 엔진 상태를 기다리지 않고 나머지(순위·사양·받는 중인 모델)도 함께 묻는다. 예전에는 엔진 상태가 올 때까지
   // 저장해 둔 순위조차 요청하지 않아서, 앱을 켜면 한동안 "순위를 불러오는 중"만 보였다.
   refreshBackend();
@@ -525,7 +540,6 @@ function boot() {
       if (list.length) store.emit('pulls');
     })
     .catch(() => {});
-  refreshSessionCounts();
   // 지난번에 만들다 만 것이 대기열에 남아 있으면 알린다(저절로 시작하지는 않는다)
   refreshMediaStatus().then(() => {
     const q = store.media.queue;
@@ -539,18 +553,6 @@ function boot() {
     .then((list) => {
       for (const p of list) store.media.pulls.set(p.id, p);
       if (list.length) store.emit('media:pulls');
-    })
-    .catch(() => {});
-  // 예전 이름(OllamaCover)으로 쓰던 대화를 가져왔으면 한 번 알린다
-  api.notices()
-    .then((list) => {
-      for (const n of list || []) {
-        if (n.kind === 'unreadable') toast(`대화 파일 ${n.count}개를 읽지 못해 목록에 보이지 않습니다. 파일은 지우지 않았습니다(${n.dir}).`, 'error', 15000);
-        if (n.kind !== 'migrated') continue;
-        if (n.sessions) toast(`예전 OllamaCover 의 대화 ${n.sessions}개를 가져왔습니다. 모델을 가져오면 이어서 쓸 수 있습니다.`, 'ok', 9000);
-        if (n.failed) toast(`대화 ${n.failed}개는 복사하지 못했습니다. 다음에 앱을 열 때 다시 시도합니다.`, 'error', 9000);
-        refreshSessionCounts();
-      }
     })
     .catch(() => {});
   setInterval(refreshBackend, 5000);

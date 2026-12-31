@@ -21,6 +21,15 @@ process.env.SLUAGENT_MEDIA_PREARGS_SD = JSON.stringify([path.join(__dirname, 'fa
 process.env.FAKE_SD_LOG = path.join(tmp, 'fake.log');
 process.env.FAKE_SD_STEP_MS = '40';
 
+// taskkill 을 띄우지 못하는 PC(메모리가 바닥남 · 막아 둠)를 흉내 낸다
+const cp = require('child_process');
+const realExec = cp.execFile;
+let noTaskkill = false;
+cp.execFile = (exe, ...rest) => {
+  if (noTaskkill && /taskkill/i.test(exe)) throw new Error('spawn ENOMEM');
+  return realExec(exe, ...rest);
+};
+
 const media = require('../../src/main/media');
 const paths = require('../../src/main/media/paths');
 const runtime = require('../../src/main/media/runtime');
@@ -128,7 +137,17 @@ async function addModel(id, kind, recipe, slots) {
     assert.deepStrictEqual(start.args.slice(0, 2), ['--model-dir', 'models/sd']);
     assert.ok(start.args.includes('--no-media-view') && start.args.includes('--api-key-file'));
     assert.strictEqual(start.args[start.args.indexOf('--weight-residency-ttl') + 1], '300');
+    // 가져온 결과를 엔진이 오래 들고 있지 않게(기본 10분). 대답이 없는 엔진을 기다려 주는 시간(220초)보다는 길어야 한다
+    const ttl = Number(start.args[start.args.indexOf('--completed-ttl-seconds') + 1]);
+    assert.ok(ttl >= 230 && ttl < 600, String(ttl));
     assert.ok(!fs.existsSync(path.join(paths.runDir(), 'sd-key.txt')), '키 파일을 지우지 않았다');
+  });
+
+  await T.test('금방 끝나는 그림은 더 자주, 오래 걸리는 것은 예전처럼 0.4초마다 본다', async () => {
+    sd.configure({ pollMs: 400 });
+    const seen = [0, 1000, 4000, 8000, 60000].map(sd.pace);
+    sd.configure({ pollMs: 25 });
+    assert.deepStrictEqual([seen, sd.pace(4000)], [[60, 60, 200, 400, 400], 25]);
   });
 
   await T.test('여러 장: 시드를 하나씩 올려 따로 저장한다', async () => {
@@ -208,8 +227,8 @@ async function addModel(id, kind, recipe, slots) {
       chat[key] = true;
       const before = fakeLog().filter((l) => l.event === 'submit').length;
       await media.generate({ model: IMG, prompt: 'x', steps: 2 });
+      await until(() => /대화 모델의 답이 끝나기를 기다리는 중/.test(media.job().text), '대화가 끝나기를 기다린다고 알린다');
       await sleep(250);
-      assert.match(media.job().text, /대화 모델의 답이 끝나기를 기다리는 중/);
       assert.strictEqual(fakeLog().filter((l) => l.event === 'submit').length, before, '기다리지 않고 만들기 시작했다');
       if (key === 'preparing') await media.yieldTo('chat'); // 기다리는 동안 새로 보내는 대화는 막지 않는다
       chat[key] = false;
@@ -223,6 +242,16 @@ async function addModel(id, kind, recipe, slots) {
     assert.strictEqual((await finish(2000)).status, 'cancelled');
     chat.busyNow = false;
     chat.loadedNow = [];
+  });
+
+  await T.test('taskkill 을 띄우지 못해도 엔진을 끈다(그래픽카드 메모리를 쥔 채 남지 않는다)', async () => {
+    await media.generate({ model: IMG, prompt: 'x', steps: 2 });
+    assert.strictEqual((await finish()).status, 'done');
+    const [pid] = sd.pids();
+    noTaskkill = true;
+    await sd.stop();
+    noTaskkill = false;
+    assert.deepStrictEqual([alive(pid), sd.pids()], [false, []]);
   });
 
   await T.test('실패: 메모리 부족은 알아듣게 알린다', async () => {
