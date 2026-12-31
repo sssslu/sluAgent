@@ -89,6 +89,8 @@ contextBridge.exposeInMainWorld('api', {
     create: (model, init) => call('sessions:create', model, init),
     update: (id, patch) => call('sessions:update', id, patch),
     fork: (id, model, count) => call('sessions:fork', id, model, count),
+    draft: (id, text) => call('sessions:draft', id, text),
+    draftNow: (all) => ipcRenderer.sendSync('sessions:draftNow', all), // [[id, 글]] — 창이 닫힐 때만
     remove: (id) => call('sessions:remove', id),
   },
   chat: {

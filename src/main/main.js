@@ -9,6 +9,7 @@ const engine = require('./engine');
 const { buildMessages, shrinkFiles } = require('./messages');
 const attachments = require('./attachments');
 const docs = require('./docs');
+const Fit = require('../shared/fit');
 const sessions = require('./sessions');
 const monitor = require('./monitor');
 const recommend = require('./recommend');
@@ -343,7 +344,8 @@ async function prepareChat(sessionId, content, regenerate, attached) {
   try {
     caps = (await engine.show(s.model)).capabilities || [];
   } catch {}
-  const wantAgent = !!(s.agent && s.agent.enabled);
+  // 예전에 켜 둔 대화도 작은 PC 에서는 보통 대화로 이어 간다(화면에서도 단추가 없다)
+  const wantAgent = !!(s.agent && s.agent.enabled) && Fit.agentOk(await engine.hw());
   const wantWeb = !!(s.agent && s.agent.web);
   if ((wantAgent || wantWeb) && !caps.includes('tools')) {
     throw new Error(wantAgent ? '이 모델은 도구 호출을 지원하지 않아 에이전트 모드를 쓸 수 없습니다.' : '이 모델은 도구 호출을 지원하지 않아 웹 검색을 쓸 수 없습니다. 입력창 위의 [웹 검색]을 끄세요.');
@@ -373,13 +375,14 @@ async function prepareChat(sessionId, content, regenerate, attached) {
       } else {
         const text = String(content || '').trim();
         if (!text && !saved.length) throw new Error('빈 메시지입니다.');
+        delete cur.draft; // 보낸 글이 다음에 입력창에 되살아나지 않게
         cur.messages.push({ role: 'user', content: text, ...(saved.length ? { attachments: saved } : {}), at: Date.now() });
         if (!cur.titleLocked && cur.messages.filter((m) => m.role === 'user').length === 1) cur.title = titleFrom(text || saved.map((a) => a.name).join(', '));
       }
       cur.updatedAt = Date.now();
     })
     .catch(async (e) => {
-      await attachments.drop(sessionId, attachments.filesOf(saved));
+      await (sessions.isGone(sessionId) ? attachments.removeAll(sessionId) : attachments.drop(sessionId, attachments.filesOf(saved)));
       throw e.syscall ? new Error('메시지를 저장하지 못했습니다: ' + plainWhy(e)) : e;
     });
   return { s, caps, wantAgent, wantWeb, removed };
@@ -627,6 +630,7 @@ async function stopWork() {
   for (const p of [...pulls.values(), ...visionPulls.values()]) p.ctrl.abort();
   if (zipping) zipping.ctrl.abort(); // 반쯤 쓴 파일은 스스로 치운다
   await Promise.allSettled([engine.shutdown(), media.shutdown(), zipping && zipping.job, ...turns]);
+  await sessions.settled(); // 창이 닫히며 남긴, 적어 둔 글
 }
 
 // ---------- 모델 순위 ----------
@@ -835,7 +839,12 @@ function registerIpc() {
   // 이 PC 의 그래픽카드·RAM·CPU 와, 지금 엔진 종류로 모델이 쓸 수 있는 메모리
   h('hw:get', () => engine.hw());
 
-  h('models:list', () => engine.list());
+  // 점수를 붙여 준다: 화면은 내 모델도 점수순으로 보인다
+  h('models:list', async () => {
+    const list = await engine.list();
+    const scores = recommend.scoreOwned(list, engine.quickRecs(await recommend.cached().catch(() => null)));
+    return list.map((m) => ({ ...m, ...scores.get(m.name) }));
+  });
   h('models:show', (name) => engine.show(name));
   h('models:remove', async (name) => {
     const vp = visionPulls.get(name);
@@ -855,7 +864,7 @@ function registerIpc() {
 
   h('recs:get', async () => {
     const data = await recommend.cached();
-    const stale = recommend.isStale(data);
+    const stale = !process.env.SLUAGENT_NO_RECS && recommend.isStale(data); // 화면 시험은 순위를 새로 받지 않는다
     if (stale) recs.run({ auto: true }).catch(() => {});
     // 처음 켠 PC 에서는 그래픽카드를 알아내는 데 몇 초 걸린다: 순위부터 보여 주고, 지금 엔진이 모르는 구조의 표시는 알아낸 뒤에 보낸다
     const dressed = engine.dressRecs(data);
@@ -886,15 +895,21 @@ function registerIpc() {
     send('sessions:changed', { meta: sessions.metaOf(s) });
     return s;
   });
+  const typed = (text) => (String(text || '').trim() ? String(text) : '');
+  h('sessions:draft', (id, text) => sessions.setDraft(String(id), typed(text)));
+  // 창이 닫힐 때: 화면이 답을 기다리는 동안 다 쓴다(보통의 요청은 창이 사라지면서 여기까지 오지 못한다)
+  ipcMain.on('sessions:draftNow', (e, all) => {
+    for (const [id, text] of Array.isArray(all) ? all : []) sessions.setDraftNow(String(id), typed(text));
+    e.returnValue = true;
+  });
   h('sessions:remove', async (id) => {
     const c = chats.get(id);
     if (c) c.abort();
-    await sessions.remove(id);
-    await attachments.removeAll(id);
+    const done = await sessions.remove(id);
     autoApprove.delete(id);
     fileCaps.delete(id);
     send('sessions:changed', { removed: id });
-    return true;
+    return done;
   });
 
   // 붙인 파일에서 글을 꺼낸다(보내기 전에 화면이 부른다). 저장은 보낼 때 한다
@@ -1110,9 +1125,12 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   const userData = app.getPath('userData');
   // 예전 이름(OllamaCover)으로 쓰던 대화·엔진 설정을 처음 한 번 복사해 온다(원본은 그대로 둔다)
-  migrated = await migrate.fromOllamaCover(userData, { appData: app.getPath('appData'), customProfile: app.commandLine.hasSwitch('user-data-dir') }).catch(() => null);
-  sessions.init(userData);
+  const where = { appData: app.getPath('appData'), customProfile: app.commandLine.hasSwitch('user-data-dir') };
+  migrated = await migrate.fromOllamaCover(userData, where).catch(() => null);
   attachments.init(userData);
+  // 대화를 지우면 함께 지울 것: 붙인 파일, 예전 이름의 프로필에서 옮겨 온 대화면 그 원본
+  const old = migrate.oldProfile(where);
+  sessions.init(userData, { parts: (id) => [attachments.dirOf(id), ...(old ? [path.join(old, 'sessions', id + '.json')] : [])] });
   await readSteady(path.join(userData, 'settings.json')).catch(() => {}); // 잠깐 잠겨 있으면 풀릴 때까지 기다린다
   settings.init(userData);
   recommend.init(userData);
@@ -1146,7 +1164,7 @@ app.whenReady().then(async () => {
   if (app.isPackaged || process.env.SLUAGENT_UPDATE_API) updater.start();
   // 실행 중에도 주기적으로 추천 목록 갱신
   recTimer = setInterval(async () => {
-    if (!recs.planned() && recommend.isStale(await recommend.cached())) recs.run({ auto: true }).catch(() => {}); // 다시 해 보기로 한 때가 따로 있으면 그때 한다
+    if (!process.env.SLUAGENT_NO_RECS && !recs.planned() && recommend.isStale(await recommend.cached())) recs.run({ auto: true }).catch(() => {}); // 다시 해 보기로 한 때가 따로 있으면 그때 한다
   }, recommend.RETRY_MS);
 })
   // 창을 띄우기 전에 실패했다: 알리고 끝낸다(보이지 않는 채로 남으면 다시 켜도 창이 뜨지 않는다)

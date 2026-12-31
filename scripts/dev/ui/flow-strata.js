@@ -17,33 +17,35 @@
   const out = {};
   const btn = (root, text) => root && [...root.querySelectorAll('button')].find((b) => b.textContent.includes(text));
   const row = (name = NAME) => [...document.querySelectorAll('.rec')].find((r) => r.querySelector('.rec-name').textContent === name);
-  const tags = (r) => [...r.querySelectorAll('.rec-title .tag')].map((t) => t.textContent);
+  const tags = (r) => [...r.querySelectorAll('.rt-pc')].map((t) => t.textContent).filter(Boolean);
+  const open = (r) => (r.querySelector('.rt-detail') || r.querySelector('.rt-more').click(), r.querySelector('.rt-detail'));
   const toasts = () => [...document.querySelectorAll('.toast')].map((t) => t.innerText).join(' | ');
   const card = () => [...document.querySelectorAll('.model-card')].find((c) => c.querySelector('.mc-name').textContent.includes(NAME));
 
   await until(() => row() && tags(row()).length);
   const r = row();
   out.tags = tags(r);
-  out.meta = r.querySelector('.rec-meta').innerText.replace(/\s+/g, ' ');
+  out.sub = r.querySelector('.rt-sub').textContent;
+  out.meta = open(r).innerText.replace(/\s+/g, ' ');
   ok['순위표에 한 번만 실린다'] = document.querySelectorAll('.rec').length > 5 && [...document.querySelectorAll('.rec-name')].filter((e) => /nemochonk-nano-95b/i.test(e.textContent)).length === 1;
   if (mode === 'amd') {
-    ok['NVIDIA 가 없는 PC: 못 돌린다고 적는다'] = out.tags.join() === 'Strata,못 돌림 · NVIDIA 필요';
+    ok['NVIDIA 가 없는 PC: 못 돌린다고 적는다'] = out.tags.join() === '못 돌림' && /Strata/.test(out.sub) && /NVIDIA 필요/.test(out.meta);
     btn(r, '설치').click();
     await until(() => /NVIDIA/.test(toasts()), 3000);
     ok['설치를 눌러도 받지 않고 알려 준다'] = /Strata 엔진은 NVIDIA 그래픽카드/.test(toasts()) && !document.querySelector('.pull');
     return JSON.stringify({ pass: `${Object.values(ok).filter(Boolean).length}/${Object.keys(ok).length}`, ok, out }, null, 1);
   }
-  ok['돌아간다는 표시와 압축 정도'] = out.tags.join() === 'Strata,그래픽카드 + RAM,원본의 96%';
+  ok['돌아간다는 표시와 압축 정도'] = out.tags.join() === '돌아감' && /Strata/.test(out.sub) && /많이 압축됨/.test(out.sub) && /원본의 96%/.test(out.meta) && /RAM/.test(out.meta);
   ok['16GB + 32GB 에는 가장 작은 파일'] = /IQ2_XXS/.test(out.meta) && /95\.2B/.test(out.meta);
   ok['사용 조건을 볼 수 있다'] = !!btn(r, '라이선스');
-  // 필터: "빠르게 돌아감"에는 남고, "VRAM 16GB 이하"(전부 올라가는 것)에는 빠진다
+  // 필터: "돌아감"에는 남고, "VRAM 16GB 이하"(전부 올라가는 것)에는 빠진다
   const chip = (text) => [...document.querySelectorAll('[data-fkey]')].find((b) => b.textContent.trim().startsWith(text));
   if (!document.querySelector('.facets')) document.querySelector('.filter-toggle').click();
-  await until(() => chip('빠르게 돌아감'), 3000);
-  chip('빠르게 돌아감').click();
+  await until(() => chip('돌아감'), 3000);
+  chip('돌아감').click();
   await w(100);
-  ok['필터: 빠르게 돌아감'] = !!row();
-  chip('빠르게 돌아감').click();
+  ok['필터: 돌아감'] = !!row();
+  chip('돌아감').click();
   await w(100);
   chip('16GB 이하').click();
   await w(100);
@@ -52,7 +54,7 @@
   await w(100);
   chip('32GB 이하').click();
   await w(100);
-  ok['필터: 32GB 카드에는 전부 올라가는 파일이 있다'] = !!row() && tags(row())[1] === 'GPU에 전부 올라감' && /IQ2_XXS/.test(row().innerText);
+  ok['필터: 32GB 카드에는 전부 올라가는 파일이 있다'] = !!row() && tags(row())[0] === '잘 돌아감' && /IQ2_XXS/.test(row().innerText);
   chip('32GB 이하').click();
   await w(100);
   const find = document.querySelector('.rec-search input');
@@ -88,8 +90,8 @@
   out.phases = [...seen];
   out.toasts = toasts();
   out.card = card() && card().innerText.replace(/\s+/g, ' ');
-  ok['내 모델에 들어온다'] = /95\.2B · IQ2_XXS/.test(out.card || '');
-  ok['순위표의 그 줄이 설치됨으로 바뀐다'] = tags(row()).includes('설치됨');
+  ok['내 모델에 들어온다'] = /NemoChonk-Nano-95B-A7B · IQ2_XXS/.test(out.card || '') && /점/.test(out.card || '');
+  ok['순위표의 그 줄이 [들어가기]로 바뀐다'] = !!btn(row().querySelector('.rec-actions'), '들어가기');
   out.top = [document.querySelector('.chip.status').innerText.trim(), document.querySelector('.banner')?.className, document.querySelector('.banner strong')?.innerText.trim()];
   ok['엔진이 없다고 겁주지 않는다(이 모델은 이미 쓸 수 있다)'] = out.top[0] === '엔진 · Strata' && /info/.test(out.top[1]) && /하나 더/.test(out.top[2]);
   btn(card(), '들어가기').click();

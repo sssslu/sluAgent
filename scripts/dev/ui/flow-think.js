@@ -18,7 +18,7 @@
     btn(document, '모델 목록')?.click();
     await w(700);
   }
-  const card = await until(() => [...document.querySelectorAll('.model-card')].find((c) => c.querySelector('.mc-name').textContent.includes(match) && c.querySelector('.btn.primary')), 20000);
+  const card = await until(() => [...document.querySelectorAll('.model-card')].find((c) => c.querySelector('.mc-name').title.includes(match) && c.querySelector('.btn.primary')), 20000);
   if (!card) return JSON.stringify({ error: '모델 카드를 찾지 못했습니다: ' + match });
   card.querySelector('.btn.primary').click();
   await until(() => document.querySelector('.ws-model'));

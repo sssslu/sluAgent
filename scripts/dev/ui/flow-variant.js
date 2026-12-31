@@ -20,7 +20,7 @@
     head: txt(document.querySelector('.sec:last-child .sec-head .sec-sub')),
     tags: (() => {
       const c = {};
-      for (const t of document.querySelectorAll('.rec-list .rec-title .tag')) c[t.textContent.trim()] = (c[t.textContent.trim()] || 0) + 1;
+      for (const t of document.querySelectorAll('.rec-list .rt-pc')) c[t.textContent.trim()] = (c[t.textContent.trim()] || 0) + 1;
       return c;
     })(),
   });

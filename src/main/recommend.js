@@ -570,4 +570,26 @@ async function refresh({ log } = {}) {
   return inflight;
 }
 
-module.exports = { init, cached, isStale, partial, refresh, build, lastArena, RETRY_MS, matchArena, matchOf, splitNameSize, stripModded, scoreAll };
+// 설치한 모델들의 점수(내 모델도 순위표와 같은 잣대로 줄 세운다) → Map(이름 → { score, scoreBasis })
+//   순위표에 있는 모델이면 거기의 점수, 없으면(가져온 모델 · 목록에서 빠진 모델) 이름과 크기로 같은 방법으로 매긴다
+function scoreOwned(models, data) {
+  const out = new Map();
+  if (!data) return out;
+  const known = new Map();
+  for (const it of [...(data.uncensored || []), ...(data.items || [])]) known.set((it.source === 'strata' ? 'strata/' + it.name : 'hf.co/' + it.repo).toLowerCase(), it);
+  for (const m of models) {
+    const [path, tag = ''] = m.name.split(/:(?=[^:/]*$)/);
+    let it = known.get(path.toLowerCase());
+    if (!it) {
+      const own = path.split('/').pop().replace(/[-_.]?(gguf|imatrix|i1)\b/gi, '') + (/^\d+(\.\d+)?b/i.test(tag) ? '-' + tag : ''); // Ollama 의 qwen3:8b
+      const modded = UNCENSORED.test(own) || MODDED.test(own);
+      const n = parseFloat(m.parameterSize) || 0;
+      const paramsB = /m$/i.test(m.parameterSize || '') ? n / 1000 : n;
+      [it] = scoreAll([{ id: m.name, name: own, paramsB, createdAt: Date.parse(m.modifiedAt || '') || Date.now(), match: matchOf(modded ? stripModded(own) : own, paramsB) }], data.arena, { inherited: modded });
+    }
+    if (it) out.set(m.name, { score: it.score, scoreBasis: it.scoreParts ? it.scoreParts.basis : 'none' });
+  }
+  return out;
+}
+
+module.exports = { scoreOwned, init, cached, isStale, partial, refresh, build, lastArena, RETRY_MS, matchArena, matchOf, splitNameSize, stripModded, scoreAll };

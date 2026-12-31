@@ -30,7 +30,7 @@
     await until(async () => (await window.api.models.list()).some((m) => m.name === MODEL));
   }
   const short = MODEL.split('/').slice(1).join('/').split(':')[0];
-  const card = await until(() => $$('.model-card').find((c) => c.textContent.includes(short) && $('.btn.primary', c)));
+  const card = await until(() => $$('.model-card').find((c) => $('.mc-name', c)?.title.includes(short) && $('.btn.primary', c)));
   if (!card) return JSON.stringify({ error: '모델 카드 없음', cards: $$('.model-card').map((c) => c.textContent.slice(0, 80)) });
   $('.btn.primary', card).click();
   await until(() => $('.ws-model'));
@@ -85,7 +85,7 @@
 
   if (part === 'media') {
     // ---- 그림을 읽는 파일이 없는 모델: 묻고 받는다 ----
-    ok('처음에는 그림 표시가 없다', !$$('.ws-meta .cap').some((c) => c.textContent === '이미지'));
+    ok('처음에는 그림 표시가 없다', !$$('.ws-meta .cap').some((c) => c.textContent === '사진 보기'));
     paste(dt(new File([await picture(2000, 1000)], '캡처.png', { type: 'image/png' })));
     await ready(1);
     ok('붙여넣은 그림', drafts()[0]?.textContent.includes('2000×1000') && $('img', drafts()[0]).naturalWidth === 1536, drafts().map((d) => d.textContent));
@@ -100,7 +100,7 @@
     ok('취소하면 다시 받을 수 있다', !!(await until(() => $('[data-act=vision-pull]'), 5000)), $('.vision-note')?.textContent);
     $('[data-act=vision-pull]')?.click();
     ok('다 받으면 안내가 사라진다', !!(await until(() => !$('.vision-note'), 15000)), $('.vision-note')?.textContent);
-    ok('모델 정보에 이미지 표시', !!(await until(() => $$('.ws-meta .cap').some((c) => c.textContent === '이미지'))));
+    ok('모델 정보에 이미지 표시', !!(await until(() => $$('.ws-meta .cap').some((c) => c.textContent === '사진 보기'))));
 
     // ---- 영상: WebM · MP4 · AVI ----
     drop(new File([bytesOf(a1)], '짧은.webm', { type: 'video/webm' }));
@@ -196,6 +196,7 @@
 
     // ---- 보내기에 실패하면 붙인 것이 돌아온다 ----
     const sid = (await window.api.sessions.list(MODEL))[0].id;
+    // 없는 작업 폴더의 에이전트로 보내기를 실패하게 한다(에이전트는 24GB 부터라, SLUAGENT_FAKE_HW 로 큰 그래픽카드인 척하고 띄워야 한다)
     await window.api.sessions.update(sid, { agent: { enabled: true, cwd: 'C:\\no-such-folder', web: false } });
     pick(new File(['다시'], '다시.txt'));
     await ready(1);

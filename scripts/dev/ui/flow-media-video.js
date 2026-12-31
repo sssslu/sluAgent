@@ -24,7 +24,11 @@
   const $ = (s, root = document) => root.querySelector(s);
   const $$ = (s, root = document) => [...root.querySelectorAll(s)];
   const text = (el) => (el ? el.innerText.replace(/\s*\n+\s*/g, ' | ') : '');
-  const row = (id) => $(`.media-rec[data-item="${id}"]`);
+  const row = (id) => {
+    const r = $(`.media-rec[data-item="${id}"]`);
+    if (r && !$('.rt-detail', r)) $('.rt-more', r).click(); // 받을 파일 · 라이선스는 줄을 펼쳐야 나온다
+    return r;
+  };
   const card = (id) => $(`.model-card[data-model="${id}"]`);
   const setVal = (el, v) => {
     el.focus();
@@ -44,7 +48,7 @@
   $('.kind-tabs [data-kind=video]').click();
   await until(() => $$('.media-rec').length >= 5);
   check('영상 홈: 목록 9개, 이미지 모델은 없다', $$('.media-rec').length === 9 && !row('sd15') && !!row('wan21-t2v-1.3b'), $$('.media-rec').length);
-  check('영상 홈: 제목과 고른 종류', /내 영상 모델/.test(text($('.sec-head'))) && $('.kind-tabs .seg-btn.on').dataset.kind === 'video');
+  check('영상 홈: 제목과 고른 종류', /내 영상 생성 모델/.test(text($('.sec-head'))) && $('.kind-tabs .seg-btn.on').dataset.kind === 'video');
   check('모델이 하는 일을 적는다(글 → 영상 / 이미지 → 영상)', /글 → 영상/.test(text(row('wan21-t2v-1.3b'))) && !/이미지 → 영상/.test(text(row('wan21-t2v-1.3b'))) && /이미지 → 영상/.test(text(row('wan22-i2v-a14b'))) && !/글 → 영상/.test(text(row('wan22-i2v-a14b'))));
   check('기본 길이를 적는다', /33프레임/.test(text(row('wan21-t2v-1.3b'))) && /121프레임/.test(text(row('ltx23-distilled'))), text(row('ltx23-distilled')));
 
@@ -58,11 +62,11 @@
   $('[data-act=install]', row('wan22-i2v-a14b')).click();
   await until(() => card('sd/wan22-i2v-a14b/Q4_0'), 60000);
   const c2 = text(card('sd/wan22-i2v-a14b/Q4_0'));
-  check('설치: 생성 모델 파일이 둘인 계열(앞 단계 · 뒤 단계)', !!card('sd/wan22-i2v-a14b/Q4_0') && /파일 4개/.test(c2), c2);
+  check('설치: 생성 모델 파일이 둘인 계열(앞 단계 · 뒤 단계)', !!card('sd/wan22-i2v-a14b/Q4_0') && /Wan 2\.2 I2V A14B/.test(c2), c2);
   const m2 = (await window.api.media.models('video')).find((m) => m.id === 'sd/wan22-i2v-a14b/Q4_0');
   check('설치 기록: 슬롯 4개(앞 · 뒤 생성 모델, 글 인코더, VAE)', m2 && Object.keys(m2.slots || {}).sort().join(',') === 'diffusion_model,high_noise_diffusion_model,t5xxl,vae', m2 && Object.keys(m2.slots || {}));
   // 같은 글 인코더 · VAE 를 쓰는 다른 Wan 모델은 받는 양이 줄어든다
-  check('같이 쓰는 파일(글 인코더)은 다시 받지 않는다', /이미 있음/.test(text($('.media-size', row('wan22-t2v-a14b')))), text($('.media-size', row('wan22-t2v-a14b'))));
+  check('같이 쓰는 파일(글 인코더)은 다시 받지 않는다', /이미 있음/.test(text($('.rt-detail', row('wan22-t2v-a14b')))), text($('.media-size', row('wan22-t2v-a14b'))));
 
   // ---------- 만들기 화면(글 → 영상) ----------
   $('[data-act=open]', card('sd/wan21-t2v-1.3b/FP16')).click();

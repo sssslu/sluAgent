@@ -7,7 +7,7 @@ import { engineChip, engineBanner, fillModels } from './studio-common.js';
 import { queued, runButtons, batchText, queueView, tellQueued, once } from './studio-queue.js';
 import { mountGallery } from './gallery.js';
 import { openViewer, row } from './viewer.js';
-import { kindOf, AUDIO_TASKS } from './kinds.js';
+import { kindOf, AUDIO_TASKS, AUDIO_ABOUT } from './kinds.js';
 import { toWav, startRecording, fmtSeconds } from './wav.js';
 
 const kind = 'audio';
@@ -24,7 +24,20 @@ const EMPTY_HINT = {
   sep: '왼쪽에 나눌 노래 파일을 넣으세요.',
 };
 
-export function mountStudioAudio(root, { model }) {
+// 눌러서 채우는 예시: [단추의 글, 넣을 글]. add: 적은 글 뒤에 덧붙인다(다시 누르면 뺀다), 아니면 통째로 바꾼다
+// 음악 · 효과음 모델은 영어를 훨씬 잘 알아들어서 영어로 넣는다
+const IDEAS = {
+  music: { add: true, list: [['로파이', 'lo-fi hip hop'], ['발라드', 'emotional ballad'], ['재즈', 'smooth jazz'], ['댄스', 'upbeat dance pop'], ['록', 'rock band'], ['영화 음악', 'cinematic orchestra'], ['잔잔하게', 'calm and gentle'], ['신나게', 'energetic'], ['슬프게', 'melancholic'], ['피아노', 'piano'], ['통기타', 'acoustic guitar'], ['신시사이저', 'warm synthesizer']] },
+  voice: { add: true, list: [['여성 보컬', 'female vocals'], ['남성 보컬', 'male vocals']] }, // 가사를 부를 수 있는 모델에만
+  sfx: { list: [['빗소리', 'heavy rain on a window'], ['천둥', 'distant thunder rumble'], ['파도', 'ocean waves on a beach'], ['발소리', 'footsteps on gravel, close up'], ['문 여는 소리', 'old wooden door creaking open'], ['박수', 'crowd applause in a hall'], ['폭발', 'big explosion with falling debris'], ['알림음', 'soft notification chime']] },
+  design: { list: ['차분하고 낮은 중년 남성 해설자', '밝고 또렷한 젊은 여성 아나운서', '따뜻하게 동화를 읽어 주는 할머니', '장난기 많은 어린아이'].map((t) => [t, t]) },
+  tts: { list: ['밝고 빠르게', '차분하게', '속삭이듯이', '슬프게'].map((t) => [t, t]) },
+};
+// 가사에 넣는 구간 표시(음악 모델이 알아듣는 말)
+const LYRIC_PARTS = [['절', '[verse]'], ['후렴', '[chorus]'], ['브리지', '[bridge]']];
+const LENGTHS = [3, 5, 10, 30, 60, 120, 180];
+
+export function mountStudioAudio(root, { model, mode: wanted = '' }) {
   const K = kindOf(kind);
   const M = store.media;
   const lastKey = 'studio:last:' + kind;
@@ -103,7 +116,7 @@ export function mountStudioAudio(root, { model }) {
       'header',
       { class: 'topbar' },
       h('button', { class: 'icon-btn', title: '모델 목록으로', 'data-act': 'back', onClick: () => navigate('home', { kind }) }, icon('back', 18)),
-      h('div', { class: 'studio-title' }, icon(K.icon, 17), K.label),
+      h('div', { class: 'studio-title' }, icon(K.icon, 17), K.tab),
       modelSel,
       h('div', { class: 'topbar-right' }, statusBox)
     ),
@@ -247,6 +260,7 @@ export function mountStudioAudio(root, { model }) {
         h(
           'div',
           { class: 'aud-empty' },
+          h('div', { class: 'aud-drop' }, icon('upload', 20), '소리 파일을 여기에 끌어다 놓으세요'),
           h('button', { class: 'btn small', type: 'button', 'data-act': 'pick-' + key, onClick: () => fileIn.click() }, icon('upload', 13), '파일 고르기'),
           recordable ? h('button', { class: 'btn small', type: 'button', 'data-act': 'rec-' + key, onClick: record }, icon('mic', 13), '마이크로 녹음') : null
         )
@@ -274,6 +288,55 @@ export function mountStudioAudio(root, { model }) {
         rec = null;
       }
     });
+    draw();
+    return box;
+  }
+
+  // ---------- 목소리 고르기 ----------
+  // 이름표는 "Heart · 미국 영어 여성" 모양이다. 많으면(Kokoro 54개) 말마다 나눠 보여 준다
+  function voicePicker(a) {
+    const list = a.voices.map((v) => {
+      const [name, rest = ''] = v.label.split(' · ');
+      const m = /^(.*?)\s*(여성|남성)?$/.exec(rest);
+      return { id: v.id, name, lang: m[1] || '그 밖', sex: m[2] || '' };
+    });
+    const picked = () => list.find((v) => v.id === form.voice) || list.find((v) => v.id === a.defaultVoice) || list[0];
+    const langs = [...new Set(list.map((v) => v.lang))];
+    const split = list.length > 12 && langs.length > 1;
+    let lang = picked().lang;
+    const box = h('div', { class: 'voices', 'data-f': 'voice' });
+    const draw = () => {
+      box.dataset.value = picked().id;
+      patch(
+        box,
+        split ? h('div', { class: 'ideas' }, langs.map((l) => h('button', { class: 'chip toggle' + (l === lang ? ' on' : ''), type: 'button', 'data-lang': l, onClick: () => ((lang = l), draw()) }, l))) : null,
+        h(
+          'div',
+          { class: 'voice-grid', role: 'radiogroup', 'aria-label': '목소리' },
+          list
+            .filter((v) => !split || v.lang === lang)
+            .map((v) =>
+              h(
+                'button',
+                {
+                  class: 'voice' + (v === picked() ? ' on' : ''),
+                  type: 'button',
+                  role: 'radio',
+                  'aria-checked': v === picked() ? 'true' : 'false',
+                  'data-voice': v.id,
+                  onClick: () => {
+                    form.voice = v.id;
+                    saveForm();
+                    draw();
+                  },
+                },
+                h('strong', null, v.name),
+                h('span', null, (split ? [v.sex] : [v.lang, v.sex]).filter(Boolean).join(' '))
+              )
+            )
+        )
+      );
+    };
     draw();
     return box;
   }
@@ -330,7 +393,27 @@ export function mountStudioAudio(root, { model }) {
       return t;
     };
 
+    // 예시 단추들. key: 채울 칸
+    const ideas = (key, { add: more, list: items }) => {
+      const box = h('div', { class: 'ideas' });
+      const parts = () => String(form[key] || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const has = (t) => (more ? parts().includes(t) : String(form[key] || '').trim() === t);
+      const draw = () => patch(box, items.map(([label, t]) => h('button', { class: 'chip toggle' + (has(t) ? ' on' : ''), type: 'button', title: label === t ? '' : t, 'data-idea': t, onClick: () => put(t) }, label)));
+      const put = (t) => {
+        form[key] = !more ? t : has(t) ? parts().filter((x) => x !== t).join(', ') : [...parts(), t].join(', ');
+        const el = scroll.querySelector(`[data-f="${key}"]`);
+        el.value = form[key];
+        el.dispatchEvent(new Event('input'));
+        draw();
+      };
+      draw();
+      box._draw = draw;
+      return box;
+    };
     const scroll = h('div', { class: 'form-scroll' });
+    scroll.addEventListener('input', () => scroll.querySelectorAll('.ideas').forEach((b) => b._draw && b._draw()));
+    const [title, about] = AUDIO_ABOUT[mode] || ['', ''];
+    add(scroll, h('div', { class: 'form-lead' }, h('h2', null, title), h('p', null, about)));
     // 한 모델이 여러 일을 할 때
     if (list.length > 1) {
       add(
@@ -362,7 +445,17 @@ export function mountStudioAudio(root, { model }) {
     }
 
     if (mode === 'tts' || mode === 'clone' || mode === 'design') {
-      add(scroll, field('읽을 글', textArea('text', { rows: 6, placeholder: '소리 내어 읽을 글을 적어 주세요.' })));
+      const count = h('span', { class: 'fld-hint', 'data-count': '' });
+      const box = textArea('text', { rows: 7, placeholder: '소리 내어 읽을 글을 적어 주세요.' });
+      const tell = () => {
+        const t = String(form.text || '').trim();
+        const wide = (t.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g) || []).length; // 한글 · 한자 · 가나는 한 자가 한 소리마디쯤이다
+        const sec = Math.max(1, Math.round(wide / 5.5 + (t.length - wide) / 14));
+        count.textContent = t ? `${t.length.toLocaleString()}자 · 읽는 데 약 ${sec < 60 ? sec + '초' : Math.round(sec / 60) + '분'}` : '';
+      };
+      box.addEventListener('input', tell);
+      tell();
+      add(scroll, h('div', { class: 'fld' }, h('span', { class: 'fld-label' }, '읽을 글'), box, count));
     }
     if (mode === 'music' || mode === 'sfx') {
       add(
@@ -370,8 +463,9 @@ export function mountStudioAudio(root, { model }) {
         field(
           mode === 'music' ? '어떤 음악' : '어떤 소리',
           textArea('text', { rows: 4, placeholder: mode === 'music' ? '분위기 · 장르 · 악기를 적어 주세요. 예: 따뜻한 로파이 힙합, 부드러운 전자 피아노' : '예: 자갈길을 걷는 발소리, 가까이에서' }),
-          a.langs.length ? '' : '영어로 적으면 더 잘 알아듣습니다.'
-        )
+          a.langs.length ? '' : '영어로 적으면 더 잘 알아듣습니다. 아래를 누르면 영어로 채워 줍니다.'
+        ),
+        ideas('text', mode === 'sfx' ? IDEAS.sfx : a.lyrics ? { add: true, list: [...IDEAS.music.list, ...IDEAS.voice.list] } : IDEAS.music)
       );
     }
 
@@ -380,19 +474,8 @@ export function mountStudioAudio(root, { model }) {
         scroll,
         field(
           '목소리',
-          h(
-            'select',
-            {
-              class: 'select',
-              'data-f': 'voice',
-              onChange: (e) => {
-                form.voice = e.target.value;
-                saveForm();
-              },
-            },
-            a.voices.map((v) => h('option', { value: v.id, selected: v.id === (form.voice || a.defaultVoice) }, v.label))
-          ),
-          `정해진 목소리 ${a.voices.length}개 가운데 고릅니다.`
+          voicePicker(a),
+          ''
         )
       );
     }
@@ -413,8 +496,9 @@ export function mountStudioAudio(root, { model }) {
         field(
           mode === 'design' ? '어떤 목소리' : '말투 (선택)',
           textArea('instruct', { rows: 2, placeholder: mode === 'design' ? '예: 차분하고 낮은 중년 남성 해설자' : '예: 밝고 빠르게, 속삭이듯이' }),
-          mode === 'design' ? '목소리를 글로 설명하면 그런 목소리를 만들어 읽습니다.' : ''
-        )
+          ''
+        ),
+        ideas('instruct', IDEAS[mode])
       );
     }
 
@@ -457,11 +541,30 @@ export function mountStudioAudio(root, { model }) {
     }
 
     if (mode === 'music' && a.lyrics) {
-      add(scroll, field('가사 (선택)', textArea('lyrics', { rows: 5, placeholder: '노래 가사를 적으면 그 가사로 부릅니다. 비워 두면 연주곡이 됩니다.' })));
+      const box = textArea('lyrics', { rows: 7, placeholder: '노래 가사를 적으면 그 가사로 부릅니다. 비워 두면 연주곡이 됩니다.' });
+      const putPart = (tag) => {
+        const at = box.selectionStart ?? box.value.length;
+        const before = box.value.slice(0, at);
+        const text = (before && !before.endsWith('\n') ? '\n' : '') + tag + '\n';
+        box.value = before + text + box.value.slice(at);
+        box.dispatchEvent(new Event('input'));
+        box.focus();
+        box.setSelectionRange(at + text.length, at + text.length);
+      };
+      add(scroll, field('가사 (선택)', box), h('div', { class: 'ideas' }, h('span', { class: 'muted' }, '구간 넣기'), LYRIC_PARTS.map(([label, tag]) => h('button', { class: 'chip toggle', type: 'button', title: tag, 'data-part': tag, onClick: () => putPart(tag) }, label))));
     }
 
     if ((mode === 'music' || mode === 'sfx') && a.seconds) {
       const val = h('span', { class: 'range-val wide' }, fmtSeconds(Number(form.seconds) || a.seconds.def));
+      const quick = h('div', { class: 'ideas' });
+      const drawQuick = () => patch(quick, LENGTHS.filter((s) => s >= a.seconds.min && s <= a.seconds.max).map((s) => h('button', { class: 'chip toggle' + (Number(form.seconds) === s ? ' on' : ''), type: 'button', 'data-len': String(s), onClick: () => setLen(s) }, s < 60 ? `${s}초` : `${s / 60}분`)));
+      const setLen = (s) => {
+        const el = scroll.querySelector('[data-f=seconds]');
+        el.value = String(s);
+        el.dispatchEvent(new Event('input'));
+      };
+      quick._draw = drawQuick;
+      drawQuick();
       add(
         scroll,
         field(
@@ -480,12 +583,13 @@ export function mountStudioAudio(root, { model }) {
                 form.seconds = Number(e.target.value);
                 val.textContent = fmtSeconds(form.seconds);
                 saveForm();
+                drawQuick();
               },
             }),
             val
-          ),
-          '길수록 오래 걸리고 메모리를 더 씁니다.'
-        )
+          )
+        ),
+        quick
       );
     }
 
@@ -851,6 +955,7 @@ export function mountStudioAudio(root, { model }) {
   renderModels();
   renderStatus();
   form = current() ? loadForm(current()) : null;
+  if (form && modesOf(current()).includes(wanted)) form.mode = wanted;
   renderForm();
   renderNow();
   gallery.load();

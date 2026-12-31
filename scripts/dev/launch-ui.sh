@@ -25,6 +25,8 @@ PROFW="$(cygpath -w "$DEV/ui/profile-$TAG")"
 export SLUAGENT_HF_BASE="${SLUAGENT_HF_BASE:-http://127.0.0.1:11995}"
 # 앱 업데이트 시험(SLUAGENT_UPDATE_API 를 줬을 때): 설치 프로그램을 실제로 띄우지 않는다
 export SLUAGENT_UPDATE_DRYRUN="${SLUAGENT_UPDATE_DRYRUN:-1}"
+# 순위를 진짜 Hugging Face 에서 새로 받지 않는다(시험을 여러 번 돌리면 이 PC 의 요청이 막힌다). 받아 보려면 SLUAGENT_NO_RECS= 로
+export SLUAGENT_NO_RECS="${SLUAGENT_NO_RECS-1}"
 export OLLAMA_CONTEXT_LENGTH= OLLAMA_KV_CACHE_TYPE=
 export OLLAMA_MODELS="$SLUAGENT_HOME\\none"
 # 대화 시험(FAKE_CHAT=1): 대화 엔진도 가짜(fake-engine.js)로. 받은 요청은 fake-chat-<이름표>.log 에 적힌다

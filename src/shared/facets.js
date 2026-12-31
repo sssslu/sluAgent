@@ -59,8 +59,8 @@
       label: '내 PC에서',
       kind: 'any',
       options: [
-        ['fast', '빠르게 돌아감', '모델 전체가 그래픽카드에 올라가거나, Strata 엔진이 그래픽카드와 RAM에 나눠 빠르게 돌립니다. 그래픽카드가 없는 PC에서는 CPU만으로도 쓸 만한 크기입니다.'],
-        ['slow', '느리게 돌아감', '일부 또는 대부분이 CPU와 RAM(또는 SSD)에서 돌아, 답이 느리게 나옵니다.'],
+        ['fast', '돌아감', '모델 전체가 그래픽카드에 올라가거나, Strata 엔진이 그래픽카드와 RAM에 나눠 빠르게 돌립니다. 그래픽카드가 없는 PC에서는 CPU만으로도 쓸 만한 크기입니다.'],
+        ['slow', '느림', '일부 또는 대부분이 CPU와 RAM(또는 SSD)에서 돌아, 답이 느리게 나옵니다.'],
         ['no', '못 돌림', '가장 작은 쓸 만한 파일도 이 PC의 메모리에 들어가지 않거나, 지금 엔진이 모르는 구조입니다.'],
       ],
     },
@@ -103,8 +103,8 @@
       kind: 'all',
       tip: '고른 기능을 모두 갖춘 모델만 봅니다.',
       options: [
-        ['tools', '도구 호출(에이전트)', '에이전트 모드와 웹 검색에 필요합니다.'],
-        ['vision', '이미지 입력', '이미지를 이해하도록 만들어진 모델입니다.'],
+        ['tools', '웹 검색 · 에이전트', '웹 검색을 쓸 수 있는 모델입니다. 그래픽카드 메모리가 24GB 이상인 PC 에서는 에이전트로도 씁니다.'],
+        ['vision', '사진 보기', '붙인 사진 · 그림을 보고 답합니다. 그림을 그리지는 못합니다.'],
         ['thinking', '추론', '답하기 전에 생각 과정을 거치는 모델입니다.'],
       ],
     },
@@ -114,7 +114,7 @@
       kind: 'any',
       tip: '성능 점수를 무엇으로 매겼는지입니다.',
       options: [
-        ['arena', 'LMArena 실측', '이 모델이 LMArena에서 직접 평가받은 점수입니다.'],
+        ['arena', '사람 평가(LMArena)', '이 모델이 LMArena에서 사람들에게 직접 평가받은 점수입니다.'],
         ['estimated', '추정', '같은 계열(또는 원본) 모델의 LMArena 점수에서 추정한 점수입니다.'],
         ['none', '평가 없음', '평가 기록이 없어 모델 크기와 나온 시기로 낮춰 잡은 점수입니다.'],
       ],
@@ -134,6 +134,7 @@
   ];
 
   const makerKey = (it) => String((it && (it.maker || String(it.family || it.repo || '').split('/')[0])) || '').toLowerCase();
+  const makerName = (it) => MAKER_NAMES[makerKey(it)] || it.maker || String(it.family || it.repo || '').split('/')[0] || makerKey(it);
   const sizeBucket = (p) => (!(p > 0) ? '' : p <= 4 ? 's' : p <= 10 ? 'm' : p <= 20 ? 'l' : p <= 40 ? 'xl' : 'xxl');
   const releasedAt = (it) => (it && (it.createdAt || it.updatedAt)) || 0;
 
@@ -186,7 +187,7 @@
       const k = makerKey(it);
       if (!k) continue;
       count.set(k, (count.get(k) || 0) + 1);
-      if (!name.has(k)) name.set(k, MAKER_NAMES[k] || it.maker || String(it.family || it.repo || '').split('/')[0] || k);
+      if (!name.has(k)) name.set(k, makerName(it));
     }
     // 모델이 둘 이상인 곳만 따로 적고, 하나뿐인 곳은 "그 밖"으로 묶는다
     const listed = [...count.entries()].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
@@ -307,5 +308,8 @@
     return sel;
   }
 
-  return { GROUPS, VRAM_SIZES, ETC, Q_MAX, empty, shape, build, matches, passes, counts, clean, toggle, active, fromPrefs, makerKey, sizeBucket, releasedAt, queryWords, matchesName };
+  // "내 PC에서 돌아가는 것만": 못 돌리는 것을 뺀다
+  const runsOnly = (sel) => sel.pc.length === 2 && sel.pc.includes('fast') && sel.pc.includes('slow');
+
+  return { GROUPS, VRAM_SIZES, ETC, Q_MAX, runsOnly, empty, shape, build, matches, passes, counts, clean, toggle, active, fromPrefs, makerKey, makerName, sizeBucket, releasedAt, queryWords, matchesName };
 });

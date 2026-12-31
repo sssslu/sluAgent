@@ -79,10 +79,10 @@
   }
 
   // ---- 제작자 추천 ----
-  await until(() => $('.pick-card .tag')); // 그래픽카드를 알아내기 전(켠 직후 1~2초)에는 돌아가는지 표시가 없다
+  await until(() => $('.pick-card .rt-pc')); // 그래픽카드를 알아내기 전(켠 직후 1~2초)에는 돌아가는지 표시가 없다
   const picks = $$('.pick-card').map((c) => c.dataset.pick);
   ok('제작자 추천 세 가지: 그리기는 Qwen, 사진은 Chroma, 고치기는 Qwen Edit', picks.join() === 'qwen-image-21,chroma1-hd,qwen-image-edit-2511', picks);
-  ok('추천마다 쓰임새와 까닭, 돌아가는지', $$('.pick-card').every((c) => text($('.pick-use', c)) && text($('.pick-why', c)).length > 20 && $('.tag', c) && $('[data-act=install]', c)));
+  ok('추천마다 쓰임새와 까닭, 돌아가는지', $$('.pick-card').every((c) => text($('.pick-use', c)) && text($('.pick-why', c)).length > 20 && $('.rt-pc', c) && $('[data-act=install]', c)));
   ok('목록에 [그림 고치기]', !!$('[data-task=edit]') && $$('.media-rec').length === 13, $$('.media-rec').length);
   $('[data-task=edit]').click();
   await w(100);

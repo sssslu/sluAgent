@@ -75,8 +75,8 @@
         kind: 'any',
         tip: '파일 크기로 셈한 어림입니다.',
         options: [
-          ['fast', '빠르게 돌아감', '모델이 그래픽카드 메모리에 들어가거나, 그래픽카드 없이도 기다릴 만한 크기입니다.'],
-          ['slow', '느리게 돌아감', '일부가 RAM 에서 돌거나, 그래픽카드 없이 돌리기에는 큰 모델입니다.'],
+          ['fast', '돌아감', '모델이 그래픽카드 메모리에 들어가거나, 그래픽카드 없이도 기다릴 만한 크기입니다.'],
+          ['slow', '느림', '일부가 RAM 에서 돌거나, 그래픽카드 없이 돌리기에는 큰 모델입니다.'],
           ['no', '못 돌림', '이 PC 의 메모리에 들어가지 않을 것으로 보입니다.'],
         ],
       });
@@ -223,5 +223,7 @@
     return out;
   }
 
-  return { TASKS, TASK_LABEL, BOARD_LABEL, SIZES, Q_MAX, groups, licenseClass, ratingOf, ratingIn, boardFor, sortByScore, queryWords, matchesName, empty, shape, clean, toggle, matches, passes, counts, active };
+  const runsOnly = (sel) => sel.pc.length === 2 && sel.pc.includes('fast') && sel.pc.includes('slow'); // facets.js 와 같다
+
+  return { runsOnly, TASKS, TASK_LABEL, BOARD_LABEL, SIZES, Q_MAX, groups, licenseClass, ratingOf, ratingIn, boardFor, sortByScore, queryWords, matchesName, empty, shape, clean, toggle, matches, passes, counts, active };
 });

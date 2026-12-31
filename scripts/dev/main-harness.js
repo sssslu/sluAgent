@@ -30,12 +30,12 @@ globalThis.setTimeout = (fn, ms, ...args) => {
 };
 globalThis.clearTimeout = (t) => timers.delete(t) || cancel(t);
 
-//   dir: 시험 폴더, models: 설치된 셈 칠 모델 이름들
-async function start({ dir, models: names }) {
+//   dir: 시험 폴더, models: 설치된 셈 칠 모델 이름들, vramMB: 그래픽카드 메모리(에이전트는 24GB 부터 된다)
+async function start({ dir, models: names, vramMB = 16384 }) {
   const models = names.filter((n) => !n.startsWith('strata/'));
   const at = (...parts) => path.join(dir, ...parts);
   fs.mkdirSync(at('user'), { recursive: true });
-  fs.writeFileSync(at('hw.json'), JSON.stringify({ gpus: [{ name: 'Test GPU', vendor: 'nvidia', vramMB: 16384 }], ramMB: 32768, cpu: { name: 'Test CPU', cores: 8, threads: 16 } }));
+  fs.writeFileSync(at('hw.json'), JSON.stringify({ gpus: [{ name: 'Test GPU', vendor: 'nvidia', vramMB }], ramMB: 32768, cpu: { name: 'Test CPU', cores: 8, threads: 16 } }));
 
   const app = {
     model: null, // (요청 { tokens, ctx, over, messages, tools }) => 모델이 할 말. 기다렸다 말하게 하려면 Promise
@@ -167,7 +167,7 @@ async function start({ dir, models: names }) {
       exit() {},
     }),
     BrowserWindow,
-    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), on() {} },
     Menu: { setApplicationMenu() {} },
     nativeTheme: {},
     // 줄인 그림은 크기만 적힌 글이 된다

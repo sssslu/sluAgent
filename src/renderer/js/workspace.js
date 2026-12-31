@@ -3,6 +3,7 @@ import { store, navigate } from './app.js';
 import { createMonitor } from './monitor.js';
 import { prepare, release, docSub } from './attach.js';
 import { once } from './studio-queue.js';
+import { kindBadge } from './kinds.js';
 
 const CTX_OPTIONS = [
   [0, '자동 (앱 설정의 기본값 · 메모리에 맞춤)'],
@@ -14,24 +15,15 @@ const CTX_OPTIONS = [
   [131072, '128K'],
 ];
 
-// 보내지 않고 둔 것. 모델 목록에 다녀오거나(글과 붙인 것) 앱을 껐다 켜도(글) 남아 있게 화면 밖에 둔다
-const DRAFT_KEY = 'drafts'; // localStorage: 대화 id → 적어 둔 글
+// 보내지 않고 둔 것. 글은 대화 파일에 함께 둔다(앱을 껐다 켜도 남고, 대화를 지우면 같이 지워진다). 붙인 것은 앱이 켜져 있는 동안만 둔다
 const keptFiles = new Map(); // 대화 id → 붙여 둔 것들
-function keptTexts() {
+const keepText = (id, text) => api.sessions.draft(id, text).catch(() => {});
+// 0.11.0 까지는 글을 브라우저 저장소에 두었다. 대화를 지워도 거기에 남았다: 대화 파일로 옮기고 지운다
+function moveOldTexts() {
   try {
-    const j = JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}');
-    return j && typeof j === 'object' ? j : {};
-  } catch {
-    return {};
-  }
-}
-
-function keepText(id, text) {
-  const all = keptTexts();
-  if (text.trim()) all[id] = text;
-  else delete all[id];
-  try {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(all));
+    const old = JSON.parse(localStorage.getItem('drafts') || '{}') || {};
+    localStorage.removeItem('drafts');
+    for (const [id, text] of Object.entries(old)) if (typeof text === 'string') keepText(id, text);
   } catch {}
 }
 
@@ -104,6 +96,7 @@ export function mountWorkspace(root, model) {
   const infos = new Map(); // 모델 이름 -> 기능 · 최대 컨텍스트(models.show 의 결과)
   const infoOf = (name) => infos.get(name) || null;
   const capsOf = (name) => (infoOf(name) && infoOf(name).capabilities) || [];
+  const agentOk = () => Fit.agentOk(store.hw); // 이 PC 에서 에이전트를 내주는가
   const canTools = (name = model) => capsOf(name).includes('tools');
   const modelOf = (tab) => tab.session.model;
   const MAX_ATTACH = 10;
@@ -148,7 +141,7 @@ export function mountWorkspace(root, model) {
       'header',
       { class: 'topbar' },
       h('button', { class: 'btn ghost', onClick: () => navigate('home') }, icon('back', 15), '모델 목록'),
-      h('div', { class: 'ws-title' }, nameBox, metaBox),
+      h('div', { class: 'ws-title' }, kindBadge('chat'), nameBox, metaBox),
       h('div', { class: 'spacer' }),
       monToggle
     ),
@@ -281,8 +274,8 @@ export function mountWorkspace(root, model) {
     if (m) parts.push(...[m.parameterSize, m.quantization, fmtBytes(m.size)].filter(Boolean));
     if (modelInfo?.contextLength) parts.push('최대 컨텍스트 ' + fmtCtx(modelInfo.contextLength));
     metaBox.appendChild(h('span', null, parts.join(' · ')));
-    const caps = { tools: '도구 호출', vision: '이미지', thinking: '추론' };
-    for (const c of modelInfo?.capabilities || []) if (caps[c]) metaBox.appendChild(h('span', { class: 'cap' }, caps[c]));
+    const caps = { tools: agentOk() ? ['에이전트 · 웹 검색', '작업 폴더의 파일을 다루고, 웹을 검색할 수 있습니다.'] : ['웹 검색', '필요할 때 웹을 검색할 수 있습니다.'], vision: ['사진 보기', '붙인 사진 · 그림을 보고 답합니다. 그림을 그리지는 못합니다.'], thinking: ['추론', '답하기 전에 생각 과정을 거칩니다.'] };
+    for (const c of modelInfo?.capabilities || []) if (caps[c]) metaBox.appendChild(h('span', { class: 'cap', title: caps[c][1] }, caps[c][0]));
     if (noEngine(model)) {
       metaBox.appendChild(h('button', { class: 'btn small warn', onClick: () => navigate('home') }, '엔진 설치 필요 — 모델 목록에서 내려받기'));
     } else if (store.installedLoaded && !m) {
@@ -316,7 +309,7 @@ export function mountWorkspace(root, model) {
           { class: 'session-title' },
           tab?.streaming ? h('span', { class: 'spinner tiny' }) : tab ? h('span', { class: 'open-dot', title: '열려 있음' }) : null,
           h('span', { class: 'ellipsis' }, meta.title || '새 대화'),
-          meta.agent ? h('span', { class: 'tag accent mini', title: '에이전트 모드 대화' }, '에이전트') : null,
+          meta.agent && agentOk() ? h('span', { class: 'tag accent mini', title: '에이전트 모드 대화' }, '에이전트') : null,
           meta.web ? h('span', { class: 'tag accent mini', title: '웹 검색을 쓰는 대화' }, '웹') : null
         ),
         big && meta.preview ? h('div', { class: 'session-preview' }, meta.preview) : null,
@@ -390,8 +383,8 @@ export function mountWorkspace(root, model) {
 
   function renderLanding() {
     landing.hidden = !!activeId;
+    clear(landing); // 가려져 있을 때도 비운다(지운 대화의 글이 화면 뒤에 남지 않게)
     if (activeId) return;
-    clear(landing);
     const list = mine();
     landing.appendChild(
       h(
@@ -518,7 +511,7 @@ export function mountWorkspace(root, model) {
     try {
       const d = loadAgentDefaults();
       await loadInfo(name);
-      const s = await api.sessions.create(name, { agent: { enabled: d.enabled && canTools(name) && !!d.cwd, cwd: d.cwd, web: d.web && canTools(name) } });
+      const s = await api.sessions.create(name, { agent: { enabled: d.enabled && agentOk() && canTools(name) && !!d.cwd, cwd: d.cwd, web: d.web && canTools(name) } });
       if (disposed) return;
       metas.unshift({ id: s.id, model: name, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messageCount: 0, preview: '', agent: !!s.agent?.enabled, web: !!s.agent?.web });
       const tab = createTab(s);
@@ -623,7 +616,7 @@ export function mountWorkspace(root, model) {
     const meta = metas.find((m) => m.id === id);
     const ok = await confirmDialog({
       title: '대화 삭제',
-      message: `"${meta?.title || '새 대화'}" 대화를 삭제합니다. 되돌릴 수 없습니다.`,
+      message: `"${meta?.title || '새 대화'}" 대화를 삭제합니다. 붙인 파일과 적어 둔 글까지 이 PC에서 모두 지우며 되돌릴 수 없습니다.${meta?.agent ? ' 에이전트가 작업 폴더에 만든 파일은 그대로 둡니다.' : ''}`,
       confirmLabel: '삭제',
       danger: true,
     });
@@ -632,7 +625,14 @@ export function mountWorkspace(root, model) {
     metas = metas.filter((m) => m.id !== id);
     if (tabs.has(id)) dropTab(id);
     else renderSessions();
-    await api.sessions.remove(id).catch(() => {});
+    (keptFiles.get(id) || []).forEach(release);
+    keptFiles.delete(id);
+    try {
+      const { left } = await api.sessions.remove(id);
+      if (left) toast('다른 프로그램(백신 등)이 대화 파일을 잡고 있어 아직 다 지우지 못했습니다. 풀리는 대로 저절로 지웁니다.', '', 7000);
+    } catch (e) {
+      toast('대화를 지우지 못했습니다: ' + e.message, 'error', 6000);
+    }
   }
 
   async function renameSession(id) {
@@ -986,7 +986,7 @@ export function mountWorkspace(root, model) {
     const list = tab.session.messages.filter((m) => m.role !== 'system');
     if (!list.length) {
       tab.msgs.appendChild(
-        h('div', { class: 'chat-empty' }, h('div', { class: 'chat-empty-title', title: modelOf(tab) }, shortModel(modelOf(tab))), h('div', null, '무엇이든 물어보세요. Enter로 보내고, Shift+Enter로 줄을 바꿉니다.'), h('div', null, '그림 · 영상 · 문서는 끌어다 놓거나 클립 단추로 붙입니다. 캡처한 그림은 Ctrl+V 로 붙여넣으세요.'))
+        h('div', { class: 'chat-empty' }, h('div', { class: 'chat-empty-title', title: modelOf(tab) }, shortModel(modelOf(tab))), h('div', null, '무엇이든 물어보세요. Enter로 보내고, Shift+Enter로 줄을 바꿉니다.'), h('div', null, '그림 · 영상 · 문서는 끌어다 놓거나 클립 단추로 붙입니다. 캡처한 그림은 Ctrl+V 로 붙여넣으세요.'), h('div', { class: 'chat-empty-note' }, '글로 대화하는 모델(LLM)이라 그림을 그리지는 못합니다. 그림은 ', h('button', { class: 'link', type: 'button', onClick: () => navigate('home', { kind: 'image' }) }, '[이미지 생성]'), ' 에서 그립니다.'))
       );
       return;
     }
@@ -1043,7 +1043,7 @@ export function mountWorkspace(root, model) {
     const cur = tab.session.agent || { enabled: false, cwd: '' };
     if (cur.enabled) return saveAgent(tab, { enabled: false, cwd: cur.cwd, web: !!cur.web });
     if (!canTools(modelOf(tab))) {
-      toast('이 모델은 도구 호출을 지원하지 않습니다. 모델 순위에서 "도구 호출" 표시가 있는 모델을 쓰세요.', 'error', 5000);
+      toast('이 모델은 에이전트로 쓸 수 없습니다. LLM 순위의 [필터]에서 기능을 "웹 검색 · 에이전트"로 고르면 쓸 수 있는 모델이 나옵니다.', 'error', 6000);
       return;
     }
     let cwd = cur.cwd || loadAgentDefaults().cwd;
@@ -1106,7 +1106,7 @@ export function mountWorkspace(root, model) {
     if (tab.streaming) return;
     const cur = tab.session.agent || { enabled: false, cwd: '' };
     if (!cur.web && !canTools(modelOf(tab))) {
-      toast('이 모델은 도구 호출을 지원하지 않아 웹 검색을 쓸 수 없습니다. 모델 순위에서 "도구 호출" 표시가 있는 모델을 쓰세요.', 'error', 5000);
+      toast('이 모델은 웹 검색을 쓸 수 없습니다. LLM 순위의 [필터]에서 기능을 "웹 검색 · 에이전트"로 고르면 쓸 수 있는 모델이 나옵니다.', 'error', 5000);
       return;
     }
     await saveAgent(tab, { enabled: !!cur.enabled, cwd: cur.cwd || '', web: !cur.web });
@@ -1182,12 +1182,11 @@ export function mountWorkspace(root, model) {
       toast('엔진이 아직 설치되지 않았습니다. 모델 목록 화면에서 엔진을 내려받으세요.', 'error', 5000);
       return;
     }
-    if (tab.session.agent?.enabled && !tab.session.agent.cwd) {
+    if (agentOk() && tab.session.agent?.enabled && !tab.session.agent.cwd) {
       toast('에이전트 모드에는 작업 폴더가 필요합니다. 입력창 위에서 폴더를 선택하세요.', 'error');
       return;
     }
     tab.input.value = '';
-    keepText(tab.id, ''); // 보낸 글이 다음에 입력창에 되살아나지 않게
     autoGrow(tab.input);
     tab.drafts = [];
     drawStrip(tab);
@@ -1357,19 +1356,21 @@ export function mountWorkspace(root, model) {
     );
     const tab = { id: session.id, session, root: rootEl, msgs, input, sendBtn, stopBtn, settingsBtn, streaming: false, live: null, pinned: true, lastStats: null, cards: new Map(), auto: new Set(), pendingCalls: null, attention: false, drafts: keptFiles.get(session.id) || [], strip, startedAt: -1e9 };
     keptFiles.delete(session.id);
-    input.value = keptTexts()[session.id] || '';
+    input.value = session.draft || '';
     tab.refreshAgent = () => {
       const a = tab.session.agent || { enabled: false, cwd: '' };
       const name = modelOf(tab);
       const supported = !infoOf(name) || canTools(name);
-      const on = a.enabled && supported;
+      const can = agentOk();
+      const on = a.enabled && supported && can;
+      agentBtn.hidden = !can;
       agentBtn.classList.toggle('on', on);
       agentBtn.disabled = tab.streaming;
       agentBtn.title = !supported
         ? '이 모델은 도구 호출을 지원하지 않습니다'
         : on
         ? '에이전트 모드 켜짐 — 모델이 작업 폴더의 파일을 읽고, 승인을 받아 파일을 쓰거나 명령을 실행합니다'
-        : '에이전트 모드 켜기 — 모델이 작업 폴더에서 파일·명령 도구를 쓸 수 있게 합니다';
+        : '에이전트 모드 켜기 — 모델이 작업 폴더에서 파일·명령 도구를 쓸 수 있게 합니다. 작고 분명한 수정에 알맞고, 큰 프로젝트를 통째로 맡기기는 어렵습니다';
       agentBtn.classList.toggle('unsupported', !supported);
       folderBtn.hidden = !on;
       folderBtn.disabled = tab.streaming;
@@ -1392,7 +1393,7 @@ export function mountWorkspace(root, model) {
       webModeBtn.title = webInfo.hasKey ? 'Ollama API 키로 웹 전체를 검색합니다. 눌러서 설정 변경' : '키가 없어 위키백과만 검색합니다. 눌러서 Ollama API 키를 넣으면 웹 전체를 검색합니다';
       autoBtn.hidden = !(on || webOn) || tab.auto.size === 0;
       autoBtn.textContent = '자동 승인: ' + [tab.auto.has('write') ? '파일 쓰기' : null, tab.auto.has('command') ? '명령' : null, tab.auto.has('web') ? '웹 페이지' : null].filter(Boolean).join(', ') + ' ✕';
-      agentHint.textContent = supported ? '' : '이 모델은 도구 호출 미지원';
+      agentHint.textContent = !supported ? '이 모델은 웹 검색을 쓸 수 없습니다' : a.enabled && store.hw && !can ? `에이전트는 그래픽카드 메모리가 ${Math.round(Fit.AGENT_VRAM / Fit.GiB)}GB 이상인 PC에서만 됩니다` : '';
       input.placeholder = on ? '에이전트에게 작업 시키기 (예: 이 폴더의 README를 요약해줘)' : webOn ? `${shortModel(name)} 에게 메시지 보내기 (필요하면 웹을 검색합니다)` : `${shortModel(name)} 에게 메시지 보내기`;
     };
     agentBtn.addEventListener('click', () => toggleAgent(tab));
@@ -1626,6 +1627,12 @@ export function mountWorkspace(root, model) {
       if (what === 'update' && store.update?.state === 'installing') keepTexts(); // 곧 설치 프로그램이 앱을 끝낸다
       if (what === 'backend' || what === 'installed') renderMeta();
       if (what === 'installed') renderStrip();
+      if (what === 'hw') {
+        // 이 PC 의 사양을 알았다(켠 뒤 1~2초): 에이전트를 내줄지 이제 정해진다
+        for (const tab of tabs.values()) tab.refreshAgent();
+        renderMeta();
+        renderSessions();
+      }
     }),
   ];
 
@@ -1653,19 +1660,16 @@ export function mountWorkspace(root, model) {
 
   // 적어 둔 글을 남긴다(이 화면을 나갈 때, 앱을 닫을 때)
   function keepTexts() {
-    const all = keptTexts();
-    for (const [id, tab] of tabs) {
-      if (tab.input.value.trim()) all[id] = tab.input.value;
-      else delete all[id];
-    }
-    for (const id of Object.keys(all)) if (metas.length && !metas.some((m) => m.id === id)) delete all[id]; // 지운 대화의 것
-    try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify(all));
-    } catch {}
+    for (const [id, tab] of tabs) keepText(id, tab.input.value);
   }
-  window.addEventListener('pagehide', keepTexts);
+  // pagehide 는 늦다: 그때는 창이 이미 없어져 요청이 본체에 닿지 않는다
+  const onClosing = () => {
+    api.sessions.draftNow([...tabs].map(([id, tab]) => [id, tab.input.value]));
+  };
+  window.addEventListener('beforeunload', onClosing);
 
   // ---------- 시작 ----------
+  moveOldTexts();
   renderMeta();
   renderTabs();
   applyMonitor();
@@ -1707,7 +1711,7 @@ export function mountWorkspace(root, model) {
     disposed = true;
     persistTabs();
     keepTexts();
-    window.removeEventListener('pagehide', keepTexts);
+    window.removeEventListener('beforeunload', onClosing);
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('dragover', noOpen);
     document.removeEventListener('drop', noOpen);

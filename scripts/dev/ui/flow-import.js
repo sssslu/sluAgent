@@ -14,7 +14,7 @@
   const out = {};
   const chip = () => document.querySelector('.status-chips .chip.status')?.innerText.trim();
   const btn = (root, text) => [...root.querySelectorAll('button')].find((b) => b.textContent.includes(text));
-  const cards = () => [...document.querySelectorAll('.model-card .mc-name')].map((e) => e.textContent);
+  const cards = () => [...document.querySelectorAll('.model-card .mc-name')].map((e) => e.title);
 
   await until(() => chip() && !/확인 중/.test(chip()));
   out.chip = chip();

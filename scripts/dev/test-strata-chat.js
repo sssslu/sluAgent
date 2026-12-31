@@ -678,7 +678,7 @@ ok('그래픽카드를 알아내느라 엔진이 늦어도 순위는 바로 보�
 });
 
 (async () => {
-  app = await start({ dir: tmp, models: [L, S, S2] });
+  app = await start({ dir: tmp, models: [L, S, S2], vramMB: 24576 });
   let failed = 0;
   if (process.argv[2]) tests.splice(0, tests.length, ...tests.filter(([name]) => name.includes(process.argv[2])));
   for (const [name, fn] of tests) {

@@ -1,25 +1,27 @@
 // 이미지 · 영상(· 소리) 홈: 엔진 설치 안내, 설치한 모델, 설치할 수 있는 모델 목록.
 // 대화 홈(home.js)과 같은 모양을 쓴다 — 위쪽의 종류 전환으로 오간다.
-import { api, h, clear, patch, icon, fmtBytes, fmtCount, timeAgo, toast, confirmDialog } from './util.js';
+import { api, h, clear, patch, icon, fmtBytes, fmtCount, toast, confirmDialog } from './util.js';
 import { store, navigate, refreshMediaStatus, refreshMediaModels, installMediaEngine, installMediaModel, dismissMediaPullError, leftoverNote } from './app.js';
 import { openAppSettings } from './appsettings.js';
 import { vramGB, ramGB, gpuShort, hwSummary } from './hw.js';
-import { kindTabs, kindOf, ENGINE_NAME, AUDIO_TASKS } from './kinds.js';
+import { kindTabs, kindOf, kindIntro, ENGINE_NAME, AUDIO_TASKS, AUDIO_ABOUT } from './kinds.js';
+import { tableHead, tableGroup, tableRow, pcCell, detailView } from './ranktable.js';
 import { engineProgressBanner } from './studio-common.js';
 import { openAdopt } from './media-adopt.js';
 
 const MediaFit = window.MediaFit; // shared/mediafit.js
+const Facets = window.Facets; // LLM 의 이름 찾기
 const MF = window.MediaFacets; // shared/mediafacets.js — 줄 세우기 · 이름 검색 · 필터의 규칙
 const SEARCH_DELAY = 120;
 const KIND_HINT = { any: '여러 개를 고르면 그 가운데 하나라도 맞는 모델을 보여 줍니다.', one: '하나만 고릅니다. 다시 누르면 풀립니다.' };
 // 이 PC 에서 어떻게 도는가(파일 크기로 셈한 어림)
 const MEDIA_FIT = {
-  gpu: { label: 'GPU에 전부 올라감', cls: 'good', tip: '모델 파일이 모두 그래픽카드 메모리에 들어갑니다.' },
-  tight: { label: 'GPU에 올라감 · 빠듯', cls: 'warn', tip: '그리는 모델은 그래픽카드에 올라가고, 글을 읽는 모델은 번갈아 올리거나 RAM에서 돕니다. 큰 그림이나 긴 영상은 느려질 수 있습니다.' },
-  partial: { label: '일부 CPU 사용 · 느림', cls: 'bad', tip: '그래픽카드 메모리보다 커서 일부가 RAM에서 돕니다. 돌아가지만 많이 느립니다.' },
-  cpu: { label: 'CPU로 실행', cls: 'good', tip: '그래픽카드 없이 CPU와 RAM으로 돌립니다. 이 정도 크기는 CPU만으로도 기다릴 만합니다.' },
-  cpuslow: { label: 'CPU로 실행 · 매우 느림', cls: 'bad', tip: '그래픽카드 없이 돌리기에는 큰 모델입니다. 한 장에 몇 분에서 몇십 분이 걸릴 수 있습니다.' },
-  no: { label: '못 돌림 · 메모리 부족', cls: 'no', tip: '이 PC의 메모리에 들어가지 않을 것으로 보입니다.' },
+  gpu: '모델 파일이 모두 그래픽카드 메모리에 들어갑니다.',
+  tight: '그리는 모델은 그래픽카드에 올라가고, 글을 읽는 모델은 번갈아 올리거나 RAM에서 돕니다. 큰 그림이나 긴 영상은 느려질 수 있습니다.',
+  partial: '그래픽카드 메모리보다 커서 일부가 RAM에서 돕니다. 돌아가지만 많이 느립니다.',
+  cpu: '그래픽카드 없이 CPU와 RAM으로 돌립니다. 이 정도 크기는 CPU만으로도 기다릴 만합니다.',
+  cpuslow: '그래픽카드 없이 돌리기에는 큰 모델입니다. 한 장에 몇 분에서 몇십 분이 걸릴 수 있습니다.',
+  no: '이 PC의 메모리에 들어가지 않을 것으로 보입니다.',
 };
 const TASKS = MF.TASK_LABEL;
 // 소리 모델은 파일이 하나라서 설명이 다르다
@@ -52,7 +54,8 @@ const baseOf = (p) => p.slice(p.lastIndexOf('/') + 1);
 const relOf = (f) => `${f.category}/${f.repo.replace('/', '__')}/${baseOf(f.path)}`;
 export const modelIdOf = (item, quant) => `${item.engine || 'sd'}/${item.id}/${quant}`;
 
-export function mountMediaHome(root, kind) {
+//   list: 목록이 바로 보이게 내려 둔다, q: 다른 종류의 목록에서 찾던 이름을 가져왔다
+export function mountMediaHome(root, kind, { list: toList = false, q: carried = '' } = {}) {
   const K = kindOf(kind);
   const engineId = K.engine;
   const M = store.media;
@@ -66,6 +69,7 @@ export function mountMediaHome(root, kind) {
   const listHead = h('div');
   const listBox = h('div', { class: 'rec-list' });
   const progressEls = new Map(); // 모델 id -> 진행 표시를 고치는 함수들
+  const opened = new Set(); // 펼쳐 둔 줄(항목 id)
   let pullKey = '';
   const settingsBtn = h('button', { class: 'icon-btn', title: '앱 설정', onClick: () => openAppSettings() }, icon('settings', 17));
 
@@ -85,7 +89,12 @@ export function mountMediaHome(root, kind) {
 
   const engine = () => M.engines[engineId] || null;
   const engineBusy = () => M.engineProgress[engineId] || (engine() && engine().state === 'installing' ? engine() : null);
-  const myModels = () => M.models.filter((m) => m.kind === kind);
+  // 설치한 모델도 목록과 같은 점수순으로(점수가 없는 것은 뒤에)
+  const myModels = () => {
+    const at = new Map(MF.sortByScore(items(), MF.boardFor(kind, '')).map(({ it }, i) => [it.id, i]));
+    const order = (m) => at.get(m.id.split('/')[1]) ?? 1e9;
+    return M.models.filter((m) => m.kind === kind).sort((a, b) => order(a) - order(b));
+  };
   const items = () => ((M.catalog && M.catalog.items) || []).filter((i) => i.kind === kind);
   const budget = () => (store.hw ? { ...store.hw.budget, vramBytes: store.hw.accel ? store.hw.accel.one : 0 } : null); // 이 엔진들은 그래픽카드를 한 장만 쓴다
   const hwOne = () => (store.hw && store.hw.accel ? { ...store.hw, accel: { ...store.hw.accel, vramBytes: store.hw.accel.one, count: 1 } } : store.hw);
@@ -204,11 +213,11 @@ export function mountMediaHome(root, kind) {
     clear(installedBox);
     const list = myModels();
     const total = list.reduce((s, m) => s + (m.bytes || 0), 0);
-    installedBox.appendChild(h('div', { class: 'sec-head' }, h('h2', null, `내 ${K.label} 모델`), h('span', { class: 'sec-sub' }, M.modelsLoaded ? `${list.length}개 설치됨${list.length ? ' · 디스크 ' + fmtBytes(total) : ''}` : ''), isAudio ? null : h('button', { class: 'btn small ghost', style: { marginLeft: 'auto' }, title: 'ChromaMotion · ComfyUI 가 받아 둔 모델 파일을 다시 받지 않고 씁니다', 'data-act': 'adopt', onClick: openAdopt }, icon('folder', 13), '가진 파일 가져오기')));
+    installedBox.appendChild(h('div', { class: 'sec-head' }, h('h2', null, `내 ${K.badge} 모델`), h('span', { class: 'sec-sub' }, M.modelsLoaded ? `${list.length}개 설치됨${list.length > 1 && !isAudio ? ' · 점수순' : ''}${list.length ? ' · 디스크 ' + fmtBytes(total) : ''}` : ''), isAudio ? null : h('button', { class: 'btn small ghost', style: { marginLeft: 'auto' }, title: 'ChromaMotion · ComfyUI 가 받아 둔 모델 파일을 다시 받지 않고 씁니다', 'data-act': 'adopt', onClick: openAdopt }, icon('folder', 13), '가진 파일 가져오기')));
     const pulling = [...M.pulls.values()].filter((p) => p.kind === kind && !installedById(p.id));
     const failed = [...M.pullErrors.keys()].filter((id) => !installedById(id) && !M.pulls.has(id) && itemOfId(id));
     if (!list.length && !pulling.length && !failed.length) {
-      installedBox.appendChild(h('div', { class: 'empty' }, M.modelsLoaded ? `아직 설치된 ${K.label} 모델이 없습니다. 아래 목록에서 [설치]를 눌러 시작하세요.` : '불러오는 중…'));
+      installedBox.appendChild(h('div', { class: 'empty' }, M.modelsLoaded ? `아직 설치된 ${K.badge} 모델이 없습니다. 아래 목록에서 [설치]를 눌러 시작하세요.` : '불러오는 중…'));
       return;
     }
     const grid = h('div', { class: 'model-grid' });
@@ -236,9 +245,8 @@ export function mountMediaHome(root, kind) {
           'div',
           { class: 'model-card', 'data-model': m.id },
           h('div', { class: 'mc-top' }, h('div', { class: 'mc-name', title: m.id }, m.name), m.broken ? h('span', { class: 'tag bad', title: '모델 파일이 있던 자리에 없습니다' }, '파일 없음') : h('span', { class: 'tag' }, m.quant)),
-          h('div', { class: 'mc-meta' }, isAudio ? [fmtBytes(m.bytes), ...(m.modes || []).map((x) => AUDIO_TASKS[x.mode]).filter(Boolean)].join(' · ') : [fmtBytes(m.bytes), `파일 ${m.files.length}개`].join(' · ')),
+          h('div', { class: 'mc-kind' }, scoreOf(m), h('span', null, fmtBytes(m.bytes)), isAudio ? h('span', null, (m.modes || []).map((x) => AUDIO_TASKS[x.mode]).filter(Boolean).join(' · ')) : null),
           m.broken ? h('div', { class: 'mc-error' }, '모델 파일 일부가 없습니다. 제거한 뒤 다시 설치하세요.') : null,
-          h('div', { class: 'mc-sub' }, m.installedAt ? `설치 ${timeAgo(m.installedAt)}` : ''),
           h(
             'div',
             { class: 'actions' },
@@ -249,6 +257,12 @@ export function mountMediaHome(root, kind) {
       );
     }
     installedBox.appendChild(grid);
+  }
+
+  // 내 모델 카드의 점수
+  function scoreOf(m) {
+    const it = itemOfId(m.id);
+    return it && it.score ? h('span', { class: 'mc-score', title: 'LMArena 에서 사람들이 매긴 점수' }, '사람 평가 ', h('strong', null, String(it.score.rating)), '점') : null;
   }
 
   const itemOfId = (id) => items().find((i) => i.id === String(id).split('/')[1]) || null;
@@ -293,7 +307,7 @@ export function mountMediaHome(root, kind) {
     installMediaModel(it.id, v.quant);
   }
 
-  function actionsOf(row) {
+  function actionsOf(row, { inTable = false, task = '' } = {}) {
     const { it, v, id } = row;
     if (it.unavailable || !v) return h('div', { class: 'actions' }, h('span', { class: 'pull-failed', title: it.unavailable || '' }, '받을 수 없음'));
     if (row.pulling) return progressNode(id);
@@ -302,12 +316,12 @@ export function mountMediaHome(root, kind) {
       return h(
         'div',
         { class: 'actions' },
-        h('button', { class: 'btn primary', onClick: () => navigate('studio', { kind, model: id }) }, K.make, icon('enter', 14)),
-        h('button', { class: 'btn ghost danger-text', title: '컴퓨터에서 제거', onClick: () => removeModel(m) }, icon('trash', 14))
+        h('button', { class: 'btn primary', onClick: () => navigate('studio', { kind, model: id, mode: task }) }, inTable ? '들어가기' : K.make, inTable ? null : icon('enter', 14)),
+        inTable ? null : h('button', { class: 'btn ghost danger-text', title: '컴퓨터에서 제거', onClick: () => removeModel(m) }, icon('trash', 14))
       );
     }
     const err = M.pullErrors.get(id);
-    return h('div', { class: 'actions' }, err ? h('span', { class: 'pull-failed', title: err }, '설치 실패') : null, h('button', { class: 'btn', 'data-act': 'install', onClick: () => installRow(row) }, icon('download', 14), '설치'));
+    return h('div', { class: 'actions' }, err ? h('span', { class: 'pull-failed', title: err }, '설치 실패') : null, h('button', { class: 'btn', 'data-act': 'install', onClick: () => installRow(row) }, inTable ? null : icon('download', 14), '설치'));
   }
 
   // ---------- 목록: 줄 세우기 · 이름 검색 · 필터 ----------
@@ -320,9 +334,10 @@ export function mountMediaHome(root, kind) {
     if (p && typeof p === 'object') {
       open = !!p.open;
       sel = { ...MF.shape(p.sel), q: '' };
-      if (!MF.TASKS[kind].some(([id]) => id === sel.task)) sel.task = '';
+      if (isAudio || !MF.TASKS[kind].some(([id]) => id === sel.task)) sel.task = ''; // 소리는 하는 일별로 묶어 보여 준다
     }
   } catch {}
+  if (carried) sel.q = carried;
   const savePrefs = () => {
     try {
       localStorage.setItem(prefsKey, JSON.stringify({ open, sel: { ...sel, q: '' } }));
@@ -333,7 +348,8 @@ export function mountMediaHome(root, kind) {
 
   // 뼈대는 한 번만 만든다(검색 칸에 글자를 치는 동안 칸이 다시 만들어지면 안 된다)
   const headRow = h('div');
-  const taskBox = h('div', { class: 'chips task-chips', role: 'group', 'aria-label': '하는 일로 고르기' });
+  const taskBox = h('div', { class: 'seg task-chips', role: 'group', 'aria-label': '하는 일로 고르기', hidden: isAudio });
+  const runsSlot = h('span', { class: 'slot' }); // "돌아가는 것만"
   const toggleSlot = h('span', { class: 'slot' });
   const panel = h('div');
   const notes = h('div');
@@ -387,7 +403,7 @@ export function mountMediaHome(root, kind) {
     searchInput.select();
   };
   document.addEventListener('keydown', onFindKey);
-  listHead.append(headRow, h('div', { class: 'rec-controls media-controls' }, taskBox, h('div', { class: 'rec-tools' }, searchBox, toggleSlot)), panel, notes);
+  listHead.append(headRow, kindIntro(kind), notes, h('div', { class: 'rec-controls' }, taskBox, searchBox, runsSlot, h('div', { class: 'rec-tools' }, toggleSlot)), panel);
 
   // 점수순으로 세운 줄 전부(거르기 전). rank 는 점수가 있는 모델만 매긴다.
   function allRows() {
@@ -409,7 +425,7 @@ export function mountMediaHome(root, kind) {
     const boards = kind === 'image' ? [MF.boardFor(kind, sel.task)] : ['t2v', 'i2v'];
     const dates = boards.map((bd) => a && a.dates && a.dates[bd]).filter(Boolean);
     const when = dates.length ? ' · ' + [...new Set(dates)].sort().pop() + ' 발표' : '';
-    return { text: 'LMArena 점수가 높은 순', tip: 'LMArena(사람들이 두 결과 가운데 더 나은 쪽을 고르는 공개 평가)의 ' + boards.map((bd) => MF.BOARD_LABEL[bd]).join(' · ') + ' 판 점수' + when + '.\n점수가 없는 모델은 순위를 매기지 않고 뒤에 둡니다. 이 PC 의 사양은 순서에 쓰지 않습니다.' };
+    return { text: '사람 평가 점수가 높은 순', tip: 'LMArena(사람들이 두 결과 가운데 더 나은 쪽을 고르는 공개 평가)의 ' + boards.map((bd) => MF.BOARD_LABEL[bd]).join(' · ') + ' 판 점수' + when + '.\n점수가 없는 모델은 순위를 매기지 않고 뒤에 둡니다. 이 PC 의 사양은 순서에 쓰지 않습니다.' };
   }
 
   function renderListHead() {
@@ -423,8 +439,8 @@ export function mountMediaHome(root, kind) {
       h(
         'div',
         { class: 'sec-head' },
-        h('h2', null, isAudio ? '소리 모델 목록' : K.label + ' 모델 순위'),
-        h('span', { class: 'sec-sub', title: basis ? basis.tip : '' }, c ? [basis ? basis.text : '', n + '개', c.fetchedAt && !isAudio ? timeAgo(c.fetchedAt) + ' 확인' : ''].filter(Boolean).join(' · ') : ''),
+        h('h2', null, isAudio ? '소리 모델' : K.badge + ' 모델 순위'),
+        h('span', { class: 'sec-sub', title: basis ? basis.tip : '' }, c ? [basis ? basis.text : '', n + '개'].filter(Boolean).join(' · ') : ''),
         st.loading ? h('span', { class: 'loading-text' }, h('span', { class: 'spinner' }), st.message || '목록을 확인하는 중…') : null,
         h(
           'button',
@@ -441,8 +457,7 @@ export function mountMediaHome(root, kind) {
       )
     );
     // 소리는 엔진 문서대로 만들었고 실제 엔진으로는 아직 돌려 보지 못했다 — 쓰는 사람이 알 수 있게 적는다
-    if (isAudio) notes.appendChild(h('div', { class: 'note info', 'data-note': 'audio-trial', style: { marginBottom: '12px' } }, '소리 기능은 시험 단계입니다. 엔진(audio.cpp)의 문서대로 만들었지만 실제 엔진으로는 아직 확인하지 못했습니다. 안 되는 것이 있으면 알려 주세요.'));
-    if (isAudio) notes.appendChild(h('div', { class: 'note info', style: { marginBottom: '12px' } }, '소리 모델은 하는 일이 서로 달라 한 줄로 세운 성능 순위가 없습니다. 아래 순서는 순위가 아니라 하는 일별로 묶은 것입니다.'));
+    if (isAudio) notes.appendChild(h('div', { class: 'note info', 'data-note': 'audio-trial', style: { marginBottom: '12px' } }, '시험 단계입니다. 엔진 문서대로 만들었지만 실제 엔진으로는 아직 확인하지 못했습니다. 안 되는 것이 있으면 알려 주세요.'));
     else if (c && c.arena && c.arena.ok === false && c.arena.error) notes.appendChild(h('div', { class: 'note info', style: { marginBottom: '12px' } }, '순위 자료(LMArena)를 새로 받지 못해 지난번 점수로 줄을 세웠습니다. — ' + c.arena.error));
     if (st.error) notes.appendChild(h('div', { class: 'note info', style: { marginBottom: '12px' } }, '목록을 새로 확인하지 못했습니다(인터넷 연결을 확인하세요). 예전에 받아 둔 목록을 보여 줍니다. — ' + st.error));
   }
@@ -459,22 +474,26 @@ export function mountMediaHome(root, kind) {
       h(
         'button',
         {
-          class: 'chip toggle' + (sel.task === id ? ' on' : '') + (!counts.task[id] && sel.task !== id ? ' zero' : ''),
+          class: 'seg-btn' + (sel.task === id ? ' on' : ''),
           type: 'button',
           'aria-pressed': sel.task === id ? 'true' : 'false',
           'data-task': id || 'all',
+          'data-n': String(counts.task[id] || 0),
+          title: `${counts.task[id] || 0}개`,
           onClick: () => applySel({ ...sel, task: id }),
         },
-        label,
-        h('span', { class: 'fcount' }, String(counts.task[id] || 0))
+        label
       );
     const haveTasks = new Set(items().flatMap((i) => i.tasks || []));
     clear(taskBox).append(taskChip('', '전체'), ...MF.TASKS[kind].filter(([id]) => haveTasks.has(id)).map(([id, label]) => taskChip(id, label)));
+    const runs = MF.runsOnly(sel);
+    clear(runsSlot).append(store.hw ? h('button', { class: 'check-btn' + (runs ? ' on' : ''), type: 'button', role: 'checkbox', 'aria-checked': runs ? 'true' : 'false', 'data-act': 'runs', title: hwSummary(hwOne()) + ' 기준으로 못 돌리는 모델을 뺍니다(파일 크기로 셈한 어림).', onClick: () => applySel({ ...sel, pc: runs ? [] : ['fast', 'slow'] }) }, h('span', { class: 'check-box' }, runs ? icon('check', 12) : null), '내 PC에서 돌아가는 것만') : '');
+    const more = on.filter((x) => !(runs && x.group.key === 'pc')); // 위의 단추로 고른 것은 따로 적지 않는다
     clear(toggleSlot).appendChild(
       h(
         'button',
         {
-          class: 'btn ghost filter-toggle' + (on.length ? ' on' : ''),
+          class: 'btn ghost filter-toggle' + (more.length ? ' on' : ''),
           'aria-expanded': open ? 'true' : 'false',
           'data-act': 'filter-toggle',
           title: open ? '필터 접기' : '필터 펴기',
@@ -486,7 +505,7 @@ export function mountMediaHome(root, kind) {
         },
         icon('filter', 14),
         '필터',
-        on.length ? h('span', { class: 'seg-count' }, String(on.length)) : null,
+        more.length ? h('span', { class: 'seg-count' }, String(more.length)) : null,
         icon(open ? 'up' : 'down', 14)
       )
     );
@@ -517,7 +536,7 @@ export function mountMediaHome(root, kind) {
         )
       );
     }
-    if (on.length || named) {
+    if (more.length || named) {
       const shown = rows.filter((r) => MF.passes(r, sel, groups)).length;
       panel.appendChild(
         h(
@@ -525,28 +544,83 @@ export function mountMediaHome(root, kind) {
           { class: 'facet-summary' },
           h('span', { class: 'facet-total' }, h('strong', null, shown + '개'), ' / 전체 ' + rows.length + '개'),
           named ? h('button', { class: 'chip toggle on fsel', type: 'button', title: '이름 검색 풀기', 'data-sel': 'q', onClick: () => setQuery('') }, h('span', { class: 'fsel-text' }, '이름 · ' + sel.q.trim()), icon('close', 12)) : null,
-          on.map((x) => h('button', { class: 'chip toggle on fsel', type: 'button', title: '이 조건 풀기', 'data-sel': x.group.key + ':' + x.value, onClick: () => applySel(MF.toggle(sel, x.group, x.value)) }, x.group.label + ' · ' + x.label, icon('close', 12))),
+          more.map((x) => h('button', { class: 'chip toggle on fsel', type: 'button', title: '이 조건 풀기', 'data-sel': x.group.key + ':' + x.value, onClick: () => applySel(MF.toggle(sel, x.group, x.value)) }, x.group.label + ' · ' + x.label, icon('close', 12))),
           h('button', { class: 'btn ghost small', type: 'button', 'data-act': 'clear-filters', onClick: () => applySel({ ...MF.empty(), task: sel.task }) }, '조건 모두 풀기')
         )
       );
     }
   }
 
-  // 점수 꼬리표: 어느 판의 몇 점인지, 점수가 없으면 없다고 적는다
-  function scoreNode(it) {
+  // 점수 칸: 사람 평가 점수. 영상은 어느 판의 점수인지도 적는다(판이 다르면 견줄 수 없다)
+  const scoreShown = (it) => {
     const board = MF.boardFor(kind, sel.task);
-    const s = (board && it.scores && it.scores[board]) || it.score;
-    if (!s) return h('span', { class: 'tag mini score-none', title: 'LMArena 에 이 모델의 점수가 없습니다. 그래서 순위를 매기지 않고 점수가 있는 모델 뒤에 둡니다.\n(이름이 비슷한 다른 모델의 점수를 끌어다 쓰지 않습니다)' }, '평가 없음');
-    const more = Object.values(it.scores || {})
-      .filter((x) => x.board !== s.board)
-      .map((x) => '\n' + MF.BOARD_LABEL[x.board] + ' 판 ' + x.rating + '점');
-    return h(
-      'span',
-      { class: 'tag accent score-tag', title: 'LMArena ' + MF.BOARD_LABEL[s.board] + ' 판 "' + s.name + '" ' + s.rating + '점' + (s.rank ? ' · 비공개 모델까지 합친 전체 ' + s.rank + '위' : '') + (s.votes ? ' · 투표 ' + fmtCount(s.votes) + '번' : '') + (s.date ? ' · ' + s.date + ' 발표' : '') + more.join('') },
-      'LMArena ',
-      h('strong', null, String(s.rating)),
-      kind === 'video' || (board && s.board !== board) ? h('span', { class: 'score-board' }, MF.BOARD_LABEL[s.board]) : null
+    return (board && it.scores && it.scores[board]) || it.score || null;
+  };
+  function scoreTip(it) {
+    const s = scoreShown(it);
+    if (!s) return 'LMArena 에 이 모델의 점수가 없습니다. 그래서 순위를 매기지 않고 점수가 있는 모델 뒤에 둡니다. (이름이 비슷한 다른 모델의 점수를 끌어다 쓰지 않습니다)';
+    const others = Object.values(it.scores || {}).filter((x) => x.board !== s.board);
+    return 'LMArena ' + MF.BOARD_LABEL[s.board] + ' 판 "' + s.name + '" ' + s.rating + '점' + (s.rank ? ' · 비공개 모델까지 합친 전체 ' + s.rank + '위' : '') + (s.votes ? ' · 투표 ' + fmtCount(s.votes) + '번' : '') + (s.date ? ' · ' + s.date + ' 발표' : '') + others.map((x) => ' · ' + MF.BOARD_LABEL[x.board] + ' 판 ' + x.rating + '점').join('');
+  }
+  function scoreCell(it) {
+    const s = scoreShown(it);
+    if (!s) return h('div', { class: 'rt-score score-none', title: scoreTip(it) }, '평가 없음');
+    const board = MF.boardFor(kind, sel.task);
+    return h('div', { class: 'rt-score score-tag', title: scoreTip(it) }, h('span', { class: 'score-num' }, String(s.rating)), kind === 'video' || (board && s.board !== board) ? h('span', { class: 'score-board' }, MF.BOARD_LABEL[s.board]) : null);
+  }
+
+  // 줄을 펼쳤을 때
+  function detailOf(row, have) {
+    const { it, v } = row;
+    const fit = row.fit ? (isAudio ? AUDIO_FIT_TIP[row.fit] : MEDIA_FIT[row.fit]) : '';
+    const lic = LICENSE[it.license] || (it.license ? [it.license, ''] : null);
+    const d = it.defaults || {};
+    const langs = isAudio && it.audio && it.audio.langs ? it.audio.langs.map((l) => l.label.replace(/ \(.*\)$/, '')) : [];
+    const m = row.installed ? installedById(row.id) : null;
+    const pickQuant =
+      v && it.variants.length > 1 && !row.pulling
+        ? h(
+            'select',
+            {
+              class: 'select quant-select',
+              title: '숫자가 클수록 품질이 좋고 큽니다. 이 PC에 맞는 것을 미리 골라 두었습니다.',
+              onChange: (e) => {
+                choice.set(it.id, e.target.value);
+                renderControls();
+                renderList();
+              },
+            },
+            it.variants.map((x) => h('option', { value: x.quant, selected: x.quant === v.quant }, x.quant + ' · ' + fmtBytes(x.bytes) + (installedById(modelIdOf(it, x.quant)) ? ' · 설치됨' : '')))
+          )
+        : v
+        ? v.quant + ' · ' + fmtBytes(v.bytes)
+        : '';
+    const parts = v && it.parts.length ? it.parts.map((p) => p.label + ' ' + fmtBytes(p.size) + (have.has(relOf(p)) ? '(이미 있음)' : '')).join(' · ') : '';
+    return detailView(
+      [it.unavailable ? h('span', { class: 'bad-text' }, it.unavailable + ' ') : null, it.about || ''],
+      [
+        ['할 수 있는 것', [...(it.tasks || []).map((x) => TASKS[x]).filter(Boolean), it.sound ? '영상에 소리도 함께' : ''].filter(Boolean).join(' · ')],
+        ['언어', langs.length ? langs.slice(0, 12).join(' · ') + (langs.length > 12 ? ` 등 ${langs.length}개` : '') : ''],
+        ['내 PC에서', fit && !it.unavailable ? fit + ' (파일 크기로 셈한 어림입니다)' : ''],
+        ['점수', isAudio ? '' : scoreTip(it)],
+        ['받을 파일', pickQuant],
+        ['함께 받는 것', parts],
+        ['기본 설정', d.width ? d.width + '×' + d.height + ' · ' + d.steps + '단계' + (d.frames ? ' · ' + d.frames + '프레임' : '') : ''],
+        ['라이선스', lic ? [lic[0], lic[1].replace(/^[^—]*— /, '')].filter(Boolean).join(' — ') : ''],
+        ['확인', it.checked && it.checked !== 'run' ? CHECKED[it.checked] || '' : ''],
+      ],
+      [
+        it.url ? h('button', { class: 'btn small', type: 'button', onClick: () => api.openExternal(it.url) }, '모델 페이지') : null,
+        m ? h('button', { class: 'btn small ghost danger-text', type: 'button', onClick: () => removeModel(m) }, icon('trash', 13), '제거') : null,
+      ]
     );
+  }
+
+  // 한국어로 쓸 수 있는가(말을 다루는 모델에만 뜻이 있다)
+  function koreanCell(it, task) {
+    if (!['tts', 'clone', 'design', 'asr'].includes(task)) return h('div', { class: 'rt-ko' }, '');
+    const yes = ((it.audio && it.audio.langs) || []).some((l) => l.id === 'ko');
+    return h('div', { class: 'rt-ko' + (yes ? ' yes' : '') }, yes ? '됨' : '안 됨');
   }
 
   // 제작자 추천: 순위와는 따로, 무엇을 하려는지에 따라 하나씩. 순위 자료에 없는 모델(Chroma)도 여기서 알린다
@@ -572,9 +646,9 @@ export function mountMediaHome(root, kind) {
               'div',
               { class: 'pick-card' + (row.installed ? ' installed' : ''), 'data-pick': it.id },
               h('div', { class: 'pick-use' }, it.pick.use),
-              h('div', { class: 'pick-name' }, it.name, row.v ? h('span', { class: 'quant' }, row.v.quant) : null),
+              h('div', { class: 'pick-name' }, it.name),
               h('div', { class: 'pick-why' }, it.pick.why),
-              h('div', { class: 'pick-meta' }, fit && !it.unavailable ? h('span', { class: 'tag ' + fit.cls, title: fit.tip + '\n(파일 크기로 셈한 어림입니다)' }, fit.label) : null, row.v && !row.installed ? h('span', { class: 'muted' }, '받는 양 ' + fmtBytes(row.download)) : null, LICENSE[it.license] ? h('span', { class: 'muted', title: LICENSE[it.license][1] }, LICENSE[it.license][0]) : null),
+              h('div', { class: 'pick-meta' }, fit && !it.unavailable ? pcCell(row.fit, fit + ' (파일 크기로 셈한 어림입니다)') : null, row.v && !row.installed ? h('span', null, fmtBytes(row.download)) : null, MF.licenseClass(it.license) === 'nc' ? h('span', { title: LICENSE[it.license] ? LICENSE[it.license][1] : null }, '연구용 라이선스') : null),
               actionsOf(row)
             );
           })
@@ -582,6 +656,9 @@ export function mountMediaHome(root, kind) {
       )
     );
   }
+
+  // 검색어에 맞는 LLM 의 수
+  const llms = () => (hasQuery() ? ((store.recs && store.recs.items) || []).filter((it) => Facets.matchesName(it, sel.q)).length : 0);
 
   function renderList() {
     clear(listBox);
@@ -606,78 +683,62 @@ export function mountMediaHome(root, kind) {
         h(
           'div',
           { class: 'empty' },
-          hasQuery() ? '"' + sel.q.trim() + '" 에 맞는 ' + K.label + ' 모델이 없습니다.' + (filtered ? ' (고른 조건 안에서 찾았습니다)' : '') : '조건에 맞는 모델이 없습니다.',
-          h('div', { style: { marginTop: '12px' } }, h('button', { class: 'btn', 'data-act': 'clear-all', onClick: () => applySel(MF.empty()) }, '검색 · 조건 모두 풀기'))
+          hasQuery() ? '"' + sel.q.trim() + '" 에 맞는 ' + K.badge + ' 모델이 없습니다.' + (filtered ? ' (고른 조건 안에서 찾았습니다)' : '') : '조건에 맞는 모델이 없습니다.',
+          h('div', { style: { marginTop: '12px' } }, h('button', { class: 'btn', 'data-act': 'clear-all', onClick: () => applySel(MF.empty()) }, '검색 · 조건 모두 풀기'), llms() ? h('button', { class: 'btn', style: { marginLeft: '8px' }, 'data-elsewhere': 'chat', onClick: () => navigate('home', { kind: 'chat', list: true, q: sel.q }) }, `LLM 에서 ${llms()}개 보기`) : null)
         )
       );
       return;
     }
     const have = haveRels();
-    list.forEach((row) => {
+    const table = h('div', { class: 'rt k-' + kind });
+    listBox.appendChild(table);
+    table.appendChild(
+      tableHead([
+        ...(isAudio ? [] : [['순위', '사람 평가 점수로 매깁니다']]),
+        ['모델'],
+        isAudio ? ['한국어', '한국어로 쓸 수 있는가'] : ['평가 점수', scoreBasis().tip],
+        ['내 PC에서', store.hw ? hwSummary(hwOne()) + ' 기준으로, 파일 크기를 보고 셈한 어림입니다' : ''],
+        ['크기', '지금 받아야 하는 양(이미 받아 둔 딸린 파일은 뺍니다)'],
+      ])
+    );
+    const add = (row, task = '') => {
       const { it, v } = row;
-      const fit = row.fit ? (isAudio ? { ...MEDIA_FIT[row.fit], tip: AUDIO_FIT_TIP[row.fit] } : MEDIA_FIT[row.fit]) : null;
-      const lic = LICENSE[it.license] || (it.license ? [it.license, '라이선스: ' + it.license] : null);
-      const d = it.defaults || {};
-      const quantNode =
-        v && it.variants.length > 1 && !row.pulling
-          ? h(
-              'select',
-              {
-                class: 'select quant-select',
-                title: '받을 파일의 양자화(숫자가 클수록 품질이 좋고 큽니다). 이 PC에 맞는 것을 미리 골라 두었습니다.',
-                onChange: (e) => {
-                  choice.set(it.id, e.target.value);
-                  renderControls();
-                  renderList();
-                },
-              },
-              it.variants.map((x) => h('option', { value: x.quant, selected: x.quant === v.quant }, x.quant + ' · ' + fmtBytes(x.bytes) + (installedById(modelIdOf(it, x.quant)) ? ' · 설치됨' : '')))
-            )
-          : v
-          ? h('span', { class: 'quant' }, v.quant)
-          : null;
-      const sizeTip = v
-        ? ['받는 양 ' + fmtBytes(row.download), '· ' + (isAudio ? '모델 파일' : '생성 모델') + ' ' + v.quant + ': ' + fmtBytes(v.bytes) + (v.more && v.more.length ? ' (파일 ' + (v.more.length + 1) + '개)' : ''), ...it.parts.map((p) => '· ' + p.label + ': ' + fmtBytes(p.size) + (have.has(relOf(p)) ? ' (이미 있음)' : ''))].join('\n')
-        : '';
-      listBox.appendChild(
-        h(
-          'div',
-          { class: 'rec media-rec' + (isAudio ? ' no-rank' : '') + (row.installed ? ' installed' : '') + (row.fit === 'no' || it.unavailable ? ' unfit' : ''), 'data-item': it.id },
-          isAudio ? null : h('div', { class: 'rec-rank' + (row.rank ? '' : ' none'), title: row.rank ? 'LMArena 점수로 매긴 순위(이 목록 안에서)' : it.score ? '이 모델의 점수는 ' + MF.BOARD_LABEL[it.score.board] + ' 판의 것이라 여기 순위에는 넣지 않았습니다. 위의 [' + MF.BOARD_LABEL[it.score.board] + ']를 누르면 그 판의 순위로 봅니다' : '점수가 없어 순위를 매기지 않았습니다' }, row.rank ? String(row.rank) : '–'),
-          h(
-            'div',
-            { class: 'rec-body' },
-            h(
-              'div',
-              { class: 'rec-title' },
-              h('button', { class: 'rec-name link', title: '모델 페이지 열기', onClick: () => it.url && api.openExternal(it.url) }, it.name),
-              it.maker ? h('span', { class: 'rec-maker' }, it.maker) : null,
-              isAudio ? null : scoreNode(it),
-              fit && !it.unavailable ? h('span', { class: 'tag ' + fit.cls, title: fit.tip + '\n(파일 크기로 셈한 어림입니다. 실제로 재 본 값이 아닙니다)' }, fit.label) : null,
-              row.installed ? h('span', { class: 'tag accent' }, icon('check', 12), '설치됨') : null,
-              it.checked && it.checked !== 'run' ? h('span', { class: 'tag mini', title: CHECKED[it.checked] || '' }, '돌려 보지 못함') : null
-            ),
-            it.unavailable ? h('div', { class: 'rec-desc bad-text' }, it.unavailable) : it.about ? h('div', { class: 'rec-desc' }, it.about) : null,
-            h(
-              'div',
-              { class: 'rec-meta' },
-              quantNode,
-              (it.tasks || []).map((x) => (TASKS[x] ? h('span', { class: 'cap' }, TASKS[x]) : null)),
-              it.sound ? h('span', { class: 'cap', title: '영상과 함께 소리(말 · 효과음 · 음악)도 만듭니다' }, '소리 포함') : null,
-              d.width ? h('span', { title: '이 모델의 기본 설정' }, d.width + '×' + d.height + ' · ' + d.steps + '단계' + (d.frames ? ' · ' + d.frames + '프레임' : '')) : null,
-              lic ? h('span', { title: lic[1] }, lic[0]) : null,
-              it.downloads ? h('span', { title: 'Hugging Face에서 받아 간 횟수' }, '↓ ' + fmtCount(it.downloads)) : null
-            )
-          ),
-          h(
-            'div',
-            { class: 'rec-score media-size', title: sizeTip },
-            v ? h('div', { class: 'score-num' }, fmtBytes(row.download)) : null,
-            v ? h('div', { class: 'score-parts' }, row.partsHave ? '받는 양 · 딸린 파일 ' + row.partsHave + '개는 이미 있음' : it.parts.length ? '받는 양 · 딸린 파일 ' + it.parts.length + '개 포함' : '받는 양') : null
-          ),
-          h('div', { class: 'rec-actions' }, actionsOf(row))
-        )
+      const lic = LICENSE[it.license];
+      table.appendChild(
+        tableRow({
+          key: it.id + (task ? ':' + task : ''),
+          cls: ['media-rec', row.installed ? 'installed' : '', row.rank && row.rank <= 3 ? 'top' : '', row.fit === 'no' || it.unavailable ? 'unfit' : ''].join(' '),
+          attrs: { 'data-item': it.id },
+          rank: isAudio ? null : row.rank || 0,
+          rankTitle: row.rank ? 'LMArena 점수로 매긴 순위(이 목록 안에서)' : it.score ? '이 모델의 점수는 ' + MF.BOARD_LABEL[it.score.board] + ' 판의 것이라 여기 순위에는 넣지 않았습니다. 위의 [' + MF.BOARD_LABEL[it.score.board] + ']를 누르면 그 판의 순위로 봅니다' : '점수가 없어 순위를 매기지 않았습니다',
+          name: it.name,
+          title: it.about || '',
+          sub: [it.maker, it.sound ? '소리 포함' : '', lic && MF.licenseClass(it.license) === 'nc' ? '연구용 라이선스' : '', lic && /지역 제한/.test(lic[0]) ? '지역 제한 라이선스' : ''],
+          cells: [
+            isAudio ? koreanCell(it, task) : scoreCell(it),
+            it.unavailable ? pcCell('', '') : pcCell(row.fit, row.fit ? (isAudio ? AUDIO_FIT_TIP[row.fit] : MEDIA_FIT[row.fit]) + ' (파일 크기로 셈한 어림입니다)' : ''),
+            h('div', { class: 'rt-size media-size', title: row.partsHave ? `딸린 파일 ${row.partsHave}개는 이미 있음` : it.parts.length ? `딸린 파일 ${it.parts.length}개 포함` : null }, v ? fmtBytes(row.download) : ''),
+          ],
+          action: actionsOf(row, { inTable: true, task }),
+          detail: () => detailOf(row, have),
+          opened,
+        })
       );
+    };
+    if (isAudio) {
+      // 하는 일별로 묶는다. 두 가지 일을 하는 모델은 양쪽에 나온다
+      for (const [task] of MF.TASKS.audio) {
+        const mine = list.filter((r) => (r.it.tasks || []).includes(task));
+        if (!mine.length) continue;
+        const [title, about, name] = AUDIO_ABOUT[task];
+        table.appendChild(tableGroup(title, about, { name, id: task }));
+        for (const r of mine) add(r, task);
+      }
+      return;
+    }
+    list.forEach((row, i) => {
+      if (!row.rank && (i === 0 || list[i - 1].rank)) table.appendChild(tableGroup('평가 점수가 없는 모델', '순위 없이 적은 것입니다. 나쁘다는 뜻은 아닙니다.', { name: 'info', id: 'none' }));
+      add(row);
     });
   }
 
@@ -717,6 +778,7 @@ export function mountMediaHome(root, kind) {
 
   renderStatus();
   renderBanner();
+  if (toList) requestAnimationFrame(() => listHead.scrollIntoView({ block: 'start' }));
   renderListHead();
   renderControls();
   pullKey = pullsKey();

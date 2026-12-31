@@ -13,17 +13,18 @@
   };
   const out = {};
   const btn = (root, text) => [...root.querySelectorAll('button')].find((b) => b.textContent.includes(text));
-  const cards = () => [...document.querySelectorAll('.model-card .mc-name')].map((e) => e.textContent);
+  const cards = () => [...document.querySelectorAll('.model-card .mc-name')].map((e) => e.title);
   const toasts = () => [...document.querySelectorAll('.toast')].map((t) => t.innerText);
 
   await until(() => document.querySelector('.status-chips .chip.status') && !/확인 중/.test(document.querySelector('.status-chips .chip.status').innerText));
   out.status = [...document.querySelectorAll('.status-chips .chip')].map((c) => c.innerText.trim());
   out.brand = document.querySelector('.brand-name')?.textContent;
   out.title = document.title;
-  await until(() => document.querySelectorAll('.rec').length > 0);
+  // PC 사양을 알기 전에는 가장 큰 양자화를 보여 준다: 알 때까지 기다려야 고른 줄의 이름이 바뀌지 않는다
+  await until(() => document.querySelectorAll('.rec').length > 0 && document.querySelector('.rt-pc')?.textContent);
   const recs = [...document.querySelectorAll('.rec')];
   out.recCount = recs.length;
-  out.recTags = [...new Set(recs.flatMap((r) => [...r.querySelectorAll('.rec-title .tag')].map((t) => t.textContent)))];
+  out.recTags = [...new Set(recs.flatMap((r) => [...r.querySelectorAll('.rt-pc')].map((t) => t.textContent)))];
   out.installedBefore = cards();
 
   // 아직 설치하지 않은 첫 추천 항목
@@ -54,7 +55,7 @@
   out.install = { done: cards().includes(name), phasesSeen: [...seen].slice(0, 8), toasts: toasts().filter((t) => /설치/.test(t)) };
 
   // 들어가기 → 가짜 파일이라 올리지 못한다는 안내가 나와야 한다
-  const card = await until(() => [...document.querySelectorAll('.model-card')].find((c) => c.querySelector('.mc-name').textContent === name && c.querySelector('.btn.primary')), 10000);
+  const card = await until(() => [...document.querySelectorAll('.model-card')].find((c) => c.querySelector('.mc-name').title === name && c.querySelector('.btn.primary')), 10000);
   out.cardMeta = card?.querySelector('.mc-meta')?.textContent;
   card.querySelector('.btn.primary').click();
   await until(() => document.querySelector('.ws-model'));
@@ -74,7 +75,7 @@
   // 홈으로 → 제거
   btn(document, '모델 목록').click();
   await until(() => document.querySelector('.model-card'));
-  const card2 = [...document.querySelectorAll('.model-card')].find((c) => c.querySelector('.mc-name').textContent === name);
+  const card2 = [...document.querySelectorAll('.model-card')].find((c) => c.querySelector('.mc-name').title === name);
   [...card2.querySelectorAll('button')].find((b) => /제거/.test(b.title + b.textContent)).click();
   const dlg = await until(() => document.querySelector('.modal'));
   out.removeDialog = dlg.innerText.replace(/\n+/g, ' | ').slice(0, 200);

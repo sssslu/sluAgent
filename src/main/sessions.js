@@ -1,17 +1,20 @@
-// 대화 세션 저장소: userData/sessions/<id>.json
+// 대화 세션 저장소: userData/sessions/<id>.json   (draft: 입력창에 적어 두고 아직 보내지 않은 글)
+//   <id>.gone  지우기로 했는데 아직 다 지우지 못한 대화의 표시. 앱을 다시 켜도 되살아나지 않고, 남은 것을 마저 지운다
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
-const { writeFileAtomic, readSteady } = require('./atomic');
+const { writeFileAtomic, writeFileAtomicSync, readSteady } = require('./atomic');
 
 let dir = null;
 let index = null; // Map<id, meta> — 다 읽은 뒤에만 채워 넣는다
 let loading = null;
 const chains = new Map(); // id → 그 대화에 대한 마지막 작업. 읽고-고치고-쓰기를 한 줄로 세운다
 const gone = new Set(); // 지운 대화. 지우는 것과 거의 동시에 끝난 저장이 파일을 되살리지 않게 한다
+let partsOf = () => []; // (id) → 대화 파일 말고도 그 대화의 것인 파일 · 폴더들
 
-function init(baseDir) {
+function init(baseDir, { parts = () => [] } = {}) {
+  partsOf = parts;
   dir = path.join(baseDir, 'sessions');
   fs.mkdirSync(dir, { recursive: true });
   index = null;
@@ -54,7 +57,15 @@ function loadIndex() {
   if (!loading) {
     loading = (async () => {
       const map = new Map();
-      const names = (await fsp.readdir(dir).catch(() => [])).filter((f) => f.endsWith('.json'));
+      const all = await fsp.readdir(dir).catch(() => []);
+      // 지난번에 다 지우지 못한 대화를 마저 지운다
+      for (const n of all.filter((f) => f.endsWith('.gone'))) {
+        gone.add(n.slice(0, -5));
+        finish(n.slice(0, -5)).catch(() => {});
+      }
+      // 저장하던 중에 앱이 갑자기 꺼져 남은 조각(대화의 글이 들어 있다)
+      for (const n of all) if (n.endsWith('.tmp') && !n.includes(`.${process.pid}.`) && !n.includes(`.${process.pid}-`)) await fsp.rm(path.join(dir, n), { force: true }).catch(() => {});
+      const names = all.filter((f) => f.endsWith('.json') && !gone.has(f.slice(0, -5)));
       // 한 번에 몇 개씩만 읽는다: 한꺼번에 열면 모든 대화의 글이 동시에 메모리에 올라오고, 푸는 동안 앱이 멈춘다
       let i = 0;
       const reader = async () => {
@@ -178,6 +189,7 @@ async function fork(id, model, count, onCopy) {
   // 다른 모델의 속도 · 토큰 수는 새 대화의 것이 아니므로 버린다
   const messages = (src.messages || []).slice(0, Math.max(0, count)).map(({ stats, elapsedMs, fileCut, oldMediaCut, ...m }) => m);
   const s = { ...src, id: crypto.randomUUID(), model, createdAt: now, updatedAt: now, agent: cleanAgent(src.agent), messages };
+  delete s.draft;
   if (onCopy) await onCopy(s.id, messages);
   await save(s);
   return s;
@@ -195,21 +207,84 @@ async function update(id, patch) {
   return metaOf(s);
 }
 
+// 입력창에 적어 둔 글을 대화와 함께 둔다(대화를 지우면 같이 지워지게). 목록의 차례는 바뀌지 않는다
+function setDraft(id, text) {
+  return locked(id, async () => {
+    if (gone.has(id)) return;
+    const s = await read(id);
+    if ((s.draft || '') === text) return;
+    if (text) s.draft = text;
+    else delete s.draft;
+    await write(s);
+  });
+}
+
+// 창이 닫히는 순간의 것: 앱이 곧 끝나므로 그 자리에서 다 쓴다(이 대화를 저장하는 중이면 그 뒤에 줄을 세운다 — 끄기 전에 settled 로 기다린다)
+function setDraftNow(id, text) {
+  if (gone.has(id)) return;
+  if (chains.has(id)) return void setDraft(id, text).catch(() => {});
+  try {
+    const s = JSON.parse(fs.readFileSync(fileOf(id), 'utf8'));
+    if ((s.draft || '') === text) return;
+    if (text) s.draft = text;
+    else delete s.draft;
+    writeFileAtomicSync(fileOf(id), JSON.stringify(s));
+  } catch {}
+}
+
+const BUSY = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
+const markOf = (id) => path.join(dir, id + '.gone');
+// 대화에 딸린 것을 모두 지운다 → 다 지웠는가. 다른 프로그램(백신 · 백업)이 잡고 있으면 ms 동안 다시 해 본다
+async function wipe(id, ms) {
+  const mine = (await fsp.readdir(dir).catch(() => [])).filter((n) => n.startsWith(id + '.json')).map((n) => path.join(dir, n)); // 대화와 쓰다 만 조각
+  let ok = true;
+  for (const target of [...mine, ...partsOf(id)]) {
+    for (const until = Date.now() + ms; ; ) {
+      try {
+        await fsp.rm(target, { recursive: true, force: true });
+        break;
+      } catch (e) {
+        if (BUSY.has(e.code) && Date.now() < until) {
+          await new Promise((r) => setTimeout(r, 150));
+          continue;
+        }
+        ok = false;
+        await fsp.truncate(target, 0).catch(() => {}); // 지우지는 못해도 비우는 것은 될 때가 있다
+        break;
+      }
+    }
+  }
+  if (ok) await fsp.rm(markOf(id), { force: true }).catch(() => {});
+  return ok;
+}
+// 다 지울 때까지 뒤에서 다시 해 본다. 그 전에 앱을 끄면 다음에 켤 때 이어서 한다
+async function finish(id, waits = [0, 5000, 30000, 300000]) {
+  for (const ms of waits) {
+    if (ms) await new Promise((r) => setTimeout(r, ms).unref());
+    if (await wipe(id, 0)) return;
+  }
+}
+
+// 대화를 남김없이 지운다 → { left: 다른 프로그램이 잡고 있어 아직 지우지 못한 것이 있는가 }
+// 예전에는 지우지 못해도 말없이 넘어가서, 지운 대화가 앱을 다시 켜면 되살아났다
 function remove(id) {
-  const file = fileOf(id);
+  fileOf(id);
   gone.add(id); // 지금부터 이 대화에 대한 저장은 거절된다(줄 서 있던 것 포함)
   return locked(id, async () => {
     await loadIndex();
     index.delete(id);
-    try {
-      await fsp.unlink(file);
-    } catch {}
-    return true;
+    await fsp.writeFile(markOf(id), '').catch(() => {});
+    const left = !(await wipe(id, 1500));
+    if (left) finish(id, [5000, 30000, 300000]).catch(() => {});
+    return { left };
   });
 }
+
+// 줄 서 있는 저장이 모두 끝나기를 기다린다(앱을 끄기 전에)
+const settled = () => Promise.allSettled([...chains.values()]);
 
 const isGone = (id) => gone.has(id);
 // 읽지 못해 목록에 넣지 못한 대화 파일 수(정전 등으로 깨진 것). 예전에는 말없이 목록에서 사라졌다
 const unreadable = async () => (await loadIndex(), damaged);
 
-module.exports = { init, list, counts, get, save, edit, create, fork, update, remove, isGone, unreadable, metaOf };
+module.exports = { init, list, counts, get, save, edit, create, fork, update, setDraft, setDraftNow, remove, settled, isGone, unreadable, metaOf };

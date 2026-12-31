@@ -23,7 +23,11 @@
   const $ = (s, root = document) => root.querySelector(s);
   const $$ = (s, root = document) => [...root.querySelectorAll(s)];
   const text = (el) => (el ? el.innerText.replace(/\s*\n+\s*/g, ' | ') : '');
-  const row = (id) => $(`.media-rec[data-item="${id}"]`);
+  const row = (id) => {
+    const r = $(`.media-rec[data-item="${id}"]`);
+    if (r && !$('.rt-detail', r)) $('.rt-more', r).click(); // 받을 파일 · 라이선스는 줄을 펼쳐야 나온다
+    return r;
+  };
   const card = (id) => $(`.model-card[data-model="${id}"]`);
   const setVal = (el, v) => {
     el.focus();
@@ -41,15 +45,15 @@
   }
   $('.kind-tabs [data-kind=chat]').click();
   await w(300);
-  check('대화 홈에 종류 전환이 있다', $$('.kind-tabs .seg-btn').map((b) => b.textContent).join(',') === '대화,이미지,영상,소리' && !!$('.rec-search-input'));
+  check('대화 홈에 종류 전환이 있다', $$('.kind-tabs .seg-btn').map((b) => b.textContent).join(',') === 'LLM · 대화,이미지 생성,영상 생성,소리' && !!$('.rec-search-input'));
   $('.kind-tabs [data-kind=image]').click();
   await until(() => $$('.media-rec').length >= 8);
   check('이미지 홈: 목록 13개', $$('.media-rec').length === 13, $$('.media-rec').length);
   check('이미지 홈: 고른 종류가 표시된다', $('.kind-tabs .seg-btn.on').dataset.kind === 'image');
   check('이미지 홈: 엔진 상태', /엔진 · stable-diffusion\.cpp/.test(text($('.status-chips'))), text($('.status-chips')));
-  check('처음에는 설치된 모델이 없다', /아직 설치된 이미지 모델이 없습니다/.test(text($('.sec .empty'))), text($('.sec .empty')));
+  check('처음에는 설치된 모델이 없다', /아직 설치된 이미지 생성 모델이 없습니다/.test(text($('.sec .empty'))), text($('.sec .empty')));
   check('영상 모델은 이미지 목록에 없다', !row('wan22-ti2v-5b') && !!row('z-image-turbo'));
-  check('돌려 보지 못한 모델은 표시한다', /돌려 보지 못함/.test(text(row('z-image-turbo'))) && !/돌려 보지 못함/.test(text(row('sd15'))));
+  check('돌려 보지 못한 모델은 표시한다', /실제로 돌려 확인하지는 못했습니다/.test(text(row('z-image-turbo'))) && !/돌려 확인하지/.test(text(row('sd15'))));
 
   // ---------- 양자화 고르기 ----------
   const sel = $('.quant-select', row('sd15'));
@@ -67,7 +71,7 @@
   check('설치: 진행률이 보인다', pct !== null, text($('.pull', row('sd15'))));
   await until(() => card('sd/sd15/Q4_0'), 30000);
   check('설치 완료: 내 모델에 나온다', !!card('sd/sd15/Q4_0') && /이미지 만들기/.test(text(card('sd/sd15/Q4_0'))), text($('.model-grid')));
-  check('설치 완료: 목록에 "설치됨"', /설치됨/.test(text(row('sd15'))) && !$('[data-act=install]', row('sd15')));
+  check('설치 완료: 목록에서 [들어가기]로 바뀐다', /들어가기/.test(text($('.rec-actions', row('sd15')))) && !$('[data-act=install]', row('sd15')));
   check('설치 완료 알림', toasts().some((t) => /Stable Diffusion 1\.5 설치 완료/.test(t)), toasts());
 
   // 같이 쓰는 파일: Qwen Image 2.1 을 받으면 2.1 Turbo 는 생성 모델만 받으면 된다
@@ -76,7 +80,7 @@
   await until(() => $$('.model-card[data-model^="sd/qwen-image-21/"]').length, 40000);
   await w(300);
   const turboAfter = text($('.media-size', row('qwen-image-21-turbo')));
-  check('같이 쓰는 파일은 받는 양에서 뺀다', /이미 있음/.test(turboAfter) && turboAfter !== turboBefore, [turboBefore, turboAfter]);
+  check('같이 쓰는 파일은 받는 양에서 뺀다', /이미 있음/.test(text($('.rt-detail', row('qwen-image-21-turbo')))) && turboAfter !== turboBefore, [turboBefore, turboAfter]);
 
   // 취소
   $('[data-act=install]', row('ernie-image-turbo')).click();

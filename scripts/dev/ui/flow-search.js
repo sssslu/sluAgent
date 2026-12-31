@@ -67,7 +67,7 @@
   // 보이는 줄은 모두 그 낱말을 품고 있다(이름 · 저장소 · 원본을 만든 곳은 줄의 이름·설명에 적혀 있다)
   check(
     'everyRowMatches',
-    found.every((r) => squeeze(r.querySelector('.rec-name').title + ' ' + (r.querySelector('.rec-desc') ? r.querySelector('.rec-desc').textContent : '')).includes(word))
+    found.every((r) => squeeze(r.querySelector('.rec-name').title + ' ' + r.querySelector('.rt-sub').textContent).includes(word))
   );
   // 순서와 순위 번호는 전체 순위 그대로
   const nowRanks = rankByName();
@@ -117,7 +117,7 @@
   // ---------- 비었을 때의 안내 ----------
   // 1) 어디에도 없는 이름
   await type('zzqqxx');
-  check('emptyNowhere', rows().length === 0 && emptyText().includes('이 목록에 없습니다') && emptyText().includes('대화 모델(LLM)만') && !btn('.rec-list', '개 보기'), emptyText());
+  check('emptyNowhere', rows().length === 0 && emptyText().includes('이 목록에 없습니다') && emptyText().includes('쓰이는 LLM만') && !btn('.rec-list', '개 보기'), emptyText());
   btn('.rec-list', '검색어 지우기').click();
   await w(250);
   check('emptyClearButton', input.value === '' && rows().length === total && where() === 'q', [input.value, rows().length, where()]);
@@ -188,7 +188,7 @@
 
   // ---------- 윗줄이 한 줄에 놓이는가 ----------
   const box = (sel) => document.querySelector(sel).getBoundingClientRect();
-  const line = ['.rec-controls .seg', '.rec-basis', '.rec-search', '.filter-toggle'].map(box);
+  const line = ['.rec-controls .seg', '.rec-search', '.check-btn', '.filter-toggle'].map(box);
   const mid = line.map((r) => Math.round(r.top + r.height / 2));
   check('oneLine', Math.max(...mid) - Math.min(...mid) <= 2 && line.every((r, i) => i === 0 || r.left >= line[i - 1].right - 1), { mid, lefts: line.map((r) => Math.round(r.left)), rights: line.map((r) => Math.round(r.right)), width: innerWidth });
 

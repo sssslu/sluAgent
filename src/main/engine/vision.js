@@ -32,9 +32,9 @@ async function lookup(m, signal) {
 async function info(name) {
   const m = await store.get(name);
   if (m.visionFile) return { state: 'ready', file: (m.vision.source && m.vision.source.file) || '', size: m.vision.size, repo: (m.vision.source && m.vision.source.repo) || '' };
-  if (!repoOf(m)) return { state: 'none', why: '이 모델을 어디서 받았는지 알 수 없어 그림을 읽는 파일을 찾지 못합니다. 모델 순위에서 "이미지" 표시가 있는 모델을 설치해 쓰세요.' };
+  if (!repoOf(m)) return { state: 'none', why: '이 모델을 어디서 받았는지 알 수 없어 그림을 읽는 파일을 찾지 못합니다. 모델 순위에서 "사진 보기" 표시가 있는 모델을 설치해 쓰세요.' };
   const f = await lookup(m);
-  if (!f || !f.size) return { state: 'none', why: '이 모델은 그림을 볼 수 없습니다(저장소에 그림을 읽는 파일이 없습니다). 모델 순위에서 "이미지" 표시가 있는 모델을 쓰세요.' };
+  if (!f || !f.size) return { state: 'none', why: '이 모델은 그림을 볼 수 없습니다(저장소에 그림을 읽는 파일이 없습니다). 모델 순위에서 "사진 보기" 표시가 있는 모델을 쓰세요.' };
   return { state: 'available', file: f.file, size: f.size, repo: f.repo };
 }
 

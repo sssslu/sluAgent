@@ -23,8 +23,8 @@
   }
   await until(() => chip() && !/확인 중/.test(chip()));
   out.chip = chip();
-  const card = await until(() => [...document.querySelectorAll('.model-card')].find((c) => c.querySelector('.mc-name').textContent.includes(match) && c.querySelector('.btn.primary')), 20000);
-  if (!card) return JSON.stringify({ ...out, error: '모델 카드를 찾지 못했습니다: ' + match, cards: [...document.querySelectorAll('.model-card .mc-name')].map((e) => e.textContent) });
+  const card = await until(() => [...document.querySelectorAll('.model-card')].find((c) => c.querySelector('.mc-name').title.includes(match) && c.querySelector('.btn.primary')), 20000);
+  if (!card) return JSON.stringify({ ...out, error: '모델 카드를 찾지 못했습니다: ' + match, cards: [...document.querySelectorAll('.model-card .mc-name')].map((e) => e.title) });
   card.querySelector('.btn.primary').click();
   await until(() => document.querySelector('.ws-model'));
   await w(900);

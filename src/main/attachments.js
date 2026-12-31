@@ -142,4 +142,4 @@ async function removeAll(sessionId) {
   await fsp.rm(dirOf(sessionId), { recursive: true, force: true }).catch(() => {});
 }
 
-module.exports = { init, save, drop, read, texts, fill, copyTo, removeAll, filesOf, hasMedia };
+module.exports = { init, dirOf, save, drop, read, texts, fill, copyTo, removeAll, filesOf, hasMedia };

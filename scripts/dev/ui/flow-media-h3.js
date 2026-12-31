@@ -22,7 +22,11 @@
   const $ = (s, root = document) => root.querySelector(s);
   const $$ = (s, root = document) => [...root.querySelectorAll(s)];
   const text = (el) => (el ? el.innerText.replace(/\s*\n+\s*/g, ' | ') : '');
-  const row = (id) => $(`.media-rec[data-item="${id}"]`);
+  const row = (id) => {
+    const r = $(`.media-rec[data-item="${id}"]`);
+    if (r && !$('.rt-detail', r)) $('.rt-more', r).click(); // 받을 파일 · 라이선스는 줄을 펼쳐야 나온다
+    return r;
+  };
   const card = (id) => $(`.model-card[data-model="${id}"]`);
   const setVal = (el, v) => {
     el.focus();
@@ -81,7 +85,7 @@
   await until(() => card('sd/hyperflow-h3-flash/Q4_0'), 60000);
   const m1 = (await window.api.media.models('video')).find((m) => m.id === 'sd/hyperflow-h3-flash/Q4_0');
   check('설치: 슬롯 4개(생성 모델 · 글 인코더 · 영상 VAE · 소리 VAE)', m1 && Object.keys(m1.slots || {}).sort().join(',') === 'audio_vae,diffusion_model,llm,vae', m1 && Object.keys(m1.slots || {}));
-  check('같이 쓰는 파일(글 인코더 · VAE)은 다시 받지 않는다', /이미 있음/.test(text($('.media-size', row('minimax-h3-pruned')))), text($('.media-size', row('minimax-h3-pruned'))));
+  check('같이 쓰는 파일(글 인코더 · VAE)은 다시 받지 않는다', /이미 있음/.test(text($('.rt-detail', row('minimax-h3-pruned')))), text($('.media-size', row('minimax-h3-pruned'))));
 
   // ---------- 만들기: 소리가 든 영상 ----------
   $('[data-act=open]', card('sd/hyperflow-h3-flash/Q4_0')).click();

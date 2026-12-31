@@ -89,7 +89,7 @@ export async function refreshInstalled() {
   } catch {
     return;
   }
-  list.sort((a, b) => Date.parse(b.modifiedAt || 0) - Date.parse(a.modifiedAt || 0));
+  list.sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || Date.parse(b.modifiedAt || 0) - Date.parse(a.modifiedAt || 0)); // 순위표와 같은 점수순
   const key = JSON.stringify(list);
   if (store.installedLoaded && key === installedKey) return;
   installedKey = key;
@@ -257,13 +257,13 @@ export function navigate(view, params = {}) {
   if (view === 'workspace' && params.model) {
     unmount = mountWorkspace(root, params.model);
   } else if (view === 'studio' && params.kind && engineOf(params.kind)) {
-    unmount = params.kind === 'audio' ? mountStudioAudio(root, { model: params.model || null }) : mountStudio(root, { kind: params.kind, model: params.model || null });
+    unmount = params.kind === 'audio' ? mountStudioAudio(root, { model: params.model || null, mode: params.mode || '' }) : mountStudio(root, { kind: params.kind, model: params.model || null });
   } else {
     const kind = params.kind || savedKind();
     try {
       localStorage.setItem('homeKind', kind);
     } catch {}
-    unmount = kind !== 'chat' && engineOf(kind) ? mountMediaHome(root, kind) : mountHome(root);
+    unmount = kind !== 'chat' && engineOf(kind) ? mountMediaHome(root, kind, params) : mountHome(root, params);
   }
   if (view === 'studio') return;
   const right = root.querySelector('.topbar-right');
@@ -334,6 +334,7 @@ api.on('recs:status', (st) => {
 api.on('recs:data', (data) => {
   store.recs = data;
   store.emit('recs');
+  refreshInstalled(); // 점수가 바뀌면 내 모델의 차례도 바뀐다
 });
 api.on('sessions:changed', () => refreshSessionCounts());
 // ---------- 이미지 · 영상 · 소리 ----------

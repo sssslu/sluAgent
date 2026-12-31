@@ -19,11 +19,10 @@
   const snap = (max = 6) => {
     const list = rows();
     const tagCount = {};
-    for (const r of list) for (const t of r.querySelectorAll('.rec-title .tag')) tagCount[t.textContent.trim()] = (tagCount[t.textContent.trim()] || 0) + 1;
+    for (const r of list) for (const t of r.querySelectorAll('.rt-pc')) tagCount[t.textContent.trim()] = (tagCount[t.textContent.trim()] || 0) + 1;
     const ranks = list.map((r) => Number(r.querySelector('.rec-rank').textContent));
     const scores = list.map((r) => Number(r.querySelector('.score-num').textContent));
     return {
-      basis: txt(document.querySelector('.rec-basis')),
       summary: txt(document.querySelector('.facet-summary')),
       note: [...document.querySelectorAll('.sec:last-child .note')].map(txt),
       count: list.length,
@@ -37,10 +36,10 @@
         [
           '#' + r.querySelector('.rec-rank').textContent,
           r.querySelector('.rec-name').textContent,
-          '[' + [...r.querySelectorAll('.rec-title .tag')].map((t) => t.textContent.trim()).join('/') + ']',
-          [...r.querySelectorAll('.rec-meta > span:not(.cap)')].map((s) => s.textContent).join(' '),
+          txt(r.querySelector('.rt-sub')),
           r.querySelector('.score-num').textContent,
-          txt(r.querySelector('.arena')),
+          txt(r.querySelector('.rt-pc')),
+          txt(r.querySelector('.rt-size')),
         ].join('  ')
       ),
     };
@@ -73,8 +72,11 @@
   out.all = snap(8);
   // 점수 설명과 양자화 목록(마우스를 올리면 보이는 글)
   const r0 = rows()[0];
-  const relSpan = [...r0.querySelectorAll('.rec-meta > span')].find((s) => /(출시|수정)$/.test(s.textContent.trim()));
-  out.tooltips = { score: r0.querySelector('.rec-score').title, quant: r0.querySelector('.quant').title.slice(0, 200), fitTag: r0.querySelector('.rec-title .tag')?.title, released: relSpan ? relSpan.textContent.trim() + ' ← ' + relSpan.title : null };
+  r0.querySelector('.rt-more').click();
+  out.tooltips = { score: r0.querySelector('.rt-score').title, pc: r0.querySelector('.rt-pc').title };
+  out.detail = [...r0.querySelectorAll('.rt-facts dt')].map((d) => d.textContent + ': ' + d.nextSibling.textContent);
+  r0.querySelector('.rt-more').click();
+  out.closed = !r0.querySelector('.rt-detail');
 
   // 조건을 하나씩 겹친다. 누르기 전에 선택지 옆에 적힌 개수가 누른 뒤의 줄 수와 맞는지도 본다.
   const steps = [];

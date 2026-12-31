@@ -383,7 +383,7 @@ ok('읽지 못하는 대화 파일이 있으면 켤 때 알린다(지우지 않�
   fs.mkdirSync(path.dirname(damaged), { recursive: true });
   fs.writeFileSync(damaged, Buffer.alloc(300)); // 저장하는 순간 전원이 나가면 크기만 맞고 속은 0 인 파일이 남기도 한다
   try {
-    app = await start({ dir: tmp, models: [A, B] });
+    app = await start({ dir: tmp, models: [A, B], vramMB: 24576 });
     for (const [name, fn] of tests) {
       try {
         await fn();

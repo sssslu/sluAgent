@@ -79,6 +79,22 @@ ok('점수가 같으면 큰 모델, 그다음 많이 받은 모델이 위', () =
   const r = ranked([cand('Gamma-9B', 9, { dl: 5 }), cand('Beta-9B', 9, { dl: 500 }), cand('Mystery-90B', 90, { dl: 1 }), cand('Mystery-70B', 70, { dl: 9e6 })]);
   assert.strictEqual(order(r), 'Mystery-90B > Mystery-70B > Beta-9B > Gamma-9B');
 });
+ok('내 모델의 점수: 순위표에 있으면 그 점수, 없으면 이름과 크기로 같은 방법으로 매긴다', () => {
+  const entry = (name, overall) => ({ name, ...recommend.splitNameSize(name), ratings: { overall } });
+  const data = {
+    arena: { entries: [entry('Alpha 27B', 1400), entry('Beta 9B', 1300)], top: { overall: 1500 } },
+    items: [{ source: 'hf', repo: 'up/Alpha-27B-GGUF', name: 'Alpha-27B-GGUF', score: 75, scoreParts: { basis: 'arena' } }, { source: 'strata', name: 'Big-95B', score: 60, scoreParts: { basis: 'none' } }],
+    uncensored: [],
+  };
+  const now = new Date().toISOString();
+  const own = (name, parameterSize) => ({ name, parameterSize, modifiedAt: now });
+  const got = recommend.scoreOwned([own('hf.co/up/alpha-27b-gguf:Q4_K_M', '27B'), own('strata/Big-95B:IQ2_XXS', '95B'), own('hf.co/other/Huihui-Beta-9B-abliterated-GGUF:Q4_K_M', '9B'), own('beta:9b', '9B'), own('what:latest', '3B')], data);
+  assert.deepStrictEqual([...got.values()].map((x) => x.scoreBasis), ['arena', 'none', 'inherited', 'arena', 'none']);
+  const s = [...got.values()].map((x) => x.score);
+  assert.ok(s[0] === 75 && s[1] === 60 && s[3] > s[2] && s[2] > s[4] && s[4] > 0, s.join());
+  assert.strictEqual(recommend.scoreOwned([own('a', '1B')], null).size, 0);
+});
+
 ok('미검열 목록: 원본의 점수를 빌려 오되 조금 깎는다', () => {
   const r = recommend.scoreAll([cand('Alpha-27B', 27)], ARENA, { inherited: true });
   assert.deepStrictEqual([r[0].scoreParts.basis, r[0].score], ['inherited', 69.8]); // 75 × 0.93
@@ -331,7 +347,7 @@ ok('지금 목록에 없는 선택지는 버린다(안 보이는 조건이 목�
 });
 ok('고른 조건을 화면 순서대로 적는다', () => {
   const a = Facets.active(sel({ caps: ['thinking', 'tools'], vram: 'v8', maker: [Facets.ETC] }), groups);
-  assert.deepStrictEqual(a.map((x) => x.group.key + ':' + x.label), ['vram:8GB 이하', 'caps:도구 호출(에이전트)', 'caps:추론', 'maker:그 밖']);
+  assert.deepStrictEqual(a.map((x) => x.group.key + ':' + x.label), ['vram:8GB 이하', 'caps:웹 검색 · 에이전트', 'caps:추론', 'maker:그 밖']);
 });
 ok('0.5.1 까지 저장해 둔 화면 설정을 옮긴다', () => {
   assert.deepStrictEqual(Facets.fromPrefs({ sort: 'coding', filters: ['tools', 'fit'] }), sel({ caps: ['tools'], pc: ['fast'] }));

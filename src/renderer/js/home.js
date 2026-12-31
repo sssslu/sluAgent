@@ -2,25 +2,28 @@ import { api, h, clear, patch, icon, fmtBytes, fmtCount, fmtCtx, timeAgo, toast,
 import { store, navigate, refreshInstalled, installModel, cancelInstall, installEngine, dismissPullError, leftoverNote } from './app.js';
 import { openAppSettings, openImportDialog } from './appsettings.js';
 import { vramGB, ramGB, gpuShort, hwSummary } from './hw.js';
-import { kindTabs } from './kinds.js';
+import { kindTabs, kindIntro, kindOf } from './kinds.js';
+import { tableHead, tableRow, pcCell, detailView } from './ranktable.js';
+import { shortModel } from './workspace.js';
 import { engineProgressBanner } from './studio-common.js';
 
 const Fit = window.Fit; // shared/fit.js — 메인 프로세스와 같은 계산
 const Facets = window.Facets; // shared/facets.js — 순위표 필터의 규칙
+const MF = window.MediaFacets; // 이미지 · 영상 · 소리 모델의 이름 찾기
 const GiB = 1024 ** 3;
 
 // 고른 양자화 파일이 메모리에 어떻게 들어가는지(shared/fit.js 의 fitOf 결과)
 const FIT = {
-  gpu: { label: 'GPU에 전부 올라감', cls: 'good', tip: '모델 전체가 VRAM에 들어가고 긴 컨텍스트를 쓸 여유도 있습니다.' },
-  tight: { label: 'GPU에 올라감 · 빠듯', cls: 'warn', tip: 'VRAM에 들어가지만 여유가 적습니다. 긴 컨텍스트나 다른 GPU 작업과 함께 쓰면 일부가 CPU로 넘어갈 수 있습니다.' },
-  partial: { label: '일부 CPU 사용 · 느림', cls: 'bad', tip: 'VRAM보다 커서 일부가 CPU/RAM에서 돕니다. 돌아가지만 속도가 크게 떨어집니다.' },
-  heavy: { label: '대부분 CPU · 매우 느림', cls: 'bad', tip: 'VRAM보다 훨씬 커서 대부분이 CPU/RAM에서 돕니다. 돌아가기는 하지만 답이 아주 느리게 나옵니다.' },
-  cpu: { label: 'CPU로 실행', cls: 'good', tip: '그래픽카드 없이 CPU와 RAM으로 돌립니다. 이 정도 크기는 CPU만으로도 쓸 만한 속도가 나옵니다.' },
-  cpuslow: { label: 'CPU로 실행 · 매우 느림', cls: 'bad', tip: '그래픽카드 없이 돌리기에는 큰 모델입니다. 돌아가기는 하지만 답이 아주 느리게 나옵니다.' },
+  gpu: '모델 전체가 VRAM에 들어가고 긴 컨텍스트를 쓸 여유도 있습니다.',
+  tight: 'VRAM에 들어가지만 여유가 적습니다. 긴 컨텍스트나 다른 GPU 작업과 함께 쓰면 일부가 CPU로 넘어갈 수 있습니다.',
+  partial: 'VRAM보다 커서 일부가 CPU/RAM에서 돕니다. 돌아가지만 속도가 크게 떨어집니다.',
+  heavy: 'VRAM보다 훨씬 커서 대부분이 CPU/RAM에서 돕니다. 돌아가기는 하지만 답이 아주 느리게 나옵니다.',
+  cpu: '그래픽카드 없이 CPU와 RAM으로 돌립니다. 이 정도 크기는 CPU만으로도 쓸 만한 속도가 나옵니다.',
+  cpuslow: '그래픽카드 없이 돌리기에는 큰 모델입니다. 돌아가기는 하지만 답이 아주 느리게 나옵니다.',
   // Strata 엔진으로 돌리는 큰 모델(shared/fit.js 의 fitStrata 결과)
-  moe: { label: '그래픽카드 + RAM', cls: 'good', tip: 'VRAM보다 훨씬 큰 모델을 Strata 엔진이 그래픽카드와 RAM에 나눠 올려 돌립니다. 돌리는 동안 RAM을 많이 쓰므로, 다른 프로그램을 많이 켜 두면 느려집니다.' },
-  ssd: { label: 'SSD까지 사용 · 느림', cls: 'bad', tip: 'Strata 엔진이 그래픽카드와 RAM을 채우고도 모자라 일부를 SSD에서 읽습니다. 돌아가지만 답이 느리게 나옵니다.' },
-  no: { label: '못 돌림 · 메모리 부족', cls: 'no', tip: '' },
+  moe: 'VRAM보다 훨씬 큰 모델을 Strata 엔진이 그래픽카드와 RAM에 나눠 올려 돌립니다. 돌리는 동안 RAM을 많이 쓰므로, 다른 프로그램을 많이 켜 두면 느려집니다.',
+  ssd: 'Strata 엔진이 그래픽카드와 RAM을 채우고도 모자라 일부를 SSD에서 읽습니다. 돌아가지만 답이 느리게 나옵니다.',
+  no: '',
 };
 // 성능 점수의 근거(recommend.js 의 scoreParts.basis)
 const BASIS = {
@@ -29,7 +32,13 @@ const BASIS = {
   inherited: '원본 모델의 LMArena 점수를 빌려 와 조금 깎음',
   none: '평가 기록이 없어 모델 크기와 나온 시기로 낮춰 잡음',
 };
-const CAPS = { tools: '도구 호출', vision: '이미지', thinking: '추론', audio: '오디오', video: '비디오' };
+const CAPS = {
+  vision: '사진 보기',
+  tools: '웹 검색',
+  thinking: '추론',
+  audio: '소리 듣기',
+  video: '영상 보기',
+};
 // 이 PC 의 사양을 아직 모를 때(앱을 켠 직후 1~2초): 크기 제한 없이 고른다
 const NO_LIMIT = { mode: 'gpu', vramBytes: 4096 * GiB, ramBytes: 4096 * GiB };
 const isStrata = (it) => it.source === 'strata'; // Strata 엔진이 맡는 모델(main/strata)
@@ -39,7 +48,7 @@ const KIND_HINT = { any: '여러 개를 고르면 그 가운데 하나라도 맞
 
 // 순위표 종류: 전체 / 검열 해제 개조판
 const LISTS = [
-  ['rec', '전체 순위'],
+  ['rec', '전체'],
   ['unc', '미검열 모델'],
 ];
 
@@ -47,19 +56,21 @@ const LISTS = [
 let lastQuery = '';
 const SEARCH_DELAY = 120; // 글자를 치는 동안 목록을 다시 그리기까지 기다리는 시간(ms)
 
-// sel: 고른 필터 조건과 이름 검색어(shared/facets.js 의 모양), open: 필터 판을 펴 두었는가
+// sel: 고른 필터 조건과 이름 검색어(shared/facets.js 의 모양), open: 자세한 필터를 펴 두었는가(처음에는 접어 둔다: 여덟 줄이 펼쳐져 있으면 정작 순위가 화면 밖으로 밀린다)
 function loadPrefs() {
   try {
     const p = JSON.parse(localStorage.getItem('homePrefs') || '{}') || {};
-    return { list: p.list === 'unc' ? 'unc' : 'rec', sel: { ...Facets.fromPrefs(p), q: lastQuery }, open: p.filterOpen !== false };
+    return { list: p.list === 'unc' ? 'unc' : 'rec', sel: { ...Facets.fromPrefs(p), q: lastQuery }, open: p.moreOpen === true };
   } catch {
-    return { list: 'rec', sel: { ...Facets.empty(), q: lastQuery }, open: true };
+    return { list: 'rec', sel: { ...Facets.empty(), q: lastQuery }, open: false };
   }
 }
 
-export function mountHome(root) {
+//   list: 순위표가 바로 보이게 내려 둔다, q: 다른 종류의 목록에서 찾던 이름을 가져왔다
+export function mountHome(root, { list = false, q } = {}) {
+  if (typeof q === 'string') lastQuery = q;
   const prefs = loadPrefs();
-  const savePrefs = () => localStorage.setItem('homePrefs', JSON.stringify({ list: prefs.list, facets: { ...prefs.sel, q: '' }, filterOpen: prefs.open }));
+  const savePrefs = () => localStorage.setItem('homePrefs', JSON.stringify({ list: prefs.list, facets: { ...prefs.sel, q: '' }, moreOpen: prefs.open }));
 
   const statusBox = h('div', { class: 'status-chips' });
   const banner = h('div');
@@ -68,6 +79,7 @@ export function mountHome(root) {
   const recControls = h('div'); // 목록 고르기와 필터
   const recList = h('div', { class: 'rec-list' });
   const progressEls = new Map(); // pull 진행 표시 DOM (이름별 여러 개)
+  const opened = new Set(); // 펼쳐 둔 줄(항목 id)
   let pullKey = '';
   let importable = []; // 이 PC 의 Ollama 저장소에 있고 아직 가져오지 않은 모델
   const settingsBtn = h('button', { class: 'icon-btn', title: '앱 설정 (엔진 · 모델 가져오기)', onClick: () => openAppSettings() }, icon('settings', 17));
@@ -313,15 +325,15 @@ export function mountHome(root) {
   }
 
   //   row: 순위표의 줄(이 PC 에서 못 돌리는 모델이면 받기 전에 묻는다)
-  function actions(pullName, { compact = false, row = null } = {}) {
+  function actions(pullName, { row = null } = {}) {
     if (store.pulls.has(pullName)) return progressNode(pullName);
     if (store.isInstalled(pullName)) {
       const m = store.findInstalled(pullName);
       return h(
         'div',
         { class: 'actions' },
-        h('button', { class: 'btn primary', onClick: () => navigate('workspace', { model: m.name }) }, '들어가기', icon('enter', 14)),
-        h('button', { class: 'btn ghost danger-text', title: '컴퓨터에서 제거', onClick: () => removeModel(m.name) }, icon('trash', 14), compact ? null : '제거')
+        h('button', { class: 'btn primary', onClick: () => navigate('workspace', { model: m.name }) }, '들어가기', row ? null : icon('enter', 14)),
+        row ? null : h('button', { class: 'btn ghost danger-text', title: '컴퓨터에서 제거', onClick: () => removeModel(m.name) }, icon('trash', 14), '제거')
       );
     }
     // 지난 설치가 실패했으면 순위표의 그 줄에도 표시한다(이유는 마우스를 올리면, 그리고 "내 모델"의 알림에 나온다)
@@ -330,7 +342,7 @@ export function mountHome(root) {
       'div',
       { class: 'actions' },
       err ? h('span', { class: 'pull-failed', title: err }, '설치 실패') : null,
-      h('button', { class: 'btn', disabled: !store.backend.ready, title: store.backend.ready ? '' : '아직 준비 중입니다', onClick: () => (row ? installRow(row) : installModel(pullName)) }, icon('download', 14), '설치')
+      h('button', { class: 'btn', disabled: !store.backend.ready, title: store.backend.ready ? '' : '아직 준비 중입니다', onClick: () => (row ? installRow(row) : installModel(pullName)) }, row ? null : icon('download', 14), '설치')
     );
   }
 
@@ -343,8 +355,8 @@ export function mountHome(root) {
       h(
         'div',
         { class: 'sec-head' },
-        h('h2', null, '내 모델'),
-        h('span', { class: 'sec-sub' }, store.installedLoaded ? `${list.length}개 설치됨${list.length ? ' · 디스크 ' + fmtBytes(total) : ''}` : '')
+        h('h2', null, '내 LLM'),
+        h('span', { class: 'sec-sub' }, store.installedLoaded ? `${list.length}개 설치됨${list.length > 1 ? ' · 점수순' : ''}${list.length ? ' · 디스크 ' + fmtBytes(total) : ''}` : '')
       )
     );
     // 설치 중인데 아직 목록에 없는 모델
@@ -368,14 +380,14 @@ export function mountHome(root) {
     for (const it of viewItems(store.recs?.items)) for (const v of it.variants) rankOf.set(normName(pullNameOf(it, v.quant)), it.rank);
     const grid = h('div', { class: 'model-grid' });
     for (const name of pulling) {
-      grid.appendChild(h('div', { class: 'model-card pulling' }, h('div', { class: 'mc-name', title: name }, name), h('div', { class: 'mc-meta' }, '설치 중'), progressNode(name)));
+      grid.appendChild(h('div', { class: 'model-card pulling' }, h('div', { class: 'mc-name', title: name }, shortModel(name)), h('div', { class: 'mc-meta' }, '설치 중'), progressNode(name)));
     }
     for (const name of failed) {
       grid.appendChild(
         h(
           'div',
           { class: 'model-card failed' },
-          h('div', { class: 'mc-top' }, h('div', { class: 'mc-name', title: name }, name), h('button', { class: 'icon-btn', title: '이 알림 닫기', onClick: () => dismissPullError(name) }, icon('close', 14))),
+          h('div', { class: 'mc-top' }, h('div', { class: 'mc-name', title: name }, shortModel(name)), h('button', { class: 'icon-btn', title: '이 알림 닫기', onClick: () => dismissPullError(name) }, icon('close', 14))),
           h('div', { class: 'mc-meta bad' }, '설치 실패'),
           h('div', { class: 'mc-error' }, store.pullErrors.get(name)),
           leftoverNote('models', name),
@@ -394,10 +406,16 @@ export function mountHome(root) {
           h(
             'div',
             { class: 'mc-top' },
-            h('div', { class: 'mc-name', title: m.name }, m.name),
-            m.missing ? h('span', { class: 'tag bad', title: '모델 파일이 있던 자리에 없습니다' }, '파일 없음') : rank ? h('span', { class: 'tag accent', title: '지금 순위표에서의 순위' }, `순위 #${rank}`) : null
+            h('div', { class: 'mc-name', title: m.name }, shortModel(m.name)),
+            m.missing ? h('span', { class: 'tag bad', title: '모델 파일이 있던 자리에 없습니다' }, '파일 없음') : null
           ),
-          h('div', { class: 'mc-meta' }, meta),
+          h(
+            'div',
+            { class: 'mc-kind' },
+            m.score ? h('span', { class: 'mc-score', title: `성능 점수(100점 만점) — ${BASIS[m.scoreBasis] || BASIS.none}` }, h('strong', null, (m.scoreBasis === 'arena' ? '' : '≈') + m.score.toFixed(1)), '점') : null,
+            rank ? h('span', { class: 'mc-rank', title: '지금 순위표에서의 순위' }, `${rank}위`) : null,
+            h('span', { title: meta }, fmtBytes(m.size))
+          ),
           // 다른 곳의 파일을 가리키기만 하던 모델(다른 드라이브의 Ollama 폴더에서 가져온 것)은 그 파일을 지우면 이렇게 된다
           m.missing ? h('div', { class: 'mc-error' }, '모델 파일을 찾을 수 없습니다. 가져온 원래 파일(Ollama 모델 폴더 등)을 지웠거나 옮긴 경우입니다. 제거한 뒤 다시 설치하세요.') : null,
           h('div', { class: 'mc-sub', 'data-count': sc ? String(sc.count) : null, 'data-at': sc ? String(sc.updatedAt) : null }, sc ? `대화 ${sc.count}개 · 최근 ${timeAgo(sc.updatedAt)}` : '대화 없음'),
@@ -449,20 +467,20 @@ export function mountHome(root) {
           'ul',
           null,
           h('li', null, h('strong', null, 'LMArena 실측'), ' — 그 모델이 직접 평가받은 종합 점수를 0~100으로 환산(1100점 = 0, 공개 모델 1위 = 100)'),
-          h('li', null, h('strong', null, '추정'), ' — 같은 계열의 다른 크기 모델이 받은 점수에서 크기 차이를 반영해 추정하고 조금 깎음(≈ 표시)'),
-          h('li', null, h('strong', null, '평가 없음'), ' — 모델 크기와 나온 시기로 낮춰 잡음. 클수록, 새것일수록 높지만 평가받은 같은 급 모델보다는 아래에 둡니다(최고 63점)')
+          h('li', null, h('strong', null, '추정'), ' — 같은 계열의 다른 크기 모델이 받은 점수에서 크기 차이를 반영해 추정하고 조금 깎음(표에서 흐린 점수)'),
+          h('li', null, h('strong', null, '평가 없음'), ' — 모델 크기와 나온 시기로 낮춰 잡음(역시 흐린 점수). 클수록, 새것일수록 높지만 평가받은 같은 급 모델보다는 아래에 둡니다(최고 63점)')
         ),
         h('p', null, h('strong', null, '골라 보기'), '는 순위표 위의 이름 검색과 필터로 합니다. 조건을 여러 개 겹쳐 고를 수 있고, 걸러서 보더라도 순위 번호는 전체 순위 그대로입니다.'),
         h('p', null, h('strong', null, '이 PC에서 돌아가는지'), '는 순위와 따로, 파일 크기를 이 PC의 VRAM·RAM과 비교해 표시합니다.'),
         h(
           'ul',
           null,
-          h('li', null, '모델마다 양자화 파일이 여러 개 있습니다. 메모리에 들어가는 것 가운데 품질 손실이 가장 적은 파일을 골라 보여 줍니다(양자화 표기에 마우스를 올리면 전부 보입니다)'),
+          h('li', null, '모델마다 양자화 파일이 여러 개 있습니다. 메모리에 들어가는 것 가운데 품질 손실이 가장 적은 파일을 골라 보여 줍니다(줄을 펼쳐 "받을 파일"에 마우스를 올리면 나머지도 보입니다)'),
           h('li', null, '가장 작은 쓸 만한 파일도 VRAM과 RAM을 합친 것보다 크면 "못 돌림"으로 표시합니다'),
           h('li', null, h('strong', null, 'Strata'), ' 표시가 있는 모델은 다른 엔진(Strata)으로 돌립니다. 그때그때 일부만 쓰는 큰 모델을 그래픽카드 · RAM · SSD에 나눠 두는 엔진이라, VRAM보다 훨씬 큰 모델도 돌아갑니다. 엔진은 그 모델을 처음 설치할 때 함께 받습니다(NVIDIA 그래픽카드 필요)'),
           h('li', null, '기준은 16GB 그래픽카드 한 대에서 실제로 잰 값을 다른 크기에 맞춰 늘이고 줄인 추정입니다. 경계 근처에서는 실제와 다를 수 있습니다')
         ),
-        h('p', null, h('strong', null, '미검열 모델'), ' 탭은 거부 응답을 제거한 개조판(abliterated·uncensored·heretic)만 모읍니다. 개조판은 따로 평가받지 않으므로 원본 모델의 점수를 빌려 와 조금 깎아서 씁니다(≈ 원본 기준). 개조 과정에서 원본보다 품질이 떨어질 수 있습니다.'),
+        h('p', null, h('strong', null, '미검열 모델'), ' 탭은 거부 응답을 제거한 개조판(abliterated·uncensored·heretic)만 모읍니다. 개조판은 따로 평가받지 않으므로 원본 모델의 점수를 빌려 와 조금 깎아서 씁니다. 개조 과정에서 원본보다 품질이 떨어질 수 있습니다.'),
         h('p', { class: 'muted' }, '아주 새로운 구조의 모델은 지금 엔진 버전에서 올라가지 않을 수 있습니다. 그럴 땐 앱 설정에서 엔진 업데이트를 확인해 보세요.')
       ),
       actions: [{ label: '닫기', value: true, kind: 'primary' }],
@@ -582,13 +600,14 @@ export function mountHome(root) {
     h(
       'div',
       { class: 'sec-head' },
-      h('h2', null, '모델 순위'),
+      h('h2', null, 'LLM 순위'),
       recSub,
       h('button', { class: 'icon-btn', title: '순위 산정 방식', onClick: showScoreInfo }, icon('info', 16)),
       h('div', { class: 'spacer' }),
       recLoading,
       recRefreshBtn
     ),
+    kindIntro('chat'),
     recNote
   );
   let recNoteText = null;
@@ -601,6 +620,7 @@ export function mountHome(root) {
     recLoading.hidden = !st.loading;
     recLoadingText.textContent = st.message || '갱신 중…';
     recRefreshBtn.disabled = !!st.loading;
+    recRefreshBtn.hidden = !!st.loading;
     const failed =
       r && r.sources
         ? Object.entries(r.sources)
@@ -624,10 +644,17 @@ export function mountHome(root) {
 
   // 목록 고르기(전체 / 미검열) · 이름 검색 · 필터 판. 맨 윗줄의 뼈대는 한 번 만들어 두고 안쪽만 다시 그린다(검색 칸을 그 자리에 두려고).
   const ctlTabs = h('div', { class: 'seg', role: 'tablist' });
-  const ctlBasis = h('span', { class: 'rec-basis', hidden: true });
+  const ctlRuns = h('span', { class: 'slot' }); // "돌아가는 것만"
   const ctlToggle = h('span', { class: 'slot' });
   const ctlPanel = h('div'); // 필터 판 · 고른 조건 요약 · 안내 줄
-  recControls.append(h('div', { class: 'rec-controls' }, ctlTabs, ctlBasis, h('div', { class: 'rec-tools' }, nameBox, ctlToggle)), ctlPanel);
+  recControls.append(h('div', { class: 'rec-controls' }, ctlTabs, nameBox, ctlRuns, h('div', { class: 'rec-tools' }, ctlToggle)), ctlPanel);
+
+  // 검색어에 맞는 다른 종류의 모델 → [[종류, 개수]]
+  function elsewhere() {
+    const n = new Map();
+    for (const it of store.media.catalog?.items || []) if (MF.matchesName(it, prefs.sel.q)) n.set(it.kind, (n.get(it.kind) || 0) + 1);
+    return [...n];
+  }
 
   // 필터 판은 조건 묶음마다 한 줄이고, 선택지 옆 숫자는 그것을 골랐을 때 보이는 모델 수다(검색한 이름 안에서 센다).
   function renderRecControls() {
@@ -648,25 +675,24 @@ export function mountHome(root) {
             role: 'tab',
             'aria-selected': prefs.list === key ? 'true' : 'false',
             'data-fkey': 'list:' + key,
+            title: key === 'unc' && r?.uncensored?.length ? `거부 응답을 제거한 개조판 ${r.uncensored.length}개` : null,
             onClick: () => switchList(key),
           },
-          label,
-          key === 'unc' && r?.uncensored?.length ? h('span', { class: 'seg-count' }, String(r.uncensored.length)) : null
+          label
         )
       )
     );
-    ctlBasis.hidden = !hw;
-    ctlBasis.textContent = !hw ? '' : view && view.other ? `VRAM ${view.other}GB 그래픽카드 기준으로 표시 중` : `${hwSummary(hw)} 기준으로 표시`;
-    // 창이 좁아 글자가 줄어들었을 때도 마우스를 올리면 전부 보인다
-    ctlBasis.title = `${ctlBasis.textContent} — 모델이 돌아가는지(빠르게 · 느리게 · 못 돌림)를 표시하는 기준입니다. 순위와는 상관없습니다.`;
+    const runs = Facets.runsOnly(prefs.sel);
+    clear(ctlRuns).append(hw ? h('button', { class: 'check-btn' + (runs ? ' on' : ''), type: 'button', role: 'checkbox', 'aria-checked': runs ? 'true' : 'false', 'data-fkey': 'runs', title: `${hwSummary(hw)} 기준으로 못 돌리는 모델을 뺍니다. 순위 번호는 그대로입니다.`, onClick: () => applySel({ ...prefs.sel, pc: runs ? [] : ['fast', 'slow'] }, 'runs') }, h('span', { class: 'check-box' }, runs ? icon('check', 12) : null), '내 PC에서 돌아가는 것만') : '');
+    const more = on.filter((a) => !(runs && a.group.key === 'pc')); // 위의 단추로 고른 것은 따로 적지 않는다
     clear(ctlToggle).appendChild(
       h(
         'button',
         {
-          class: 'btn ghost filter-toggle' + (on.length ? ' on' : ''),
+          class: 'btn ghost filter-toggle' + (more.length ? ' on' : ''),
           'aria-expanded': prefs.open ? 'true' : 'false',
           'data-fkey': 'toggle',
-          title: prefs.open ? '필터 접기' : '필터 펴기',
+          title: prefs.open ? '필터 접기' : '필터 펴기 — 그래픽카드 크기 · 출시 · 모델 크기 · 기능 · 점수 근거 · 만든 곳',
           onClick: () => {
             prefs.open = !prefs.open;
             savePrefs();
@@ -676,7 +702,7 @@ export function mountHome(root) {
         },
         icon('filter', 14),
         '필터',
-        on.length ? h('span', { class: 'seg-count' }, String(on.length)) : null,
+        more.length ? h('span', { class: 'seg-count' }, String(more.length)) : null,
         icon(prefs.open ? 'up' : 'down', 14)
       )
     );
@@ -722,7 +748,7 @@ export function mountHome(root) {
       );
     }
     // 고른 조건 요약: 필터 판을 접어 두어도 무엇이 걸려 있는지 보인다. 검색어도 조건 하나로 적는다.
-    if (on.length || named) {
+    if (more.length || named) {
       ctlPanel.appendChild(
         h(
           'div',
@@ -737,7 +763,7 @@ export function mountHome(root) {
               )
             : null,
           // 조건 하나를 풀면 그 자리에 온 다음 조건(없으면 앞의 것, 그것도 없으면 필터 단추)에 초점을 둔다
-          on.map((a, i) =>
+          more.map((a, i) =>
             h(
               'button',
               {
@@ -756,7 +782,7 @@ export function mountHome(root) {
     }
     if (view && view.other) {
       ctlPanel.appendChild(
-        h('div', { class: 'note info' }, `VRAM ${view.other}GB 그래픽카드에 전부 올라가는 모델만, 그 크기에 맞는 양자화 파일로 보여 줍니다. 이 PC에서 못 돌리는 것은 따로 표시합니다.`)
+        h('div', { class: 'note info' }, `VRAM ${view.other}GB 그래픽카드에 전부 올라가는 모델만, 그 크기에 맞는 양자화 파일로 보여 줍니다. 표의 "내 PC에서" 칸도 그 그래픽카드 기준입니다.`)
       );
     }
     if (prefs.list === 'unc') {
@@ -768,52 +794,63 @@ export function mountHome(root) {
     if (hadFocus && !focusKey(hadFocus)) focusKey('toggle');
   }
 
-  function arenaNode(it) {
-    if (!it.arena) return h('div', { class: 'arena none', title: 'LMArena에 평가 기록이 없어, 모델 크기와 나온 시기로 낮춰 잡은 점수입니다.' }, '평가 없음 · 크기로 추정');
+  // 점수를 어떻게 매겼는지(펼친 자리에 적는다)
+  function scoreWhy(it) {
     const a = it.arena;
-    const pre = a.estimated ? '≈' : '';
+    if (!a) return '사람들이 평가한 기록이 없어, 모델 크기와 나온 시기로 낮춰 잡은 점수입니다.';
+    const pre = a.estimated ? '약 ' : '';
     const extra = [a.coding ? `코딩 ${pre}${a.coding}` : null, a.korean ? `한국어 ${pre}${a.korean}` : null].filter(Boolean).join(' · ');
-    return h(
-      'div',
-      {
-        class: 'arena',
-        title: a.inherited
-          ? `원본 계열 "${a.name}" 의 점수입니다. 이 개조판 자체는 평가받지 않았습니다.`
-          : a.estimated
-          ? `같은 계열 "${a.name}" 의 점수에서 크기 차이를 반영해 추정한 값입니다.`
-          : `LMArena "${a.name}" 평가 점수`,
-      },
-      h('div', { class: 'arena-main' }, 'LMArena ', h('strong', null, pre + a.overall), a.estimated ? h('span', { class: 'est' }, a.inherited ? '원본 기준' : '추정') : null),
-      extra ? h('div', { class: 'arena-sub' }, extra) : null
-    );
+    if (a.inherited) return `원본 계열 "${a.name}" 의 점수로 추정했습니다. 이 개조판 자체는 평가받지 않았습니다.`;
+    if (a.estimated) return `같은 계열 "${a.name}" 의 점수에서 크기 차이를 반영해 추정했습니다.`;
+    return `사람 평가(LMArena) ${a.overall}점` + (extra ? ` — ${extra}` : '');
   }
 
-  // 메모리에 어떻게 들어가는지 알리는 꼬리표들
-  function fitTags(row) {
-    const out = [];
+  // 내 PC 에서 도는가 → { fit, text, tip }. text 는 정해진 말로 모자랄 때만
+  function pcOf(row) {
     const hw = store.hw;
-    if (!row.fit) return out; // 아직 이 PC 의 사양을 모른다
-    if (row.it.noArch) return [h('span', { class: 'tag no', title: '지금 깔린 엔진보다 나중에 나온 구조라 받아도 올라가지 않습니다. 앱 설정의 "엔진 업데이트"에서 새 버전으로 올리면 될 수 있습니다.' }, '못 돌림 · 엔진이 모르는 구조')];
-    const no = !row.other && noStrata(row);
-    if (no) return [h('span', { class: 'tag no', title: no.why }, '못 돌림 · ' + no.tag)];
-    const smallest = `받을 수 있는 가장 작은 쓸 만한 파일(${row.v.quant}, ${fmtBytes(row.v.sizeBytes)})`;
-    if (row.other) {
-      const f = FIT[row.fit] || FIT.gpu;
-      out.push(h('span', { class: 'tag ' + f.cls, title: `VRAM ${row.other}GB 그래픽카드 기준 — ${f.tip}` }, f.label));
-      const why = noStrata(row);
-      if (row.fitMine === 'no') out.push(h('span', { class: 'tag no', title: why ? why.why : `이 파일(${row.v.quant}, ${fmtBytes(row.v.sizeBytes)})은 이 PC의 메모리에 들어가지 않습니다 — ${hwSummary(hw)}.` }, '이 PC에서는 못 돌림'));
-    } else if (row.fit === 'no') {
-      out.push(h('span', { class: 'tag no', title: `${smallest}도 이 PC의 메모리에 들어가지 않습니다 — ${hwSummary(hw)}.` }, FIT.no.label));
-    } else {
-      const f = FIT[row.fit] || FIT.gpu;
-      out.push(h('span', { class: 'tag ' + f.cls, title: f.tip }, f.label));
-    }
-    if (row.v.keeps && row.v.keeps < 99 && row.fit !== 'no') {
-      out.push(h('span', { class: 'tag', title: `메모리에 맞추려고 많이 압축한 파일입니다. 만든 곳에서 잰 성능은 원본의 ${row.v.keeps}%입니다.` }, `원본의 ${Math.round(row.v.keeps)}%`));
-    } else if (!row.v.keeps && row.v.bpw > 0 && row.v.bpw < Fit.LOW_BPW && row.fit !== 'no') {
-      out.push(h('span', { class: 'tag', title: '메모리에 맞추려고 원본보다 많이 압축한 파일을 골랐습니다. 순위는 원본 모델 기준이므로, 이 파일의 품질은 그보다 눈에 띄게 떨어질 수 있습니다.' }, '낮은 양자화'));
-    }
-    return out;
+    if (!row.fit) return { fit: '', tip: '' }; // 아직 이 PC 의 사양을 모른다
+    if (row.it.noArch) return { fit: 'no', tip: '지금 깔린 엔진보다 나중에 나온 구조라 받아도 올라가지 않습니다. 앱 설정의 "엔진 업데이트"에서 새 버전으로 올리면 될 수 있습니다.' };
+    const why = noStrata(row);
+    if (why && !row.other) return { fit: 'no', tip: `${why.tag} — ${why.why}` };
+    if (row.other) return { fit: row.fit, tip: `VRAM ${row.other}GB 그래픽카드 기준 — ${(FIT[row.fit] || '')}` + (row.fitMine === 'no' ? ' 이 PC에서는 못 돌립니다.' : '') };
+    if (row.fit === 'no') return { fit: 'no', tip: `받을 수 있는 가장 작은 쓸 만한 파일(${row.v.quant}, ${fmtBytes(row.v.sizeBytes)})도 이 PC의 메모리에 들어가지 않습니다 — ${hwSummary(hw)}.` };
+    return { fit: row.fit, tip: (FIT[row.fit] || '') };
+  }
+
+  // 메모리에 맞추려고 많이 압축한 파일인가 → 알릴 말(아니면 '')
+  function squeezed(row) {
+    if (row.fit === 'no') return '';
+    if (row.v.keeps && row.v.keeps < 99) return `메모리에 맞추려고 많이 압축한 파일입니다. 만든 곳에서 잰 성능은 원본의 ${Math.round(row.v.keeps)}%입니다.`;
+    if (!row.v.keeps && row.v.bpw > 0 && row.v.bpw < Fit.LOW_BPW) return '메모리에 맞추려고 원본보다 많이 압축한 파일입니다. 점수는 원본 기준이라, 실제 품질은 그보다 눈에 띄게 떨어질 수 있습니다.';
+    return '';
+  }
+
+  // 줄을 펼쳤을 때
+  function detailOf(row) {
+    const { it, v } = row;
+    const day = (ts) => new Date(ts).toLocaleDateString('ko-KR');
+    const released = Facets.releasedAt(it);
+    const others = it.variants.filter((x) => x.quant !== v.quant).map((x) => `${x.quant} ${fmtBytes(x.sizeBytes)}`);
+    const caps = Object.keys(CAPS).filter((c) => it.capabilities.includes(c));
+    const m = row.installed ? store.findInstalled(row.pullName) : null;
+    return detailView(
+      '',
+      [
+        ['할 수 있는 것', ['글로 대화', ...caps.map((c) => (c === 'tools' && Fit.agentOk(store.hw) ? '웹 검색 · 에이전트' : CAPS[c]))].join(' · ')],
+        ['내 PC에서', [pcOf(row).tip, squeezed(row)].filter(Boolean).join(' ')],
+        ['점수', scoreWhy(it)],
+        ['받을 파일', h('span', { class: 'quant', title: others.length ? '다른 파일: ' + others.join(', ') : null }, `${v.quant} · ${fmtBytes(v.sizeBytes)}`)],
+        ['모델 크기', [it.paramsB ? `${it.paramsB}B` : '', it.ctx ? `한 번에 읽는 글 ${fmtCtx(it.ctx)} 토큰` : ''].filter(Boolean).join(' · ')],
+        ['출시', released ? `${day(released)}` + (it.downloads ? ` · ${fmtCount(it.downloads)}번 받아 감` : '') : ''],
+        ['엔진', isStrata(it) ? 'Strata — 처음 설치할 때 엔진(0.6~0.9GB)을 함께 받습니다.' : ''],
+        ['원본', it.original || ''],
+      ],
+      [
+        h('button', { class: 'btn small', type: 'button', onClick: () => api.openExternal(it.url) }, '모델 페이지'),
+        it.license ? h('button', { class: 'btn small', type: 'button', title: it.license.name, onClick: () => api.openExternal(it.license.url) }, '라이선스') : null,
+        m ? h('button', { class: 'btn small ghost danger-text', type: 'button', onClick: () => removeModel(m.name) }, icon('trash', 13), '제거') : null,
+      ]
+    );
   }
 
   // 목록을 다시 그린다. 조건을 걸어 목록이 짧아지면 화면 전체가 짧아져 스크롤이 위로 튀는데(방금 누른 필터가
@@ -864,9 +901,10 @@ export function mountHome(root) {
         { class: 'empty-row' },
         `검색어 "${q}"에 맞는 모델이 이 목록에 없습니다.`,
         there ? h('button', { class: 'btn small primary', onClick: () => switchList(otherKey) }, `${otherLabel}에서 ${there}개 보기`) : null,
+        elsewhere().map(([id, n]) => h('button', { class: 'btn small primary', 'data-elsewhere': id, onClick: () => navigate('home', { kind: id, list: true, q: prefs.sel.q }) }, `${kindOf(id).badge} 모델에 ${n}개 있음 — 보기`)),
         h('button', { class: 'btn small', onClick: () => setQuery('', 'q') }, '검색어 지우기')
       ),
-      there ? null : h('div', { class: 'empty-hint' }, '순위표에는 Hugging Face에서 많이 쓰이는 대화 모델(LLM)만 실립니다. 순위에 들지 못한 모델과, 이미지나 영상을 만드는 모델은 여기에 없습니다.')
+      there ? null : h('div', { class: 'empty-hint' }, '여기에는 Hugging Face에서 많이 쓰이는 LLM만 실립니다. 순위에 들지 못한 모델은 나오지 않습니다.')
     );
   }
 
@@ -887,67 +925,42 @@ export function mountHome(root) {
       recList.appendChild(emptyList(r, fs));
       return;
     }
-    const day = (ts) => new Date(ts).toLocaleDateString('ko-KR');
+    const table = h('div', { class: 'rt k-chat' });
+    recList.appendChild(table);
+    table.appendChild(
+      tableHead([
+        ['순위', '성능 점수 하나로만 매깁니다'],
+        ['모델'],
+        ['점수', '100점 만점. 흐린 점수는 사람 평가 기록이 없어 추정한 것입니다'],
+        ['내 PC에서', store.hw ? hwSummary(store.hw) + ' 기준입니다' : ''],
+        ['크기', '받는 파일의 크기'],
+      ])
+    );
     rows.forEach((row, i) => {
       const { it, v } = row;
-      // 걸러서 보더라도 순위 번호는 전체 순위 그대로 적는다
-      const rank = it.rank || i + 1;
-      const others = it.variants.map((x) => `${x.quant} ${fmtBytes(x.sizeBytes)}`).join(', ');
-      // 나온 때: 이 GGUF 가 처음 올라온 날("출시" 필터와 같은 기준). 그 날짜가 없는 예전 목록에서는 마지막 수정일
+      const rank = it.rank || i + 1; // 걸러서 보더라도 순위 번호는 전체 순위 그대로 적는다
       const released = Facets.releasedAt(it);
-      const meta = [
-        it.paramsB ? h('span', null, `${it.paramsB}B`) : null,
-        h('span', { class: 'quant', title: `받을 수 있는 양자화 파일: ${others}` }, v.quant),
-        h('span', null, fmtBytes(v.sizeBytes)),
-        it.ctx ? h('span', null, `컨텍스트 ${fmtCtx(it.ctx)}`) : null,
-        it.downloads ? h('span', { title: 'Hugging Face에서 받아 간 횟수' }, `↓ ${fmtCount(it.downloads)}`) : null,
-        it.license ? h('button', { class: 'link', title: `${it.license.name} — 사용 조건 보기`, onClick: () => api.openExternal(it.license.url) }, '라이선스') : null,
-        released
-          ? h(
-              'span',
-              { title: it.createdAt ? `Hugging Face에 처음 올라온 날 ${day(it.createdAt)}` + (it.updatedAt ? ` · 마지막 수정 ${day(it.updatedAt)}` : '') : `마지막 수정 ${day(released)}` },
-              timeAgo(released) + (it.createdAt ? ' 출시' : ' 수정')
-            )
-          : null,
-      ].filter(Boolean);
+      const pc = pcOf(row);
       const unfit = row.fit === 'no' || (row.other && row.fitMine === 'no');
-      const sp = it.scoreParts || {};
-      const partsTip = [`성능 점수 ${it.score.toFixed(1)}점 (100점 만점)`, `근거: ${BASIS[sp.basis] || BASIS.none}`, '순위는 이 점수 하나로만 매깁니다.'].join('\n');
-      recList.appendChild(
-        h(
-          'div',
-          { class: 'rec' + (row.installed ? ' installed' : '') + (rank <= 3 ? ' top' : '') + (unfit ? ' unfit' : '') },
-          h('div', { class: 'rec-rank' }, String(rank)),
-          h(
-            'div',
-            { class: 'rec-body' },
-            h(
-              'div',
-              { class: 'rec-title' },
-              h('button', { class: 'rec-name link', title: row.pullName + ' — 모델 페이지 열기', onClick: () => api.openExternal(it.url) }, it.name),
-              it.uncensored ? h('span', { class: 'tag warn', title: it.original ? `원본: ${it.original}` : '검열 해제 개조판' }, '미검열') : null,
-              isStrata(it) ? h('span', { class: 'tag', title: '이 모델은 Strata 엔진으로 돌립니다. 이런 모델을 처음 설치할 때 엔진(0.6~0.9GB)을 함께 받습니다.' }, 'Strata') : null,
-              fitTags(row),
-              row.installed ? h('span', { class: 'tag accent' }, icon('check', 12), '설치됨') : null
-            ),
-            it.description ? h('div', { class: 'rec-desc' }, it.description) : null,
-            h(
-              'div',
-              { class: 'rec-meta' },
-              meta,
-              it.capabilities.map((c) => (CAPS[c] ? h('span', { class: 'cap' }, CAPS[c]) : null))
-            )
-          ),
-          h(
-            'div',
-            { class: 'rec-score', title: partsTip },
-            h('div', { class: 'score-num' }, it.score.toFixed(1)),
-            h('div', { class: 'score-bar' }, h('div', { class: 'score-fill', style: { width: Math.min(100, it.score) + '%' } })),
-            h('div', { class: 'score-parts' }, '성능 점수'),
-            arenaNode(it)
-          ),
-          h('div', { class: 'rec-actions' }, actions(row.pullName, { compact: true, row }))
-        )
+      const basis = (it.scoreParts || {}).basis || 'none';
+      table.appendChild(
+        tableRow({
+          key: it.id || row.pullName,
+          cls: [row.installed ? 'installed' : '', rank <= 3 ? 'top' : '', unfit ? 'unfit' : ''].join(' '),
+          rank,
+          name: it.name.replace(/[-_.]?gguf$/i, ''),
+          title: row.pullName,
+          tag: it.uncensored && prefs.list !== 'unc' ? h('span', { class: 'tag warn', title: it.original ? `원본: ${it.original}` : '검열 해제 개조판' }, '미검열') : null,
+          sub: [Facets.makerName(it), released ? timeAgo(released) : '', isStrata(it) ? 'Strata' : '', squeezed(row) ? '많이 압축됨' : ''],
+          cells: [
+            h('div', { class: 'rt-score' + (basis === 'arena' ? '' : ' est'), title: `성능 점수 ${it.score.toFixed(1)}점 (100점 만점) — ${BASIS[basis] || BASIS.none}` }, h('span', { class: 'score-num' }, it.score.toFixed(1)), h('span', { class: 'score-bar' }, h('span', { class: 'score-fill', style: { width: Math.min(100, it.score) + '%' } }))),
+            pcCell(pc.fit, pc.tip),
+            h('div', { class: 'rt-size' }, fmtBytes(v.sizeBytes)),
+          ],
+          action: actions(row.pullName, { row }),
+          detail: () => detailOf(row),
+          opened,
+        })
       );
     });
   }
@@ -995,6 +1008,7 @@ export function mountHome(root) {
       renderRecControls();
       renderRecList();
     } else if (what === 'recsStatus') renderRecHead();
+    else if (what === 'media:catalog') renderRecControls(); // 다른 종류의 모델 수
   });
 
   renderStatus();
@@ -1004,6 +1018,7 @@ export function mountHome(root) {
   renderRecControls();
   pullKey = pullsKey();
   renderRecList();
+  if (list) recHead.scrollIntoView({ block: 'start' });
   // "N분 전" 글자는 1분마다 그 자리에서 고친다(버튼을 새로 만들지 않는다)
   const tick = setInterval(() => {
     renderRecHead();

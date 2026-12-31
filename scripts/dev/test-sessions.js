@@ -174,6 +174,60 @@ const append = (id, msg) => sessions.edit(id, (s) => s.messages.push(msg));
   assert.deepStrictEqual([sent({ keepRecent: 0 }), sent({})], [{ path: 'a.js', old_text: '[omitted from the history: 10000 characters]', new_text: 'y', replace_all: true }, past[0].toolCalls[0].args]);
   ok('오래된 호출에 든 긴 글은 줄여 보내고, 최근 것은 그대로 보낸다');
 
+  console.log('남김없이 지우기');
+  {
+    const home = path.join(tmp, 'wipe');
+    const old = path.join(tmp, 'old');
+    const parts = (id) => [path.join(home, 'attachments', id), path.join(old, 'sessions', id + '.json')];
+    const names = () => fs.readdirSync(path.join(home, 'sessions'));
+    sessions.init(home, { parts });
+    const a = await sessions.create('m', {});
+    const b = await sessions.create('m', {});
+    await sessions.setDraft(a.id, '적어 둔 글');
+    assert.deepStrictEqual([(await sessions.get(a.id)).draft, (await sessions.get(a.id)).updatedAt], ['적어 둔 글', a.updatedAt]);
+    assert.strictEqual((await sessions.fork(a.id, 'n', 0)).draft, undefined);
+    await sessions.setDraft(a.id, '');
+    assert.ok(!('draft' in (await sessions.get(a.id))));
+    sessions.setDraftNow(a.id, '창이 닫힐 때'); // 기다리지 않아도 이미 쓰여 있다
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(home, 'sessions', a.id + '.json'), 'utf8')).draft, '창이 닫힐 때');
+    const saving = sessions.edit(a.id, (s) => void s.messages.push({ role: 'user', content: '저장 중' }));
+    sessions.setDraftNow(a.id, '저장과 겹침');
+    await saving;
+    await sessions.settled();
+    assert.deepStrictEqual([(await sessions.get(a.id)).draft, (await sessions.get(a.id)).messages.length], ['저장과 겹침', 1]);
+    ok('적어 둔 글은 대화 파일에 함께 있고, 목록의 차례를 바꾸지 않는다');
+
+    for (const p of parts(a.id)) fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.mkdirSync(parts(a.id)[0]);
+    fs.writeFileSync(path.join(parts(a.id)[0], 'x.txt'), '붙인 글');
+    fs.writeFileSync(parts(a.id)[1], '{}');
+    fs.writeFileSync(path.join(home, 'sessions', a.id + '.json.999.tmp'), '쓰다 만 글');
+    assert.deepStrictEqual(await sessions.remove(a.id), { left: false });
+    assert.deepStrictEqual([names().filter((n) => n.startsWith(a.id)), parts(a.id).filter((p) => fs.existsSync(p))], [[], []]);
+    assert.ok(names().includes(b.id + '.json'));
+    ok('붙인 파일 · 쓰다 만 조각 · 예전 프로필의 원본까지 지우고, 다른 대화는 그대로 둔다');
+
+    if (process.platform === 'win32') {
+      const file = path.join(home, 'sessions', b.id + '.json');
+      const ps = require('child_process').spawn('powershell', ['-NoProfile', '-Command', `$f=[IO.File]::Open('${file}','Open','Read','Read');'held';[Console]::In.ReadLine();$f.Close()`]);
+      await new Promise((r) => ps.stdout.once('data', r));
+      assert.deepStrictEqual(await sessions.remove(b.id), { left: true });
+      const again = () => {
+        delete require.cache[require.resolve('../../src/main/sessions')];
+        const s = require('../../src/main/sessions');
+        s.init(home, { parts });
+        return s;
+      };
+      assert.ok(!(await again().list()).some((x) => x.id === b.id)); // 앱을 다시 켰다. 아직 잡혀 있어도 되살아나지 않는다
+      ps.stdin.end('\n');
+      await new Promise((r) => ps.once('exit', r));
+      await again().list();
+      for (const t0 = Date.now(); names().some((n) => n.startsWith(b.id)) && Date.now() - t0 < 5000; ) await new Promise((r) => setTimeout(r, 50));
+      assert.deepStrictEqual(names().filter((n) => n.startsWith(b.id)), []);
+      ok('다른 프로그램이 잡고 있어 못 지운 대화도 다시 켰을 때 되살아나지 않고, 풀리면 마저 지운다');
+    }
+  }
+
   console.log('검색 결과의 주소');
   const text = web.formatSearch({
     query: 'q',

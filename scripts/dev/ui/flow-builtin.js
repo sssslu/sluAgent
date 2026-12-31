@@ -15,7 +15,7 @@
   const out = {};
   const chip = () => document.querySelector('.status-chips .chip.status')?.innerText.trim();
   const btn = (root, text) => [...root.querySelectorAll('button')].find((b) => b.textContent.includes(text));
-  const cards = () => [...document.querySelectorAll('.model-card .mc-name')].map((e) => e.textContent);
+  const cards = () => [...document.querySelectorAll('.model-card .mc-name')].map((e) => e.title);
 
   // 1) 엔진 설치
   await until(() => chip() && !/확인 중/.test(chip()));
@@ -55,7 +55,7 @@
 
   // 4) 들어가기 → 대화
   // 설치 진행 표시가 [들어가기] 버튼으로 바뀔 때까지 기다린다
-  const card = await until(() => [...document.querySelectorAll('.model-card')].find((c) => c.querySelector('.mc-name').textContent.includes(chatMatch) && c.querySelector('.btn.primary')), 20000);
+  const card = await until(() => [...document.querySelectorAll('.model-card')].find((c) => c.querySelector('.mc-name').title.includes(chatMatch) && c.querySelector('.btn.primary')), 20000);
   out.cardMeta = card?.querySelector('.mc-meta')?.textContent || card?.innerText.split('\n')[1];
   card.querySelector('.btn.primary').click();
   await until(() => document.querySelector('.ws-model'));

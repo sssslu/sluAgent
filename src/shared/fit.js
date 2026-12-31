@@ -170,5 +170,11 @@
     return { mode: card ? 'gpu' : 'none', vramBytes: card ? card.vramBytes : 0, ramBytes: hw.ramBytes, desk: free ? 0.3 : 1 };
   }
 
-  return { MiB, GiB, MIN_BPW, LOW_BPW, fitTargetMiB, usableVram, usableRam, fitOf, bpwFactor, pickVariant, strataPlan, fitStrata, pickStrata, strataBudget, strataVramCap };
+  // 에이전트(폴더의 파일을 읽고 고치는 것)를 내줄 PC 인가. 작은 그래픽카드에서는 쓸 만한 모델과 긴 컨텍스트가 함께 들어가지 않아
+  // 일을 끝까지 해내지 못한다: 되지 않는 기능을 보여 주느니 대화와 웹 검색만 둔다(2026-12-31 사용자 결정).
+  // 24GB 라고 파는 카드가 23.99GiB 로 잡히기도 해서 1GiB 를 봐준다. hw: hardware.js 의 profile. 아직 모르면(null) 아니라고 본다
+  const AGENT_VRAM = 24 * GiB;
+  const agentOk = (hw) => !!(hw && hw.accel && hw.accel.vramBytes >= AGENT_VRAM - GiB);
+
+  return { AGENT_VRAM, agentOk, MiB, GiB, MIN_BPW, LOW_BPW, fitTargetMiB, usableVram, usableRam, fitOf, bpwFactor, pickVariant, strataPlan, fitStrata, pickStrata, strataBudget, strataVramCap };
 });
